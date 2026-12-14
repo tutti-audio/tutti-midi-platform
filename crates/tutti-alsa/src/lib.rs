@@ -16,6 +16,7 @@
 //! | | |
 //! |---|---|
 //! | `Client` | an open sequencer client in UMP MIDI-2.0 mode: it closes on drop, and ports, subscriptions, `read_event`, `send_to_subscribers`, `stamp_port` and `list_ports` are methods |
+//! | `LegacyEvent` | what a legacy (MIDI 1.0 byte-event) client reads from `Client::open_legacy`'s `read_legacy_event`: `tutti_midi1` channel voice and system messages, SysEx bytes, and the events ALSA bundles (`SND_SEQ_EVENT_NOTE`, `CONTROL14`, `NONREGPARAM`, `REGPARAM`); it sends with `send_channel_voice`, `send_system` and `send_sysex` |
 //! | `UmpEndpoint`, `UmpBlock` | what the sequencer records of a client's UMP Endpoint (the protocol in use as a `MaybeReserved<tutti_ump::stream::Protocol>`, the protocols offered as a `tutti_ump::stream::EndpointInfo`) and its Function Blocks (a `tutti_ump::function_block::Info` and a name), from `Client::ump_endpoint`; with alsa-lib 1.2.13 or newer (`cfg(alsa_ump_create)`), `Client::publish_ump_endpoint` records them for the client itself |
 //! | `QueueClock` | the queue a stamped port reads its timestamps from, and the clock that says what time it is now |
 //! | `Poller`, `ClientHandle` | a client and a stop descriptor it owns, waited on with `poll(2)`: `Client::into_poller`, then `wait` and `wait_for`; a `ClientHandle` sends on the client from another thread without keeping it open |
@@ -40,15 +41,6 @@
 //! (>= 1.2.13). With an older or missing alsa-lib the build warns and sets neither;
 //! nothing is linked.
 //!
-//! ## Features
-//!
-//! `testing` adds hidden hooks that let a test stand in for a peer on the
-//! sequencer: a legacy (non-UMP) client with its byte events (`Client::open_legacy`,
-//! `Client::send_legacy_to_subscribers`, `LegacyEvent`), a rename
-//! (`Client::rename`), a change of a port's capabilities (`Client::set_port_caps`)
-//! the client's own id (`Client::id`), a hook run before each read
-//! (`Client::set_read_hook`: a failing or a held sequencer) and the count of clients
-//! opened (`clients_opened`). Off in a production build; a test turns it on.
 // The whole crate is the ALSA UMP backend's FFI: `build.rs` sets `alsa_ump` on
 // Linux when alsa-lib is 1.2.10 or newer, and otherwise there is nothing to link.
 #![cfg(all(target_os = "linux", alsa_ump))]
@@ -66,6 +58,7 @@ mod address;
 mod client;
 mod error;
 mod event;
+mod legacy;
 mod poll;
 mod ports;
 mod records;
@@ -74,10 +67,9 @@ mod ump;
 
 pub use address::{Address, ClientId, PortCaps, PortId, PortKind};
 pub use client::{Client, QueueClock, Read, UmpVersion};
-#[cfg(feature = "testing")]
-pub use client::{LegacyEvent, clients_opened};
 pub use error::{Error, Operation, Result};
 pub use event::{Announced, Event};
+pub use legacy::LegacyEvent;
 pub use poll::{ClientHandle, Poller, Wait};
 pub use ports::{PortEntry, Ports};
 pub use ump::{UmpBlock, UmpEndpoint};

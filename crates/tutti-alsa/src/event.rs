@@ -40,7 +40,11 @@ impl Event {
                 };
             }
         }
-        Announced::of(ev).map_or(Self::Notice, Self::Announce)
+        Announced::of(
+            ev.type_,
+            [ev.ump[0].to_ne_bytes()[0], ev.ump[0].to_ne_bytes()[1]],
+        )
+        .map_or(Self::Notice, Self::Announce)
     }
 }
 
@@ -63,14 +67,13 @@ pub enum Announced {
 }
 
 impl Announced {
-    /// What `ev` announces, if it says a client or port started, exited or
-    /// changed. The event's data begins with the address of the client (and
-    /// port) it is about; one that is no address is no announcement.
-    fn of(ev: &sys::snd_seq_ump_event_t) -> Option<Self> {
-        let data = ev.ump[0].to_ne_bytes();
-        let client = ClientId::new(data[0]);
-        let address = || Some(Address::new(client?, PortId::new(data[1])?));
-        match ev.type_ {
+    /// What an event of type `kind` announces, if it says a client or port
+    /// started, exited or changed. The event's data begins with `address`, the
+    /// client (and port) it is about; one that is no address is no announcement.
+    pub(crate) fn of(kind: u8, address: [u8; 2]) -> Option<Self> {
+        let client = ClientId::new(address[0]);
+        let address = || Some(Address::new(client?, PortId::new(address[1])?));
+        match kind {
             sys::SND_SEQ_EVENT_CLIENT_START => client.map(Self::ClientStart),
             sys::SND_SEQ_EVENT_CLIENT_EXIT => client.map(Self::ClientExit),
             sys::SND_SEQ_EVENT_CLIENT_CHANGE => client.map(Self::ClientChange),

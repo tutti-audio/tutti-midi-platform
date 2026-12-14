@@ -1,0 +1,314 @@
+//! A legacy client and a UMP client through the kernel's sequencer.
+//!
+//! What a legacy client sends reaches a UMP client as the UMP packet the kernel translates it
+//! to, and what a UMP client sends reaches a legacy client as the event the kernel translates
+//! it to. The expected words are written out from the UMP specification (M2-104 section 7.3 for
+//! the MIDI 1.0 Channel Voice Messages, 7.6 for the System Common and System Real Time
+//! Messages, Table 17, and 7.7 for System Exclusive 7), and the expected messages from MIDI 1.0
+//! (Table I): neither is read back from what the crate computes.
+//!
+//! The suite needs `snd-seq` loaded and `/dev/snd/seq` open to the user, and kernel 6.5 or
+//! newer for the UMP client (`snd-ump`): run it with `--features sequencer-tests`.
+#![cfg(all(target_os = "linux", feature = "sequencer-tests"))]
+
+use std::time::Duration;
+
+use tutti_alsa::{
+    Address, Client, Event, LegacyEvent, PortCaps, PortId, PortKind, Read, UmpVersion,
+};
+use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
+use tutti_midi1::control_change::ControllerNumber;
+use tutti_midi1::system::{self, Common, QuarterFrame, RealTime};
+use tutti_midi1::{MidiChannel, U7, U14};
+use tutti_ump::Ump;
+
+/// A bound that only guards a hang: the kernel delivers a direct event before the send returns.
+const HANG_GUARD: Duration = Duration::from_secs(10);
+
+/// A legacy client whose port a UMP client reads, and the UMP client.
+struct Pair {
+    legacy: Client,
+    legacy_port: PortId,
+    ump: Client,
+    ump_port: PortId,
+}
+
+impl Pair {
+    /// A legacy sender subscribed to by a UMP client that is delivered `version`, and a UMP
+    /// sender subscribed to by the legacy client.
+    fn new(version: UmpVersion) -> Self {
+        let tag = std::process::id();
+        let legacy =
+            Client::open_legacy(&format!("tutti-alsa-legacy-{tag}")).expect("legacy client");
+        let ump = Client::open(&format!("tutti-alsa-ump-{tag}"), version).expect("UMP client");
+        let kind = PortKind::MIDI_GENERIC | PortKind::APPLICATION;
+        let duplex = PortCaps::READ | PortCaps::WRITE | PortCaps::SUBS_READ | PortCaps::SUBS_WRITE;
+        let legacy_port = legacy
+            .open_port("legacy", duplex, kind)
+            .expect("legacy port");
+        let ump_port = ump.open_port("ump", duplex, kind).expect("UMP port");
+        let legacy_address = Address::new(legacy.id(), legacy_port);
+        let ump_address = Address::new(ump.id(), ump_port);
+        // Each side subscribes to the other's port: one subscription each way.
+        ump.connect_from(ump_port, legacy_address)
+            .expect("UMP reads legacy");
+        legacy
+            .connect_from(legacy_port, ump_address)
+            .expect("legacy reads UMP");
+        Self {
+            legacy,
+            legacy_port,
+            ump,
+            ump_port,
+        }
+    }
+
+    /// The UMP packet the UMP client reads next. It waits only once a read finds the client
+    /// empty: a read takes everything the kernel had, which alsa-lib holds.
+    fn next_ump(&self) -> Ump {
+        loop {
+            match self.ump.read_event().expect("a read") {
+                Read::Event(Event::Ump { ump, .. }) => return ump,
+                Read::Event(_) => {}
+                Read::Empty => assert!(
+                    self.ump.wait_input(HANG_GUARD).expect("a wait"),
+                    "no event reached the UMP client"
+                ),
+            }
+        }
+    }
+
+    /// The legacy event the legacy client reads next, as [`next_ump`](Self::next_ump) waits.
+    fn next_legacy(&self) -> LegacyEvent {
+        loop {
+            match self.legacy.read_legacy_event().expect("a read") {
+                Read::Event(LegacyEvent::Announce(_) | LegacyEvent::Notice) => {}
+                Read::Event(event) => return event,
+                Read::Empty => assert!(
+                    self.legacy.wait_input(HANG_GUARD).expect("a wait"),
+                    "no event reached the legacy client"
+                ),
+            }
+        }
+    }
+}
+
+fn channel(n: u8) -> MidiChannel {
+    MidiChannel::new(n).unwrap()
+}
+fn u7(n: u8) -> U7 {
+    U7::new(n).unwrap()
+}
+fn key(n: u8) -> NoteNumber {
+    NoteNumber::new(n).unwrap()
+}
+
+/// The channel voice messages with the MIDI 1.0 bytes of Table II and the UMP words of M2-104
+/// 7.3: message type 2, group 0, then the status, data 1 and data 2 bytes (Figures 36 and 37), a
+/// two-byte message with a zero fourth byte.
+fn voice_rows() -> Vec<(u8, Voice, u32)> {
+    vec![
+        (
+            3,
+            Voice::NoteOn {
+                note: key(60),
+                velocity: u7(100),
+            },
+            0x2093_3C64,
+        ),
+        (
+            15,
+            Voice::NoteOff {
+                note: key(127),
+                velocity: u7(64),
+            },
+            0x208F_7F40,
+        ),
+        (
+            0,
+            Voice::PolyphonicKeyPressure {
+                note: key(1),
+                pressure: u7(33),
+            },
+            0x20A0_0121,
+        ),
+        (
+            9,
+            Voice::ControlChange {
+                controller: ControllerNumber::new(7).unwrap(),
+                value: u7(99),
+            },
+            0x20B9_0763,
+        ),
+        (2, Voice::ProgramChange(u7(127)), 0x20C2_7F00),
+        (5, Voice::ChannelPressure(u7(12)), 0x20D5_0C00),
+        // The wheel at rest, 0x2000: data bytes `00 40`.
+        (1, Voice::PitchBend(U14::CENTER), 0x20E1_0040),
+        (1, Voice::PitchBend(U14::new(0x0123).unwrap()), 0x20E1_2302),
+        (1, Voice::PitchBend(U14::MAX), 0x20E1_7F7F),
+    ]
+}
+
+/// The system messages with the UMP words of M2-104 7.6, Table 17: message type 1, group 0, the
+/// status, then the data bytes, the unused ones zero.
+fn system_rows() -> Vec<(system::Message, u32)> {
+    vec![
+        (
+            system::Message::Common(Common::QuarterFrame(QuarterFrame::from_data(u7(0x35)))),
+            0x10F1_3500,
+        ),
+        (
+            system::Message::Common(Common::SongPositionPointer(U14::new(0x0123).unwrap())),
+            0x10F2_2302,
+        ),
+        (
+            system::Message::Common(Common::SongSelect(u7(5))),
+            0x10F3_0500,
+        ),
+        (system::Message::Common(Common::TuneRequest), 0x10F6_0000),
+        (
+            system::Message::RealTime(RealTime::TimingClock),
+            0x10F8_0000,
+        ),
+        (system::Message::RealTime(RealTime::Start), 0x10FA_0000),
+        (system::Message::RealTime(RealTime::Continue), 0x10FB_0000),
+        (system::Message::RealTime(RealTime::Stop), 0x10FC_0000),
+        (
+            system::Message::RealTime(RealTime::ActiveSensing),
+            0x10FE_0000,
+        ),
+        (system::Message::RealTime(RealTime::Reset), 0x10FF_0000),
+    ]
+}
+
+/// A channel voice message a legacy client sends is the type 2 packet of 7.3 at a UMP client
+/// that asks for MIDI 1.0.
+#[test]
+fn a_legacy_channel_voice_message_is_a_midi_1_ump_packet() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    for (n, message, word) in voice_rows() {
+        pair.legacy
+            .send_channel_voice(pair.legacy_port, channel(n), &message)
+            .expect("a send");
+        assert_eq!(pair.next_ump().words(), [word], "{message:?}");
+    }
+}
+
+/// A system message a legacy client sends is the type 1 packet of 7.6.
+#[test]
+fn a_legacy_system_message_is_a_system_ump_packet() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    for (message, word) in system_rows() {
+        pair.legacy
+            .send_system(pair.legacy_port, &message)
+            .expect("a send");
+        assert_eq!(pair.next_ump().words(), [word], "{message:?}");
+    }
+}
+
+/// A System Exclusive message a legacy client sends is one System Exclusive 7 packet of M2-104
+/// 7.7: type 3, group 0, status 0 (complete in one packet), the count of data bytes, then the
+/// bytes, the `0xF0` and `0xF7` not among them.
+#[test]
+fn a_legacy_sysex_message_is_a_sysex7_ump_packet() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    let payload = [0x7E, 0x7F, 0x09, 0x01].map(u7);
+    pair.legacy
+        .send_sysex(pair.legacy_port, &payload)
+        .expect("a send");
+    assert_eq!(pair.next_ump().words(), [0x3004_7E7F, 0x0901_0000]);
+}
+
+/// A MIDI 1.0 Channel Voice packet a UMP client sends reaches a legacy client as the channel
+/// voice message of its bytes.
+#[test]
+fn a_midi_1_ump_packet_is_a_legacy_channel_voice_message() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    for (n, message, word) in voice_rows() {
+        let ump = Ump::from_words(&[word]).expect("a one-word packet");
+        pair.ump
+            .send_to_subscribers(pair.ump_port, &ump)
+            .expect("a send");
+        assert_eq!(
+            pair.next_legacy(),
+            LegacyEvent::ChannelVoice {
+                channel: channel(n),
+                message,
+                at: None
+            }
+        );
+    }
+}
+
+/// A system packet a UMP client sends reaches a legacy client as the system message of its
+/// bytes.
+#[test]
+fn a_system_ump_packet_is_a_legacy_system_message() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    for (message, word) in system_rows() {
+        let ump = Ump::from_words(&[word]).expect("a one-word packet");
+        pair.ump
+            .send_to_subscribers(pair.ump_port, &ump)
+            .expect("a send");
+        assert_eq!(
+            pair.next_legacy(),
+            LegacyEvent::System { message, at: None }
+        );
+    }
+}
+
+/// A System Exclusive 7 packet a UMP client sends reaches a legacy client as the bytes between
+/// `0xF0` and `0xF7`.
+#[test]
+fn a_sysex7_ump_packet_is_the_legacy_sysex_bytes() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    let ump = Ump::from_words(&[0x3004_7E7F, 0x0901_0000]).expect("a two-word packet");
+    pair.ump
+        .send_to_subscribers(pair.ump_port, &ump)
+        .expect("a send");
+    assert_eq!(
+        pair.next_legacy(),
+        LegacyEvent::SysEx {
+            bytes: vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7],
+            at: None
+        }
+    );
+}
+
+/// A UMP client sends every word of a packet to a UMP client: M2-104 Table 4 gives a message
+/// of type 5 (Data 128, System Exclusive 8) four words, and all four arrive.
+#[test]
+fn a_ump_packet_of_four_words_arrives_whole() {
+    let tag = std::process::id();
+    let sender =
+        Client::open(&format!("tutti-alsa-sender-{tag}"), UmpVersion::Midi2).expect("sender");
+    let receiver =
+        Client::open(&format!("tutti-alsa-receiver-{tag}"), UmpVersion::Midi2).expect("receiver");
+    let kind = PortKind::MIDI_GENERIC | PortKind::APPLICATION;
+    let out = sender
+        .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
+        .expect("a port");
+    let input = receiver
+        .open_port("in", PortCaps::WRITE | PortCaps::SUBS_WRITE, kind)
+        .expect("a port");
+    receiver
+        .connect_from(input, Address::new(sender.id(), out))
+        .expect("a subscription");
+    let words = [0x5001_0102, 0x0304_0506, 0x0708_090A, 0x0B0C_0D0E];
+    sender
+        .send_to_subscribers(out, &Ump::from_words(&words).expect("a four-word packet"))
+        .expect("a send");
+    loop {
+        match receiver.read_event().expect("a read") {
+            Read::Event(Event::Ump { ump, .. }) => {
+                assert_eq!(ump.words(), words);
+                break;
+            }
+            Read::Event(_) => {}
+            Read::Empty => assert!(
+                receiver.wait_input(HANG_GUARD).expect("a wait"),
+                "no event arrived"
+            ),
+        }
+    }
+}

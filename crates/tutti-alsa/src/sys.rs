@@ -121,21 +121,7 @@ impl snd_seq_ump_event_t {
     /// it as one (`SND_SEQ_TIME_STAMP_REAL`; a tick stamp, or none, is `None`).
     #[must_use]
     pub(crate) fn real_time(&self) -> Option<snd_seq_real_time_t> {
-        if self.flags & SND_SEQ_TIME_STAMP_MASK != SND_SEQ_TIME_STAMP_REAL {
-            return None;
-        }
-        let word = |at: usize| {
-            u32::from_ne_bytes([
-                self.time[at],
-                self.time[at + 1],
-                self.time[at + 2],
-                self.time[at + 3],
-            ])
-        };
-        Some(snd_seq_real_time_t {
-            tv_sec: word(0),
-            tv_nsec: word(4),
-        })
+        real_time_of(self.flags, &self.time)
     }
 }
 
@@ -156,9 +142,8 @@ impl Default for snd_seq_ump_event_t {
 }
 
 /// A legacy `snd_seq_event_t`: the UMP event's prefix, with a 12-byte data
-/// union. Size 28 (asserted below); declared with byte fields only, as it is
-/// handed to alsa-lib and never read back.
-#[cfg(feature = "testing")]
+/// union. Size 28 (asserted below); declared with byte fields only, and the
+/// union's members are read and written by offset (`legacy.rs`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct snd_seq_event_t {
@@ -176,17 +161,81 @@ pub(crate) struct snd_seq_event_t {
     pub source: snd_seq_addr_t,
     /// Destination address.
     pub dest: snd_seq_addr_t,
-    /// The data union's bytes: a note (`channel, note, velocity, off, duration`)
-    /// or a control (`channel, 3 pad, param, value`).
+    /// The data union's bytes: a note (`channel, note, velocity, off, duration`),
+    /// a control (`channel, 3 pad, param, value`) or, for a variable-length
+    /// event, an external length and pointer (`snd_seq_ev_ext_t`, packed).
     pub data: [u8; 12],
 }
 
-#[cfg(any(test, feature = "testing"))]
+impl snd_seq_event_t {
+    /// The event's timestamp on its queue's real-time clock, when `flags` mark
+    /// it as one (a tick stamp, or none, is `None`).
+    #[must_use]
+    pub(crate) fn real_time(&self) -> Option<snd_seq_real_time_t> {
+        real_time_of(self.flags, &self.time)
+    }
+}
+
+/// The real-time stamp in an event's `time` blob, when its `flags` say it is one.
+fn real_time_of(flags: u8, time: &[u8; 8]) -> Option<snd_seq_real_time_t> {
+    if flags & SND_SEQ_TIME_STAMP_MASK != SND_SEQ_TIME_STAMP_REAL {
+        return None;
+    }
+    let word = |at: usize| u32::from_ne_bytes([time[at], time[at + 1], time[at + 2], time[at + 3]]);
+    Some(snd_seq_real_time_t {
+        tv_sec: word(0),
+        tv_nsec: word(4),
+    })
+}
+
+/// `SND_SEQ_EVENT_NOTE`: note on and off with a duration.
+pub(crate) const SND_SEQ_EVENT_NOTE: u8 = 5;
 /// `SND_SEQ_EVENT_NOTEON`.
 pub(crate) const SND_SEQ_EVENT_NOTEON: u8 = 6;
+/// `SND_SEQ_EVENT_NOTEOFF`.
+pub(crate) const SND_SEQ_EVENT_NOTEOFF: u8 = 7;
+/// `SND_SEQ_EVENT_KEYPRESS`: key pressure (aftertouch).
+pub(crate) const SND_SEQ_EVENT_KEYPRESS: u8 = 8;
 /// `SND_SEQ_EVENT_CONTROLLER`.
-#[cfg(feature = "testing")]
 pub(crate) const SND_SEQ_EVENT_CONTROLLER: u8 = 10;
+/// `SND_SEQ_EVENT_PGMCHANGE`: program change.
+pub(crate) const SND_SEQ_EVENT_PGMCHANGE: u8 = 11;
+/// `SND_SEQ_EVENT_CHANPRESS`: channel pressure.
+pub(crate) const SND_SEQ_EVENT_CHANPRESS: u8 = 12;
+/// `SND_SEQ_EVENT_PITCHBEND`: the data is from -8192 to 8191.
+pub(crate) const SND_SEQ_EVENT_PITCHBEND: u8 = 13;
+/// `SND_SEQ_EVENT_CONTROL14`: a 14 bit controller value.
+pub(crate) const SND_SEQ_EVENT_CONTROL14: u8 = 14;
+/// `SND_SEQ_EVENT_NONREGPARAM`: a 14 bit NRPN.
+pub(crate) const SND_SEQ_EVENT_NONREGPARAM: u8 = 15;
+/// `SND_SEQ_EVENT_REGPARAM`: a 14 bit RPN.
+pub(crate) const SND_SEQ_EVENT_REGPARAM: u8 = 16;
+/// `SND_SEQ_EVENT_SONGPOS`: Song Position Pointer.
+pub(crate) const SND_SEQ_EVENT_SONGPOS: u8 = 20;
+/// `SND_SEQ_EVENT_SONGSEL`: Song Select.
+pub(crate) const SND_SEQ_EVENT_SONGSEL: u8 = 21;
+/// `SND_SEQ_EVENT_QFRAME`: MIDI time code quarter frame.
+pub(crate) const SND_SEQ_EVENT_QFRAME: u8 = 22;
+/// `SND_SEQ_EVENT_START`: MIDI Real Time Start, and the control event that starts a queue.
+pub(crate) const SND_SEQ_EVENT_START: u8 = 30;
+/// `SND_SEQ_EVENT_CONTINUE`: MIDI Real Time Continue.
+pub(crate) const SND_SEQ_EVENT_CONTINUE: u8 = 31;
+/// `SND_SEQ_EVENT_STOP`: MIDI Real Time Stop.
+pub(crate) const SND_SEQ_EVENT_STOP: u8 = 32;
+/// `SND_SEQ_EVENT_CLOCK`: MIDI Real Time Clock.
+pub(crate) const SND_SEQ_EVENT_CLOCK: u8 = 36;
+/// `SND_SEQ_EVENT_TUNE_REQUEST`.
+pub(crate) const SND_SEQ_EVENT_TUNE_REQUEST: u8 = 40;
+/// `SND_SEQ_EVENT_RESET`: reset to power-on state.
+pub(crate) const SND_SEQ_EVENT_RESET: u8 = 41;
+/// `SND_SEQ_EVENT_SENSING`: active sensing.
+pub(crate) const SND_SEQ_EVENT_SENSING: u8 = 42;
+/// `SND_SEQ_EVENT_SYSEX`: system exclusive data, variable length.
+pub(crate) const SND_SEQ_EVENT_SYSEX: u8 = 130;
+/// `SND_SEQ_EVENT_LENGTH_VARIABLE`: the event's data is an external length and pointer.
+pub(crate) const SND_SEQ_EVENT_LENGTH_VARIABLE: u8 = 1 << 2;
+/// `SND_SEQ_EVENT_LENGTH_MASK`.
+pub(crate) const SND_SEQ_EVENT_LENGTH_MASK: u8 = 3 << 2;
 
 // --- Constants -------------------------------------------------------------
 
@@ -203,9 +252,6 @@ pub(crate) const SND_SEQ_CLIENT_UMP_MIDI_2_0: c_int = 2;
 /// `SND_SEQ_CLIENT_SYSTEM` — the kernel's own client, which owns the announce
 /// port.
 pub(crate) const SND_SEQ_CLIENT_SYSTEM: c_int = 0;
-
-/// `SND_SEQ_EVENT_START` — start a queue.
-pub(crate) const SND_SEQ_EVENT_START: c_int = 30;
 
 /// `SND_SEQ_EVENT_CLIENT_START` — announced when a client opens; the event's data
 /// begins with its `snd_seq_addr_t`.
@@ -238,6 +284,9 @@ pub(crate) const SND_SEQ_ADDRESS_SUBSCRIBERS: u8 = 254;
 /// other event a UMP client reads (a subscription notice, an Endpoint change)
 /// has a type of its own and its data in the words.
 pub(crate) const SND_SEQ_EVENT_UMP_PACKET: u8 = 0;
+/// `SND_SEQ_EVENT_UMP`: the event is a UMP packet event (a `snd_seq_ump_event_t`), which the
+/// kernel translates for a destination that is not a UMP client.
+pub(crate) const SND_SEQ_EVENT_UMP: u8 = 1 << 5;
 /// `SND_SEQ_TIME_STAMP_MASK`: the bit of an event's `flags` that says whether
 /// `time` is a tick or a real time.
 pub(crate) const SND_SEQ_TIME_STAMP_MASK: u8 = 1 << 0;
@@ -348,8 +397,11 @@ unsafe extern "C" {
         ev: *mut snd_seq_ump_event_t,
     ) -> c_int;
 
+    /// Read one legacy event. Returns `-EAGAIN` when the queue is empty (the
+    /// client is opened non-blocking). The event is owned by alsa-lib and valid
+    /// only until the next call; a variable-length event's bytes likewise.
+    pub(crate) fn snd_seq_event_input(seq: *mut snd_seq_t, ev: *mut *mut snd_seq_event_t) -> c_int;
     /// Send one legacy event immediately, bypassing the queue.
-    #[cfg(feature = "testing")]
     pub(crate) fn snd_seq_event_output_direct(
         seq: *mut snd_seq_t,
         ev: *mut snd_seq_event_t,
@@ -534,7 +586,7 @@ unsafe extern "C" {
     ) -> *const c_char;
 }
 
-#[cfg(all(alsa_ump, feature = "testing"))]
+#[cfg(alsa_ump)]
 unsafe extern "C" {
     /// Set the port's `SND_SEQ_PORT_CAP_*` bits.
     pub(crate) fn snd_seq_port_info_set_capability(
@@ -639,11 +691,8 @@ const _: () = {
     assert!(offset_of!(snd_seq_ump_event_t, source) == 12);
     assert!(offset_of!(snd_seq_ump_event_t, dest) == 14);
     assert!(offset_of!(snd_seq_ump_event_t, ump) == 16);
-    #[cfg(feature = "testing")]
-    {
-        assert!(size_of::<snd_seq_event_t>() == 28);
-        assert!(offset_of!(snd_seq_event_t, data) == 16);
-    }
+    assert!(size_of::<snd_seq_event_t>() == 28);
+    assert!(offset_of!(snd_seq_event_t, data) == 16);
 };
 
 #[cfg(test)]

@@ -15,9 +15,10 @@ links = "asound"
 workspace = true
 
 [features]
-# Hidden hooks for a test's fake peer: a legacy client and its events, a rename,
-# a change of a port's capabilities, and the client's id.
-testing = []
+# The suite that sends between a legacy client and a UMP client through the kernel's
+# sequencer, which needs `snd-seq` (and `snd-ump`, for kernel 6.5 or newer) loaded and
+# `/dev/snd/seq` open to the user. Off by default.
+sequencer-tests = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

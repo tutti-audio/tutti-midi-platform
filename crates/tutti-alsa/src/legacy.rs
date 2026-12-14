@@ -1,0 +1,869 @@
+//! The events of a legacy client: alsa-lib's `snd_seq_event_t` (`seq_event.h`) as
+//! `tutti_midi1` types.
+//!
+//! A legacy client is one that set no UMP version, so the kernel treats it as a MIDI 1.0
+//! byte-event application. Each event is a type and a data union; the fields of the union a
+//! type uses (`snd_seq_ev_note_t`, `snd_seq_ev_ctrl_t`, `snd_seq_ev_ext_t`) are read and
+//! written by offset, as `sys::snd_seq_event_t` declares the union as bytes.
+
+use std::time::Duration;
+
+use tutti_midi1::channel_voice::{self, NoteNumber};
+use tutti_midi1::control_change::ControllerNumber;
+use tutti_midi1::system::{self, Common, QuarterFrame, RealTime};
+use tutti_midi1::{MidiChannel, U7, U14};
+
+use crate::event::Announced;
+use crate::sys;
+
+/// One event read from a legacy client's port, owned.
+///
+/// The kinds alsa-lib's `seq_event.h` shares with MIDI 1.0 (Table I of the MIDI 1.0 Detailed
+/// Specification) are the `tutti_midi1` messages. The events ALSA bundles (a note with a
+/// duration, a 14 bit controller, a 14 bit RPN or NRPN) are what alsa-lib delivers, under its
+/// names; any other event is a [`Notice`](Self::Notice).
+///
+/// `at` is the stamp the port gave the event ([`Client::stamp_port`](crate::Client::stamp_port)),
+/// as the time since its queue started; `None` when the port is not stamping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LegacyEvent {
+    /// A channel voice message: `SND_SEQ_EVENT_NOTEON`, `NOTEOFF`, `KEYPRESS`, `CONTROLLER`,
+    /// `PGMCHANGE`, `CHANPRESS` or `PITCHBEND`.
+    ChannelVoice {
+        /// The channel.
+        channel: MidiChannel,
+        /// The message.
+        message: channel_voice::Message,
+        /// The port's stamp.
+        at: Option<Duration>,
+    },
+    /// A system common or real time message: `SND_SEQ_EVENT_QFRAME`, `SONGPOS`, `SONGSEL`,
+    /// `TUNE_REQUEST`, `CLOCK`, `START`, `CONTINUE`, `STOP`, `SENSING` or `RESET`.
+    System {
+        /// The message.
+        message: system::Message,
+        /// The port's stamp.
+        at: Option<Duration>,
+    },
+    /// `SND_SEQ_EVENT_SYSEX`: the bytes alsa-lib delivered, `0xF0` first and `0xF7` last. A
+    /// message longer than the kernel's buffer arrives in consecutive events, the first with the
+    /// `0xF0` and the last with the `0xF7`.
+    SysEx {
+        /// The bytes.
+        bytes: Vec<u8>,
+        /// The port's stamp.
+        at: Option<Duration>,
+    },
+    /// `SND_SEQ_EVENT_NOTE`: a note on and off with a duration (`snd_seq_ev_note_t`).
+    Note {
+        /// The channel.
+        channel: MidiChannel,
+        /// The note.
+        note: NoteNumber,
+        /// The note-on velocity.
+        velocity: U7,
+        /// The note-off velocity (`off_velocity`).
+        off_velocity: U7,
+        /// The duration until the note-off, in the unit of the queue that schedules it
+        /// (`duration`).
+        duration: u32,
+        /// The port's stamp.
+        at: Option<Duration>,
+    },
+    /// `SND_SEQ_EVENT_CONTROL14`: a 14 bit controller value (`snd_seq_ev_ctrl_t`).
+    Control14 {
+        /// The channel.
+        channel: MidiChannel,
+        /// The controller (`param`).
+        controller: ControllerNumber,
+        /// The 14 bit value.
+        value: U14,
+        /// The port's stamp.
+        at: Option<Duration>,
+    },
+    /// `SND_SEQ_EVENT_NONREGPARAM`: a 14 bit NRPN (`snd_seq_ev_ctrl_t`).
+    NonRegParam {
+        /// The channel.
+        channel: MidiChannel,
+        /// The parameter number (`param`).
+        parameter: U14,
+        /// The 14 bit value.
+        value: U14,
+        /// The port's stamp.
+        at: Option<Duration>,
+    },
+    /// `SND_SEQ_EVENT_REGPARAM`: a 14 bit RPN (`snd_seq_ev_ctrl_t`).
+    RegParam {
+        /// The channel.
+        channel: MidiChannel,
+        /// The parameter number (`param`).
+        parameter: U14,
+        /// The 14 bit value.
+        value: U14,
+        /// The port's stamp.
+        at: Option<Duration>,
+    },
+    /// What the system announce port says.
+    Announce(Announced),
+    /// Any other event: a queue control, an SMF meta event, a subscription notice, or one whose
+    /// fields are outside what its message holds. Its data is not given.
+    Notice,
+}
+
+impl LegacyEvent {
+    /// Copies the event `ev` out of alsa-lib's buffer.
+    ///
+    /// # Safety
+    ///
+    /// A variable-length event (`SND_SEQ_EVENT_LENGTH_VARIABLE`) has its `data.ext.len` bytes
+    /// readable at `data.ext.ptr`, as alsa-lib's `snd_seq_event_input` leaves them until its next
+    /// call.
+    pub(crate) unsafe fn from_event(ev: &sys::snd_seq_event_t) -> Self {
+        let at = ev
+            .real_time()
+            .map(|t| Duration::new(u64::from(t.tv_sec), t.tv_nsec));
+        // SAFETY: the caller's contract is `decode`'s.
+        unsafe { decode(ev, at) }
+            .or_else(|| Announced::of(ev.type_, [ev.data[0], ev.data[1]]).map(Self::Announce))
+            .unwrap_or(Self::Notice)
+    }
+}
+
+/// The 14 bit pitch bend wheel's centre, which `SND_SEQ_EVENT_PITCHBEND` counts from: its data
+/// is "from -8192 to 8191" (`seq_event.h`), the spec's `0x2000`-centred value less this.
+const PITCH_BEND_CENTER: i32 = 0x2000;
+
+/// `snd_seq_ev_note_t`: `channel`, `note`, `velocity`, `off_velocity`, then `duration`.
+struct NoteData {
+    channel: u8,
+    note: u8,
+    velocity: u8,
+    off_velocity: u8,
+    duration: u32,
+}
+
+impl NoteData {
+    fn read(data: &[u8; 12]) -> Self {
+        Self {
+            channel: data[0],
+            note: data[1],
+            velocity: data[2],
+            off_velocity: data[3],
+            duration: u32::from_ne_bytes([data[4], data[5], data[6], data[7]]),
+        }
+    }
+}
+
+/// `snd_seq_ev_ctrl_t`: `channel`, three unused bytes, `param`, `value`.
+struct CtrlData {
+    channel: u8,
+    param: u32,
+    value: i32,
+}
+
+impl CtrlData {
+    fn read(data: &[u8; 12]) -> Self {
+        Self {
+            channel: data[0],
+            param: u32::from_ne_bytes([data[4], data[5], data[6], data[7]]),
+            value: i32::from_ne_bytes([data[8], data[9], data[10], data[11]]),
+        }
+    }
+
+    fn write(&self, data: &mut [u8; 12]) {
+        data[0] = self.channel;
+        data[4..8].copy_from_slice(&self.param.to_ne_bytes());
+        data[8..12].copy_from_slice(&self.value.to_ne_bytes());
+    }
+}
+
+/// A value of an event's `snd_seq_ev_ctrl_t::value` as a 7 bit one.
+fn u7(value: i32) -> Option<U7> {
+    U7::new(u8::try_from(value).ok()?)
+}
+
+/// A value of an event's `snd_seq_ev_ctrl_t::value` as a 14 bit one.
+fn u14(value: i32) -> Option<U14> {
+    U14::new(u16::try_from(value).ok()?)
+}
+
+/// The event as a message, or `None` for an event type that is none or whose fields a message
+/// cannot hold.
+///
+/// # Safety
+///
+/// As [`LegacyEvent::from_event`].
+unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<LegacyEvent> {
+    use channel_voice::Message as Voice;
+    let system = |message| Some(LegacyEvent::System { message, at });
+    match ev.type_ {
+        sys::SND_SEQ_EVENT_NOTEON | sys::SND_SEQ_EVENT_NOTEOFF | sys::SND_SEQ_EVENT_KEYPRESS => {
+            let data = NoteData::read(&ev.data);
+            let note = NoteNumber::new(data.note)?;
+            let velocity = U7::new(data.velocity)?;
+            let message = match ev.type_ {
+                sys::SND_SEQ_EVENT_NOTEON => Voice::NoteOn { note, velocity },
+                sys::SND_SEQ_EVENT_NOTEOFF => Voice::NoteOff { note, velocity },
+                // `snd_seq_ev_set_keypress` puts the pressure in `velocity`.
+                _ => Voice::PolyphonicKeyPressure {
+                    note,
+                    pressure: velocity,
+                },
+            };
+            Some(LegacyEvent::ChannelVoice {
+                channel: MidiChannel::new(data.channel)?,
+                message,
+                at,
+            })
+        }
+        sys::SND_SEQ_EVENT_NOTE => {
+            let data = NoteData::read(&ev.data);
+            Some(LegacyEvent::Note {
+                channel: MidiChannel::new(data.channel)?,
+                note: NoteNumber::new(data.note)?,
+                velocity: U7::new(data.velocity)?,
+                off_velocity: U7::new(data.off_velocity)?,
+                duration: data.duration,
+                at,
+            })
+        }
+        sys::SND_SEQ_EVENT_CONTROLLER
+        | sys::SND_SEQ_EVENT_PGMCHANGE
+        | sys::SND_SEQ_EVENT_CHANPRESS
+        | sys::SND_SEQ_EVENT_PITCHBEND => {
+            let data = CtrlData::read(&ev.data);
+            let message = match ev.type_ {
+                sys::SND_SEQ_EVENT_CONTROLLER => Voice::ControlChange {
+                    controller: ControllerNumber::new(u8::try_from(data.param).ok()?)?,
+                    value: u7(data.value)?,
+                },
+                sys::SND_SEQ_EVENT_PGMCHANGE => Voice::ProgramChange(u7(data.value)?),
+                sys::SND_SEQ_EVENT_CHANPRESS => Voice::ChannelPressure(u7(data.value)?),
+                _ => Voice::PitchBend(u14(data.value.checked_add(PITCH_BEND_CENTER)?)?),
+            };
+            Some(LegacyEvent::ChannelVoice {
+                channel: MidiChannel::new(data.channel)?,
+                message,
+                at,
+            })
+        }
+        sys::SND_SEQ_EVENT_CONTROL14 => {
+            let data = CtrlData::read(&ev.data);
+            Some(LegacyEvent::Control14 {
+                channel: MidiChannel::new(data.channel)?,
+                controller: ControllerNumber::new(u8::try_from(data.param).ok()?)?,
+                value: u14(data.value)?,
+                at,
+            })
+        }
+        sys::SND_SEQ_EVENT_NONREGPARAM | sys::SND_SEQ_EVENT_REGPARAM => {
+            let data = CtrlData::read(&ev.data);
+            let channel = MidiChannel::new(data.channel)?;
+            let parameter = U14::new(u16::try_from(data.param).ok()?)?;
+            let value = u14(data.value)?;
+            Some(if ev.type_ == sys::SND_SEQ_EVENT_NONREGPARAM {
+                LegacyEvent::NonRegParam {
+                    channel,
+                    parameter,
+                    value,
+                    at,
+                }
+            } else {
+                LegacyEvent::RegParam {
+                    channel,
+                    parameter,
+                    value,
+                    at,
+                }
+            })
+        }
+        sys::SND_SEQ_EVENT_QFRAME => system(system::Message::Common(Common::QuarterFrame(
+            QuarterFrame::from_data(u7(CtrlData::read(&ev.data).value)?),
+        ))),
+        sys::SND_SEQ_EVENT_SONGPOS => system(system::Message::Common(Common::SongPositionPointer(
+            u14(CtrlData::read(&ev.data).value)?,
+        ))),
+        sys::SND_SEQ_EVENT_SONGSEL => system(system::Message::Common(Common::SongSelect(u7(
+            CtrlData::read(&ev.data).value,
+        )?))),
+        sys::SND_SEQ_EVENT_TUNE_REQUEST => system(system::Message::Common(Common::TuneRequest)),
+        sys::SND_SEQ_EVENT_CLOCK => system(system::Message::RealTime(RealTime::TimingClock)),
+        sys::SND_SEQ_EVENT_START => system(system::Message::RealTime(RealTime::Start)),
+        sys::SND_SEQ_EVENT_CONTINUE => system(system::Message::RealTime(RealTime::Continue)),
+        sys::SND_SEQ_EVENT_STOP => system(system::Message::RealTime(RealTime::Stop)),
+        sys::SND_SEQ_EVENT_SENSING => system(system::Message::RealTime(RealTime::ActiveSensing)),
+        sys::SND_SEQ_EVENT_RESET => system(system::Message::RealTime(RealTime::Reset)),
+        sys::SND_SEQ_EVENT_SYSEX
+            if ev.flags & sys::SND_SEQ_EVENT_LENGTH_MASK == sys::SND_SEQ_EVENT_LENGTH_VARIABLE =>
+        {
+            let len = u32::from_ne_bytes([ev.data[0], ev.data[1], ev.data[2], ev.data[3]]);
+            let mut ptr = [0; size_of::<usize>()];
+            ptr.copy_from_slice(&ev.data[4..4 + size_of::<usize>()]);
+            let ptr = std::ptr::with_exposed_provenance::<u8>(usize::from_ne_bytes(ptr));
+            let bytes = if len == 0 {
+                Vec::new()
+            } else {
+                // SAFETY: the caller's contract: `len` bytes are readable at `ptr`, which is
+                // copied out before the next call into alsa-lib.
+                unsafe { std::slice::from_raw_parts(ptr, usize::try_from(len).ok()?) }.to_vec()
+            };
+            Some(LegacyEvent::SysEx { bytes, at })
+        }
+        _ => None,
+    }
+}
+
+/// The event of a channel voice `message` on `channel`, its type and data set and every other
+/// field zero.
+pub(crate) fn channel_voice_event(
+    channel: MidiChannel,
+    message: &channel_voice::Message,
+) -> sys::snd_seq_event_t {
+    use channel_voice::Message as Voice;
+    let channel = channel.get();
+    let mut ev = blank_event();
+    let ctrl = |value| CtrlData {
+        channel,
+        param: 0,
+        value,
+    };
+    match *message {
+        Voice::NoteOn { note, velocity } => {
+            note_data(&mut ev, sys::SND_SEQ_EVENT_NOTEON, channel, note, velocity)
+        }
+        Voice::NoteOff { note, velocity } => {
+            note_data(&mut ev, sys::SND_SEQ_EVENT_NOTEOFF, channel, note, velocity)
+        }
+        Voice::PolyphonicKeyPressure { note, pressure } => {
+            note_data(
+                &mut ev,
+                sys::SND_SEQ_EVENT_KEYPRESS,
+                channel,
+                note,
+                pressure,
+            );
+        }
+        Voice::ControlChange { controller, value } => {
+            ev.type_ = sys::SND_SEQ_EVENT_CONTROLLER;
+            CtrlData {
+                channel,
+                param: u32::from(controller.get()),
+                value: i32::from(value.get()),
+            }
+            .write(&mut ev.data);
+        }
+        Voice::ProgramChange(program) => {
+            ev.type_ = sys::SND_SEQ_EVENT_PGMCHANGE;
+            ctrl(i32::from(program.get())).write(&mut ev.data);
+        }
+        Voice::ChannelPressure(pressure) => {
+            ev.type_ = sys::SND_SEQ_EVENT_CHANPRESS;
+            ctrl(i32::from(pressure.get())).write(&mut ev.data);
+        }
+        Voice::PitchBend(bend) => {
+            ev.type_ = sys::SND_SEQ_EVENT_PITCHBEND;
+            ctrl(i32::from(bend.get()) - PITCH_BEND_CENTER).write(&mut ev.data);
+        }
+    }
+    ev
+}
+
+fn note_data(ev: &mut sys::snd_seq_event_t, kind: u8, channel: u8, note: NoteNumber, velocity: U7) {
+    ev.type_ = kind;
+    ev.data[..3].copy_from_slice(&[channel, note.get(), velocity.get()]);
+}
+
+/// The event of a system `message`, its type and data set and every other field zero.
+pub(crate) fn system_event(message: &system::Message) -> sys::snd_seq_event_t {
+    let mut ev = blank_event();
+    let value = |v: i32| CtrlData {
+        channel: 0,
+        param: 0,
+        value: v,
+    };
+    ev.type_ = match *message {
+        system::Message::Common(Common::QuarterFrame(frame)) => {
+            value(i32::from(frame.data().get())).write(&mut ev.data);
+            sys::SND_SEQ_EVENT_QFRAME
+        }
+        system::Message::Common(Common::SongPositionPointer(position)) => {
+            value(i32::from(position.get())).write(&mut ev.data);
+            sys::SND_SEQ_EVENT_SONGPOS
+        }
+        system::Message::Common(Common::SongSelect(song)) => {
+            value(i32::from(song.get())).write(&mut ev.data);
+            sys::SND_SEQ_EVENT_SONGSEL
+        }
+        system::Message::Common(Common::TuneRequest) => sys::SND_SEQ_EVENT_TUNE_REQUEST,
+        system::Message::RealTime(RealTime::TimingClock) => sys::SND_SEQ_EVENT_CLOCK,
+        system::Message::RealTime(RealTime::Start) => sys::SND_SEQ_EVENT_START,
+        system::Message::RealTime(RealTime::Continue) => sys::SND_SEQ_EVENT_CONTINUE,
+        system::Message::RealTime(RealTime::Stop) => sys::SND_SEQ_EVENT_STOP,
+        system::Message::RealTime(RealTime::ActiveSensing) => sys::SND_SEQ_EVENT_SENSING,
+        system::Message::RealTime(RealTime::Reset) => sys::SND_SEQ_EVENT_RESET,
+    };
+    ev
+}
+
+/// The event of a System Exclusive message of `bytes` (`0xF0` ... `0xF7`): a variable-length
+/// event whose external data is `bytes`. The event refers to `bytes`, which must outlive the
+/// call that sends it.
+pub(crate) fn sysex_event(bytes: &[u8]) -> Option<sys::snd_seq_event_t> {
+    let mut ev = blank_event();
+    ev.type_ = sys::SND_SEQ_EVENT_SYSEX;
+    ev.flags = sys::SND_SEQ_EVENT_LENGTH_VARIABLE;
+    ev.data[..4].copy_from_slice(&u32::try_from(bytes.len()).ok()?.to_ne_bytes());
+    ev.data[4..4 + size_of::<usize>()]
+        .copy_from_slice(&bytes.as_ptr().expose_provenance().to_ne_bytes());
+    Some(ev)
+}
+
+/// An event with every field zero.
+fn blank_event() -> sys::snd_seq_event_t {
+    sys::snd_seq_event_t {
+        type_: 0,
+        flags: 0,
+        tag: 0,
+        queue: 0,
+        time: [0; 8],
+        source: sys::snd_seq_addr_t::default(),
+        dest: sys::snd_seq_addr_t::default(),
+        data: [0; 12],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tutti_midi1::data_format::{Parser, system_exclusive};
+
+    fn ch(n: u8) -> MidiChannel {
+        MidiChannel::new(n).unwrap()
+    }
+    fn u7(n: u8) -> U7 {
+        U7::new(n).unwrap()
+    }
+    fn u14(n: u16) -> U14 {
+        U14::new(n).unwrap()
+    }
+    fn key(n: u8) -> NoteNumber {
+        NoteNumber::new(n).unwrap()
+    }
+
+    /// An event of type `kind` with `snd_seq_ev_note_t` data.
+    fn note_event(kind: u8, channel: u8, note: u8, velocity: u8) -> sys::snd_seq_event_t {
+        let mut ev = blank_event();
+        ev.type_ = kind;
+        ev.data[..4].copy_from_slice(&[channel, note, velocity, 0]);
+        ev
+    }
+
+    /// An event of type `kind` with `snd_seq_ev_ctrl_t` data.
+    fn ctrl_event(kind: u8, channel: u8, param: u32, value: i32) -> sys::snd_seq_event_t {
+        let mut ev = blank_event();
+        ev.type_ = kind;
+        CtrlData {
+            channel,
+            param,
+            value,
+        }
+        .write(&mut ev.data);
+        ev
+    }
+
+    fn decoded(ev: &sys::snd_seq_event_t) -> LegacyEvent {
+        // SAFETY: no test event is variable-length but `sysex_is_the_bytes_alsa_delivers`'s,
+        // whose bytes outlive the call.
+        unsafe { LegacyEvent::from_event(ev) }
+    }
+
+    /// The alsa-lib event `ev` is the channel voice `message` on `channel` both ways, and
+    /// `message` on `channel` is the MIDI 1.0 bytes `spec` (Table II: status, then data).
+    fn voice(ev: &sys::snd_seq_event_t, channel: u8, message: channel_voice::Message, spec: &[u8]) {
+        assert_eq!(message.to_bytes(ch(channel)).as_slice(), spec);
+        assert_eq!(
+            decoded(ev),
+            LegacyEvent::ChannelVoice {
+                channel: ch(channel),
+                message,
+                at: None
+            }
+        );
+        let sent = channel_voice_event(ch(channel), &message);
+        assert_eq!((sent.type_, sent.data), (ev.type_, ev.data));
+        let mut parser = Parser::new();
+        assert_eq!(
+            parser.push_all(spec).last(),
+            Some(tutti_midi1::Message::ChannelVoice(ch(channel), message))
+        );
+    }
+
+    /// As [`voice`], for a system message.
+    fn system(ev: &sys::snd_seq_event_t, message: system::Message, spec: &[u8]) {
+        assert_eq!(message.to_bytes().as_slice(), spec);
+        assert_eq!(decoded(ev), LegacyEvent::System { message, at: None });
+        let sent = system_event(&message);
+        assert_eq!((sent.type_, sent.data), (ev.type_, ev.data));
+        assert_eq!(
+            Parser::new().push_all(spec).last(),
+            Some(tutti_midi1::Message::System(message))
+        );
+    }
+
+    /// `SND_SEQ_EVENT_NOTEON` is Note On (`9n kk vv`).
+    #[test]
+    fn noteon_is_note_on() {
+        voice(
+            &note_event(sys::SND_SEQ_EVENT_NOTEON, 3, 60, 100),
+            3,
+            channel_voice::Message::NoteOn {
+                note: key(60),
+                velocity: u7(100),
+            },
+            &[0x93, 60, 100],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_NOTEOFF` is Note Off (`8n kk vv`), its release velocity in `velocity`.
+    #[test]
+    fn noteoff_is_note_off() {
+        voice(
+            &note_event(sys::SND_SEQ_EVENT_NOTEOFF, 15, 127, 64),
+            15,
+            channel_voice::Message::NoteOff {
+                note: key(127),
+                velocity: u7(64),
+            },
+            &[0x8F, 127, 64],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_KEYPRESS` is Polyphonic Key Pressure (`An kk vv`), the pressure in
+    /// `velocity`.
+    #[test]
+    fn keypress_is_polyphonic_key_pressure() {
+        voice(
+            &note_event(sys::SND_SEQ_EVENT_KEYPRESS, 0, 1, 33),
+            0,
+            channel_voice::Message::PolyphonicKeyPressure {
+                note: key(1),
+                pressure: u7(33),
+            },
+            &[0xA0, 1, 33],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_CONTROLLER` is Control Change (`Bn cc vv`): `param` the controller,
+    /// `value` its value.
+    #[test]
+    fn controller_is_control_change() {
+        voice(
+            &ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 9, 7, 99),
+            9,
+            channel_voice::Message::ControlChange {
+                controller: ControllerNumber::new(7).unwrap(),
+                value: u7(99),
+            },
+            &[0xB9, 7, 99],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_PGMCHANGE` is Program Change (`Cn pp`): `value` the program.
+    #[test]
+    fn pgmchange_is_program_change() {
+        voice(
+            &ctrl_event(sys::SND_SEQ_EVENT_PGMCHANGE, 2, 0, 127),
+            2,
+            channel_voice::Message::ProgramChange(u7(127)),
+            &[0xC2, 127],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_CHANPRESS` is Channel Pressure (`Dn vv`): `value` the pressure.
+    #[test]
+    fn chanpress_is_channel_pressure() {
+        voice(
+            &ctrl_event(sys::SND_SEQ_EVENT_CHANPRESS, 5, 0, 12),
+            5,
+            channel_voice::Message::ChannelPressure(u7(12)),
+            &[0xD5, 12],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_PITCHBEND` is Pitch Bend (`En ll mm`, `0x2000` the centre): its `value` is
+    /// `-8192..=8191` (`seq_event.h`), the 14 bit value less `0x2000`.
+    #[test]
+    fn pitchbend_is_pitch_bend_centred_on_zero() {
+        let bend = |value| ctrl_event(sys::SND_SEQ_EVENT_PITCHBEND, 1, 0, value);
+        // The wheel at rest: value 0, data bytes `00 40`.
+        voice(
+            &bend(0),
+            1,
+            channel_voice::Message::PitchBend(U14::CENTER),
+            &[0xE1, 0x00, 0x40],
+        );
+        voice(
+            &bend(-8192),
+            1,
+            channel_voice::Message::PitchBend(u14(0)),
+            &[0xE1, 0x00, 0x00],
+        );
+        voice(
+            &bend(8191),
+            1,
+            channel_voice::Message::PitchBend(u14(0x3FFF)),
+            &[0xE1, 0x7F, 0x7F],
+        );
+        // 0x0123 is `23 02` (LSB first), value 0x0123 - 0x2000.
+        voice(
+            &bend(0x0123 - 0x2000),
+            1,
+            channel_voice::Message::PitchBend(u14(0x0123)),
+            &[0xE1, 0x23, 0x02],
+        );
+        // One past either end is no pitch bend.
+        assert_eq!(decoded(&bend(8192)), LegacyEvent::Notice);
+        assert_eq!(decoded(&bend(-8193)), LegacyEvent::Notice);
+    }
+
+    /// `SND_SEQ_EVENT_QFRAME` is MTC Quarter Frame (`F1 0nnndddd`): `value` the data byte.
+    #[test]
+    fn qframe_is_quarter_frame() {
+        let ev = ctrl_event(sys::SND_SEQ_EVENT_QFRAME, 0, 0, 0x35);
+        system(
+            &ev,
+            system::Message::Common(Common::QuarterFrame(QuarterFrame::from_data(u7(0x35)))),
+            &[0xF1, 0x35],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_SONGPOS` is Song Position Pointer (`F2 ll mm`): `value` the 14 bit count
+    /// of MIDI beats.
+    #[test]
+    fn songpos_is_song_position_pointer() {
+        let ev = ctrl_event(sys::SND_SEQ_EVENT_SONGPOS, 0, 0, 0x0123);
+        system(
+            &ev,
+            system::Message::Common(Common::SongPositionPointer(u14(0x0123))),
+            &[0xF2, 0x23, 0x02],
+        );
+    }
+
+    /// `SND_SEQ_EVENT_SONGSEL` is Song Select (`F3 ss`): `value` the song.
+    #[test]
+    fn songsel_is_song_select() {
+        let ev = ctrl_event(sys::SND_SEQ_EVENT_SONGSEL, 0, 0, 5);
+        system(
+            &ev,
+            system::Message::Common(Common::SongSelect(u7(5))),
+            &[0xF3, 5],
+        );
+    }
+
+    /// The events with no data are the one-byte system messages: `TUNE_REQUEST` `F6`, `CLOCK`
+    /// `F8`, `START` `FA`, `CONTINUE` `FB`, `STOP` `FC`, `SENSING` `FE`, `RESET` `FF`.
+    #[test]
+    fn the_dataless_events_are_the_one_byte_system_messages() {
+        let rows = [
+            (
+                sys::SND_SEQ_EVENT_TUNE_REQUEST,
+                system::Message::Common(Common::TuneRequest),
+                0xF6,
+            ),
+            (
+                sys::SND_SEQ_EVENT_CLOCK,
+                system::Message::RealTime(RealTime::TimingClock),
+                0xF8,
+            ),
+            (
+                sys::SND_SEQ_EVENT_START,
+                system::Message::RealTime(RealTime::Start),
+                0xFA,
+            ),
+            (
+                sys::SND_SEQ_EVENT_CONTINUE,
+                system::Message::RealTime(RealTime::Continue),
+                0xFB,
+            ),
+            (
+                sys::SND_SEQ_EVENT_STOP,
+                system::Message::RealTime(RealTime::Stop),
+                0xFC,
+            ),
+            (
+                sys::SND_SEQ_EVENT_SENSING,
+                system::Message::RealTime(RealTime::ActiveSensing),
+                0xFE,
+            ),
+            (
+                sys::SND_SEQ_EVENT_RESET,
+                system::Message::RealTime(RealTime::Reset),
+                0xFF,
+            ),
+        ];
+        for (kind, message, status) in rows {
+            let mut ev = blank_event();
+            ev.type_ = kind;
+            system(&ev, message, &[status]);
+        }
+    }
+
+    /// `SND_SEQ_EVENT_NOTE` is ALSA's note with a duration, its off velocity and duration
+    /// kept.
+    #[test]
+    fn note_keeps_its_off_velocity_and_duration() {
+        let mut ev = note_event(sys::SND_SEQ_EVENT_NOTE, 4, 60, 100);
+        ev.data[3] = 40;
+        ev.data[4..8].copy_from_slice(&480u32.to_ne_bytes());
+        assert_eq!(
+            decoded(&ev),
+            LegacyEvent::Note {
+                channel: ch(4),
+                note: key(60),
+                velocity: u7(100),
+                off_velocity: u7(40),
+                duration: 480,
+                at: None
+            }
+        );
+    }
+
+    /// `SND_SEQ_EVENT_CONTROL14` carries a controller and its 14 bit value; `NONREGPARAM` and
+    /// `REGPARAM` a 14 bit parameter number and a 14 bit value.
+    #[test]
+    fn the_bundled_controllers_keep_their_14_bit_fields() {
+        assert_eq!(
+            decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROL14, 2, 1, 0x3FFF)),
+            LegacyEvent::Control14 {
+                channel: ch(2),
+                controller: ControllerNumber::new(1).unwrap(),
+                value: u14(0x3FFF),
+                at: None
+            }
+        );
+        assert_eq!(
+            decoded(&ctrl_event(
+                sys::SND_SEQ_EVENT_NONREGPARAM,
+                2,
+                0x1234,
+                0x0567
+            )),
+            LegacyEvent::NonRegParam {
+                channel: ch(2),
+                parameter: u14(0x1234),
+                value: u14(0x0567),
+                at: None
+            }
+        );
+        assert_eq!(
+            decoded(&ctrl_event(sys::SND_SEQ_EVENT_REGPARAM, 2, 0, 0x0200)),
+            LegacyEvent::RegParam {
+                channel: ch(2),
+                parameter: u14(0),
+                value: u14(0x0200),
+                at: None
+            }
+        );
+        // A value past 14 bits is no controller value.
+        assert_eq!(
+            decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROL14, 2, 1, 0x4000)),
+            LegacyEvent::Notice
+        );
+    }
+
+    /// `SND_SEQ_EVENT_SYSEX` is the bytes alsa-lib delivers, `F0` to `F7` (MIDI 1.0 Table VII),
+    /// and the event `send_sysex` builds points at exactly the framed payload.
+    #[test]
+    fn sysex_is_the_bytes_alsa_delivers() {
+        let payload = [u7(0x7E), u7(0x7F), u7(0x09), u7(0x01)];
+        let framed: Vec<u8> = system_exclusive(&payload).collect();
+        assert_eq!(framed, [0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]);
+        let ev = sysex_event(&framed).unwrap();
+        assert_eq!(ev.type_, sys::SND_SEQ_EVENT_SYSEX);
+        assert_eq!(
+            ev.flags & sys::SND_SEQ_EVENT_LENGTH_MASK,
+            sys::SND_SEQ_EVENT_LENGTH_VARIABLE
+        );
+        assert_eq!(
+            decoded(&ev),
+            LegacyEvent::SysEx {
+                bytes: framed,
+                at: None
+            }
+        );
+        // A fixed-length SYSEX event has no bytes to read.
+        let mut fixed = blank_event();
+        fixed.type_ = sys::SND_SEQ_EVENT_SYSEX;
+        assert_eq!(decoded(&fixed), LegacyEvent::Notice);
+    }
+
+    /// A field a message cannot hold makes the event a notice, never a clamped message.
+    #[test]
+    fn a_field_out_of_range_is_a_notice() {
+        assert_eq!(
+            decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 16, 60, 100)),
+            LegacyEvent::Notice
+        );
+        assert_eq!(
+            decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 128, 100)),
+            LegacyEvent::Notice
+        );
+        assert_eq!(
+            decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 60, 128)),
+            LegacyEvent::Notice
+        );
+        assert_eq!(
+            decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 0, 128, 0)),
+            LegacyEvent::Notice
+        );
+        assert_eq!(
+            decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 0, 7, -1)),
+            LegacyEvent::Notice
+        );
+        assert_eq!(
+            decoded(&ctrl_event(sys::SND_SEQ_EVENT_PGMCHANGE, 0, 0, 128)),
+            LegacyEvent::Notice
+        );
+        assert_eq!(
+            decoded(&ctrl_event(sys::SND_SEQ_EVENT_SONGPOS, 0, 0, 0x4000)),
+            LegacyEvent::Notice
+        );
+    }
+
+    /// A queue control or an SMF event is no MIDI 1.0 message: `TICK`, `TEMPO` and `TIMESIGN`
+    /// are notices.
+    #[test]
+    fn an_event_that_is_no_midi_1_message_is_a_notice() {
+        for kind in [23, 24, 35, 37] {
+            let mut ev = blank_event();
+            ev.type_ = kind;
+            assert_eq!(decoded(&ev), LegacyEvent::Notice, "{kind}");
+        }
+    }
+
+    /// The stamp is the event's real time, none when the flags say it is a tick; an announce
+    /// event names the address it is about.
+    #[test]
+    fn the_stamp_and_the_announcements_are_read() {
+        let mut ev = note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 60, 1);
+        ev.time[..4].copy_from_slice(&3u32.to_ne_bytes());
+        ev.time[4..].copy_from_slice(&500u32.to_ne_bytes());
+        ev.flags = sys::SND_SEQ_TIME_STAMP_REAL;
+        assert!(matches!(
+            decoded(&ev),
+            LegacyEvent::ChannelVoice { at: Some(at), .. } if at == Duration::new(3, 500)
+        ));
+        ev.flags = 0;
+        assert!(matches!(
+            decoded(&ev),
+            LegacyEvent::ChannelVoice { at: None, .. }
+        ));
+        let mut announce = blank_event();
+        announce.type_ = sys::SND_SEQ_EVENT_PORT_START;
+        announce.data[..2].copy_from_slice(&[130, 9]);
+        assert_eq!(
+            decoded(&announce),
+            LegacyEvent::Announce(Announced::PortStart(crate::Address::of(130, 9)))
+        );
+    }
+}

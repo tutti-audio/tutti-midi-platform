@@ -21,6 +21,8 @@ pub enum Operation {
     UmpEventInput,
     /// `snd_seq_ump_event_output_direct`.
     UmpEventOutputDirect,
+    /// `snd_seq_event_input`.
+    EventInput,
     /// `snd_seq_event_output_direct`.
     EventOutputDirect,
     /// `snd_seq_get_client_pool`.
@@ -81,6 +83,7 @@ impl Operation {
             Self::ConnectTo => "snd_seq_connect_to",
             Self::UmpEventInput => "snd_seq_ump_event_input",
             Self::UmpEventOutputDirect => "snd_seq_ump_event_output_direct",
+            Self::EventInput => "snd_seq_event_input",
             Self::EventOutputDirect => "snd_seq_event_output_direct",
             Self::GetClientPool => "snd_seq_get_client_pool",
             Self::AllocQueue => "snd_seq_alloc_queue",
@@ -190,6 +193,13 @@ pub enum Error {
     Reserved {
         /// Which field (`"protocol"`, `"MIDI 1.0 port"`).
         what: &'static str,
+    },
+    /// A System Exclusive message past `u32::MAX` bytes, the length an event
+    /// carries.
+    #[error("a System Exclusive message of {len} bytes is past what an event carries")]
+    TooLong {
+        /// The message's length in bytes.
+        len: usize,
     },
     /// The sequencer did not give a queue's real time.
     #[error("the sequencer gave no real time for the queue's status")]

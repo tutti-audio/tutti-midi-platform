@@ -136,8 +136,6 @@ impl Client {
     ///
     /// The descriptor query's failure, or the OS error of `poll`. An interrupted
     /// `poll` is retried with the time left.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
     pub fn wait_input(&self, timeout: Duration) -> io::Result<bool> {
         let mut polls = self.input_descriptors().map_err(io::Error::other)?;
         let deadline = Instant::now().checked_add(timeout);

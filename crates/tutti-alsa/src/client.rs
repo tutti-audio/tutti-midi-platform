@@ -6,8 +6,11 @@ use std::time::Duration;
 use crate::address::{Address, ClientId, PortCaps, PortId, PortKind};
 use crate::error::{Error, Operation, Result, address_byte, check};
 use crate::event::Event;
+use crate::legacy::{self, LegacyEvent};
 use crate::records::{PoolRecord, PortRecord, StatusRecord};
 use crate::sys;
+use tutti_midi1::data_format::system_exclusive;
+use tutti_midi1::{MidiChannel, U7, channel_voice, system};
 use tutti_ump::Ump;
 
 /// `-EAGAIN`: nothing queued yet on a non-blocking client.
@@ -22,11 +25,11 @@ pub(crate) fn c_name(name: &str) -> Result<CString> {
     CString::new(name).map_err(|source| Error::NulInName { source })
 }
 
-/// What [`Client::read_event`] found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Read {
+/// What [`Client::read_event`] (or [`Client::read_legacy_event`]) found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Read<E = Event> {
     /// One event.
-    Event(Event),
+    Event(E),
     /// Nothing queued (`-EAGAIN`).
     Empty,
 }
@@ -68,33 +71,6 @@ pub struct Client {
     seq: *mut sys::snd_seq_t,
     /// The client's number: what a sent event names as its source.
     pub(crate) id: ClientId,
-    /// A test's stand-in for a failing or a held sequencer, run before each
-    /// read ([`set_read_hook`](Self::set_read_hook)).
-    #[cfg(feature = "testing")]
-    read_hook: std::cell::RefCell<Option<ReadHook>>,
-}
-
-/// What [`Client::set_read_hook`] holds.
-#[cfg(feature = "testing")]
-struct ReadHook(Box<dyn FnMut() -> std::io::Result<()> + Send>);
-
-#[cfg(feature = "testing")]
-impl std::fmt::Debug for ReadHook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReadHook")
-    }
-}
-
-/// Clients this process has opened, for a test that a path opens none.
-#[cfg(feature = "testing")]
-static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How many clients this process has opened.
-#[cfg(feature = "testing")]
-#[doc(hidden)]
-#[must_use]
-pub fn clients_opened() -> usize {
-    OPENED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 // SAFETY: a `Client` owns its `snd_seq_t` outright (no other copy of the
@@ -164,13 +140,9 @@ impl Client {
         };
         check(rc, Operation::Open)?;
         // Owned from here: any failure below closes it by `Drop`.
-        #[cfg(feature = "testing")]
-        OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut client = Self {
             seq,
             id: ClientId::of(0),
-            #[cfg(feature = "testing")]
-            read_hook: std::cell::RefCell::new(None),
         };
 
         let cname = c_name(name)?;
@@ -184,18 +156,8 @@ impl Client {
         Ok(client)
     }
 
-    /// Runs `hook` before each [`read_event`](Self::read_event) on this client,
-    /// on the reading thread: an `Err` is that read's failure, and a hook that
-    /// blocks holds the reader.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
-    pub fn set_read_hook(&self, hook: impl FnMut() -> std::io::Result<()> + Send + 'static) {
-        *self.read_hook.borrow_mut() = Some(ReadHook(Box::new(hook)));
-    }
-
-    /// This client's sequencer id, for addressing events back to it.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
+    /// This client's sequencer id (`snd_seq_client_id`), for addressing events
+    /// back to it.
     #[must_use]
     pub fn id(&self) -> ClientId {
         self.id
@@ -273,13 +235,6 @@ impl Client {
     /// `snd_seq_ump_event_input`'s code for anything but an empty queue, an
     /// overrun among them.
     pub fn read_event(&self) -> Result<Read> {
-        #[cfg(feature = "testing")]
-        if let Some(ReadHook(hook)) = self.read_hook.borrow_mut().as_mut() {
-            hook().map_err(|source| Error::Call {
-                operation: Operation::UmpEventInput,
-                source,
-            })?;
-        }
         loop {
             let mut ev: *mut sys::snd_seq_ump_event_t = std::ptr::null_mut();
             // SAFETY: `self.seq` is open; `ev` is a valid out-pointer. On
@@ -340,6 +295,7 @@ impl Client {
             // `SND_SEQ_EVENT_NONE`. For a UMP event the type field is unused:
             // the message type lives in the first word's top nibble.
             type_: 0,
+            flags: sys::SND_SEQ_EVENT_UMP,
             source: sys::snd_seq_addr_t {
                 client: self.id.get(),
                 port: port.get(),
@@ -364,7 +320,7 @@ impl Client {
         if let Some((queue, at)) = on {
             ev.queue = queue;
             // Absolute (`SND_SEQ_TIME_MODE_ABS` is the clear bit), real time.
-            ev.flags = sys::SND_SEQ_TIME_STAMP_REAL;
+            ev.flags |= sys::SND_SEQ_TIME_STAMP_REAL;
             // A queue's real time counts seconds in a `c_uint`: saturate at
             // its end rather than wrap to the past.
             let secs = u32::try_from(at.as_secs()).unwrap_or(u32::MAX);
@@ -418,7 +374,7 @@ impl Client {
             sys::snd_seq_control_queue(
                 self.seq,
                 i32::from(queue),
-                sys::SND_SEQ_EVENT_START,
+                i32::from(sys::SND_SEQ_EVENT_START),
                 0,
                 std::ptr::null_mut(),
             )
@@ -482,78 +438,120 @@ impl Client {
 
     /// Opens a **legacy** client (no UMP version: the kernel treats it as a
     /// MIDI 1.0 byte-event application), the kind of source a MIDI 1.0 device
-    /// or an old application is. Its events are sent with
-    /// [`send_legacy_to_subscribers`](Self::send_legacy_to_subscribers); reading
-    /// UMP from it is an error.
+    /// or an old application is. The kernel translates the UMP packets a UMP
+    /// source sends it into legacy events
+    /// (`snd_seq_set_client_ump_conversion`, as [`open`](Self::open) asks for the
+    /// other way). It reads [`LegacyEvent`]s with
+    /// [`read_legacy_event`](Self::read_legacy_event) and sends with
+    /// [`send_channel_voice`](Self::send_channel_voice),
+    /// [`send_system`](Self::send_system) and [`send_sysex`](Self::send_sysex);
+    /// reading UMP from it is an error.
     ///
     /// # Errors
     ///
     /// The step that failed, with alsa-lib's code.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
     pub fn open_legacy(name: &str) -> Result<Self> {
-        Self::open_plain(name)
+        let client = Self::open_plain(name)?;
+        // SAFETY: `client.seq` is open.
+        let rc = unsafe { sys::snd_seq_set_client_ump_conversion(client.seq, 1) };
+        check(rc, Operation::SetClientUmpConversion)?;
+        Ok(client)
     }
 
-    /// Sends one legacy channel event to everything subscribed to `port`.
+    /// Reads one legacy event (`snd_seq_event_input`). The client answers
+    /// [`Read::Empty`] when none is queued.
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_event_input`'s code for anything but an empty queue, an
+    /// overrun among them.
+    pub fn read_legacy_event(&self) -> Result<Read<LegacyEvent>> {
+        loop {
+            let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
+            // SAFETY: `self.seq` is open; `ev` is a valid out-pointer. On
+            // success alsa-lib points it at a buffer it owns, valid until the
+            // next call on this client, and copied by value at once below.
+            let rc = unsafe { sys::snd_seq_event_input(self.seq, &mut ev) };
+            if rc == EAGAIN {
+                return Ok(Read::Empty);
+            }
+            check(rc, Operation::EventInput)?;
+            // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev`,
+            // which `as_ref` checks for NULL; a variable-length event's bytes are
+            // valid with it, and both are copied out before any other call.
+            if let Some(ev) = unsafe { ev.as_ref() } {
+                // SAFETY: as above.
+                return Ok(Read::Event(unsafe { LegacyEvent::from_event(ev) }));
+            }
+        }
+    }
+
+    /// Sends a channel voice `message` on `channel` to everything subscribed to
+    /// `port`, as a legacy event.
     ///
     /// # Errors
     ///
     /// `snd_seq_event_output_direct`'s code.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
-    pub fn send_legacy_to_subscribers(&self, port: PortId, event: LegacyEvent) -> Result<()> {
-        let operation = Operation::EventOutputDirect;
-        let mut ev = sys::snd_seq_event_t {
-            type_: 0,
-            flags: 0,
-            tag: 0,
-            queue: sys::SND_SEQ_QUEUE_DIRECT,
-            time: [0; 8],
-            source: sys::snd_seq_addr_t {
-                client: self.id.get(),
-                port: port.get(),
-            },
-            dest: sys::snd_seq_addr_t {
-                client: sys::SND_SEQ_ADDRESS_SUBSCRIBERS,
-                port: 0,
-            },
-            data: [0; 12],
-        };
-        match event {
-            LegacyEvent::NoteOn {
-                channel,
-                note,
-                velocity,
-            } => {
-                ev.type_ = sys::SND_SEQ_EVENT_NOTEON;
-                ev.data[..3].copy_from_slice(&[channel, note, velocity]);
-            }
-            LegacyEvent::Controller {
-                channel,
-                param,
-                value,
-            } => {
-                ev.type_ = sys::SND_SEQ_EVENT_CONTROLLER;
-                ev.data[0] = channel;
-                ev.data[4..8].copy_from_slice(&param.to_ne_bytes());
-                ev.data[8..12].copy_from_slice(&value.to_ne_bytes());
-            }
-        }
-        // SAFETY: `self.seq` is open; `ev` is a fully initialised event of the
-        // measured layout (the compile-time asserts in `sys`), which alsa-lib
-        // reads and does not retain.
-        let rc = unsafe { sys::snd_seq_event_output_direct(self.seq, &mut ev) };
-        check(rc, operation).map(drop)
+    pub fn send_channel_voice(
+        &self,
+        port: PortId,
+        channel: MidiChannel,
+        message: &channel_voice::Message,
+    ) -> Result<()> {
+        self.send_legacy_event(port, legacy::channel_voice_event(channel, message))
     }
 
-    /// Renames this client; the sequencer announces the change.
+    /// Sends a system common or real time `message` to everything subscribed to
+    /// `port`, as a legacy event.
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_event_output_direct`'s code.
+    pub fn send_system(&self, port: PortId, message: &system::Message) -> Result<()> {
+        self.send_legacy_event(port, legacy::system_event(message))
+    }
+
+    /// Sends a whole System Exclusive message of `payload`, framed by `0xF0`
+    /// and `0xF7`, to everything subscribed to `port`, as one variable-length
+    /// legacy event.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TooLong`] for a message past `u32::MAX` bytes, with nothing
+    /// sent; otherwise `snd_seq_event_output_direct`'s code.
+    pub fn send_sysex(&self, port: PortId, payload: &[U7]) -> Result<()> {
+        let bytes: Vec<u8> = system_exclusive(payload).collect();
+        let ev = legacy::sysex_event(&bytes).ok_or(Error::TooLong { len: bytes.len() })?;
+        // `bytes` is alive until the call returns: alsa-lib writes the event and
+        // its external data before it does.
+        self.send_legacy_event(port, ev)
+    }
+
+    /// The one legacy send: `ev` to the port's subscribers, direct.
+    fn send_legacy_event(&self, port: PortId, mut ev: sys::snd_seq_event_t) -> Result<()> {
+        ev.queue = sys::SND_SEQ_QUEUE_DIRECT;
+        ev.source = sys::snd_seq_addr_t {
+            client: self.id.get(),
+            port: port.get(),
+        };
+        ev.dest = sys::snd_seq_addr_t {
+            client: sys::SND_SEQ_ADDRESS_SUBSCRIBERS,
+            port: 0,
+        };
+        // SAFETY: `self.seq` is open; `ev` is a fully initialised event of the
+        // measured layout (the compile-time asserts in `sys`), which alsa-lib
+        // reads and does not retain; a variable-length event's bytes are the
+        // caller's, alive for this call.
+        let rc = unsafe { sys::snd_seq_event_output_direct(self.seq, &mut ev) };
+        check(rc, Operation::EventOutputDirect).map(drop)
+    }
+
+    /// Renames this client (`snd_seq_set_client_name`); the sequencer announces
+    /// the change.
     ///
     /// # Errors
     ///
     /// [`Error::NulInName`] when `name` has a NUL.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
     pub fn rename(&self, name: &str) -> Result<()> {
         let cname = c_name(name)?;
         // SAFETY: `self.seq` is open; `cname` outlives the call.
@@ -561,45 +559,18 @@ impl Client {
         Ok(())
     }
 
-    /// Sets the capability bits of one of this client's ports; the sequencer
-    /// announces the change.
+    /// Sets the capability bits of one of this client's ports
+    /// (`snd_seq_port_info_set_capability`); the sequencer announces the change.
     ///
     /// # Errors
     ///
     /// The code of the call that failed.
-    #[cfg(feature = "testing")]
-    #[doc(hidden)]
     pub fn set_port_caps(&self, port: PortId, caps: PortCaps) -> Result<()> {
         self.edit_port(port, |info| {
             // SAFETY: `info` is a live record, filled from this client's port.
             unsafe { sys::snd_seq_port_info_set_capability(info, caps.bits()) };
         })
     }
-}
-
-/// A legacy (byte-oriented) channel event a [`Client::open_legacy`] client sends.
-#[cfg(feature = "testing")]
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LegacyEvent {
-    /// A Note On.
-    NoteOn {
-        /// Channel, 0 to 15.
-        channel: u8,
-        /// Note number.
-        note: u8,
-        /// Velocity.
-        velocity: u8,
-    },
-    /// A control change.
-    Controller {
-        /// Channel, 0 to 15.
-        channel: u8,
-        /// Controller number.
-        param: u32,
-        /// Value.
-        value: i32,
-    },
 }
 
 impl Drop for Client {

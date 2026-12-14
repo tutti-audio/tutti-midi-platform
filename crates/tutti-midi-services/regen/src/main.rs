@@ -1,5 +1,5 @@
 //! `regen <Windows.Devices.Midi2.winmd> <out.rs>`: writes the bindings
-//! `tutti-midi-services` checks in as `src/bindings.rs`. `regenerate-bindings.sh` fetches
+//! `tutti-midi-services` checks in as `src/sys.rs`. `regenerate-bindings.sh` fetches
 //! the winmd, checks its hash and runs this.
 
 use std::process::ExitCode;

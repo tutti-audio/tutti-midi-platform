@@ -3,7 +3,7 @@ name = "tutti-midi-services-bindings-gen"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Generates src/bindings.rs of tutti-midi-services from the Windows MIDI Services metadata"
+description = "Generates src/sys.rs of tutti-midi-services from the Windows MIDI Services metadata"
 
 # Not a member of the repository's workspace: it depends on the generator, which no
 # shipped crate builds. It has its own `Cargo.lock`.

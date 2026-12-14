@@ -8,8 +8,15 @@
 //! back to winmm, which its callback may not do. winmm calls the open input's
 //! callback on a thread of its own; an output has no callback.
 //!
-//! The crate is empty off Windows, except `lifetime`, the open-callback-close
-//! protocol with no OS call, which is tested and modelled on every target.
+//! Units are winmm's own: a short message is a `DWORD` (status byte first, low
+//! byte first), a stamp is milliseconds since the input started in a `u32` that
+//! wraps after 49.7 days, a port is a device index.
+//!
+//! The crate is empty off Windows, except the parts with no OS call, which are
+//! tested on every target: `lifetime` (the open-callback-close protocol, also
+//! modelled under loom), `clock` (the stamp's wrap), and the packing of a short
+//! message in `input` and `output`. Each file holds one concept, with its winmm
+//! calls behind `cfg(windows)`: `ports`, `input`, `output`, `clock`, `error`.
 //!
 //! ## What is here
 //!
@@ -32,18 +39,31 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![warn(unsafe_op_in_unsafe_fn)]
 
-// The OS-free protocol: tested everywhere, and used by `os`'s input.
+// The open-callback-close protocol: no OS call, tested and modelled everywhere.
 #[cfg(any(windows, test))]
 mod lifetime;
 
-// The OS-free packing of a short message and widening of a stamp: tested
-// everywhere, and used by `os`'s input and output.
+// The wrap of winmm's stamp: no OS call, tested everywhere.
 #[cfg(any(windows, test))]
-mod short;
+mod clock;
 
-// The one platform seam: the Windows half, or nothing.
-#[cfg(windows)]
-mod os;
+// Each of these holds an OS-free part, tested everywhere, and the winmm calls
+// behind `cfg(windows)` in the same file.
+#[cfg(any(windows, test))]
+mod input;
+#[cfg(any(windows, test))]
+mod output;
 
 #[cfg(windows)]
-pub use os::*;
+mod error;
+#[cfg(windows)]
+mod ports;
+
+#[cfg(windows)]
+pub use error::{Direction, Error, MmOperation, MmResult, OsOperation};
+#[cfg(windows)]
+pub use input::{Event, MidiIn};
+#[cfg(windows)]
+pub use output::MidiOut;
+#[cfg(windows)]
+pub use ports::{Caps, Input, InputPort, Output, OutputPort, Port, PortKind, ports};

@@ -42,7 +42,7 @@ loom = "0.7"
 # endpoint.
 synth-tests = []
 
-# The packing and stamp tests in `src/short.rs` and the registry's tests in `src/lifetime.rs`
+# The packing and stamp tests in `src/input.rs` and `src/clock.rs` and the registry's tests in `src/lifetime.rs`
 # run on every target.
 [dev-dependencies]
 tutti-midi1 = { workspace = true }

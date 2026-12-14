@@ -7,11 +7,26 @@
 //! the UMP spec defines (protocol, Function Block fields); a value CoreMIDI holds
 //! that the spec does not define is that field's reserved raw (`MaybeReserved`).
 //!
+//! The OS API is CoreMIDI (`MIDIServices.h`, the `MIDIEventList` calls of macOS 11 and
+//! the `MIDIUMPMutableEndpoint` class of macOS 15) and the Mach host clock. The units
+//! are CoreMIDI's: `MIDITimeStamp` host ticks (nanoseconds through `Timebase`),
+//! `OSStatus` codes, `MIDIUniqueID`, and UMP words. There is no `sys.rs`: the
+//! raw declarations are the `coremidi-sys` and `objc2-core-midi` crates'.
+//!
 //! The crate makes no policy choice: it retries nothing, waits for nothing and starts
 //! no thread. Each function makes the CoreMIDI call it names once and returns the
-//! `OSStatus` of a failure.
+//! `OSStatus` of a failure. CoreMIDI calls back on threads of its own: an input
+//! port's, a virtual destination's and an endpoint's receive callbacks and a
+//! virtual endpoint's block on its delivery thread, and a client's notification
+//! closure on the run loop of the thread that created the process's first client.
+//! `run_notifications` runs that loop on the caller's thread.
 //!
-//! The crate is empty off macOS, except the checks and decisions with no OS call
+//! One file holds one concept (`client`, `clock`, `error`, `endpoint_info`, `input`,
+//! `notification`, `output`, `ports`, `virtual_endpoint`): its OS-free part and that
+//! part's tests build on every host, and its CoreMIDI calls sit in a `coremidi`
+//! module behind `target_os = "macos"` in the same file.
+//!
+//! The crate is empty off macOS, except the decisions with no OS call
 //! (`Notification`'s mapping, the identity check of a take, the reading of a
 //! registration that reports failure without an error), which are tested on every
 //! target.
@@ -46,14 +61,57 @@
 #[path = "../tests/support/mod.rs"]
 mod test_support;
 
-// The OS-free checks and decisions: one seam, since only `os` uses them off tests.
+// Each file holds the OS-free part of its concept (and its tests) at the top level,
+// and its CoreMIDI calls in a `coremidi` module behind `target_os = "macos"`. Off
+// macOS only the tests reach the OS-free part.
 #[cfg(any(target_os = "macos", test))]
-// Off macOS only the tests reach them: the `os` half that uses and exports them is absent.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
-mod checks;
+mod client;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod clock;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod endpoint_info;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod error;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod input;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod notification;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod output;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod ports;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod virtual_endpoint;
 
-// The one platform seam: the macOS half, or nothing.
 #[cfg(target_os = "macos")]
-mod os;
+pub use client::{SharedClient, run_notifications};
 #[cfg(target_os = "macos")]
-pub use os::*;
+pub use clock::{Timebase, host_ticks};
+#[cfg(target_os = "macos")]
+pub use endpoint_info::{UmpBlockInfo, UmpEndpointInfo, UmpEndpointsError, ump_endpoints};
+#[cfg(target_os = "macos")]
+pub use error::{Error, ObjcException, Operation, OsStatus};
+#[cfg(target_os = "macos")]
+pub use input::InputPort;
+#[cfg(target_os = "macos")]
+pub use notification::Notification;
+#[cfg(target_os = "macos")]
+pub use output::OutputPort;
+#[cfg(target_os = "macos")]
+pub use ports::{
+    Destination, Endpoint, EndpointKind, FindError, Source, UniqueId, destinations,
+    find_destination, find_source, sources,
+};
+#[cfg(target_os = "macos")]
+pub use virtual_endpoint::{
+    BlockField, BlockRefusal, UmpDestination, UmpEndpoint, UmpSender, UmpSource,
+};

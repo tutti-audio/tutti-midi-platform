@@ -13,8 +13,13 @@ use tutti_midi1::control_change::ControllerNumber;
 use tutti_midi1::system::{self, Common, QuarterFrame, RealTime};
 use tutti_midi1::{MidiChannel, U7, U14};
 
-use crate::event::Announced;
+use crate::client::{Client, EAGAIN};
+use crate::error::{Error, Operation, Result, check};
+use crate::input::Read;
+use crate::notification::Announced;
+use crate::ports::PortId;
 use crate::sys;
+use tutti_midi1::data_format::system_exclusive;
 
 /// One event read from a legacy client's port, owned.
 ///
@@ -429,6 +434,118 @@ fn blank_event() -> sys::snd_seq_event_t {
         source: sys::snd_seq_addr_t::default(),
         dest: sys::snd_seq_addr_t::default(),
         data: [0; 12],
+    }
+}
+
+impl Client {
+    /// Opens a **legacy** client (no UMP version: the kernel treats it as a
+    /// MIDI 1.0 byte-event application), the kind of source a MIDI 1.0 device
+    /// or an old application is. The kernel translates the UMP packets a UMP
+    /// source sends it into legacy events
+    /// (`snd_seq_set_client_ump_conversion`, as [`open`](Self::open) asks for the
+    /// other way). It reads [`LegacyEvent`]s with
+    /// [`read_legacy_event`](Self::read_legacy_event) and sends with
+    /// [`send_channel_voice`](Self::send_channel_voice),
+    /// [`send_system`](Self::send_system) and [`send_sysex`](Self::send_sysex);
+    /// reading UMP from it is an error.
+    ///
+    /// # Errors
+    ///
+    /// The step that failed, with alsa-lib's code.
+    pub fn open_legacy(name: &str) -> Result<Self> {
+        let client = Self::open_plain(name)?;
+        // SAFETY: `client.raw()` is open.
+        let rc = unsafe { sys::snd_seq_set_client_ump_conversion(client.raw(), 1) };
+        check(rc, Operation::SetClientUmpConversion)?;
+        Ok(client)
+    }
+
+    /// Reads one legacy event (`snd_seq_event_input`). The client answers
+    /// [`Read::Empty`] when none is queued.
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_event_input`'s code for anything but an empty queue, an
+    /// overrun among them.
+    pub fn read_legacy_event(&self) -> Result<Read<LegacyEvent>> {
+        loop {
+            let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
+            // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
+            // success alsa-lib points it at a buffer it owns, valid until the
+            // next call on this client, and copied by value at once below.
+            let rc = unsafe { sys::snd_seq_event_input(self.raw(), &mut ev) };
+            if rc == EAGAIN {
+                return Ok(Read::Empty);
+            }
+            check(rc, Operation::EventInput)?;
+            // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev`,
+            // which `as_ref` checks for NULL; a variable-length event's bytes are
+            // valid with it, and both are copied out before any other call.
+            if let Some(ev) = unsafe { ev.as_ref() } {
+                // SAFETY: as above.
+                return Ok(Read::Event(unsafe { LegacyEvent::from_event(ev) }));
+            }
+        }
+    }
+
+    /// Sends a channel voice `message` on `channel` to everything subscribed to
+    /// `port`, as a legacy event.
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_event_output_direct`'s code.
+    pub fn send_channel_voice(
+        &self,
+        port: PortId,
+        channel: MidiChannel,
+        message: &channel_voice::Message,
+    ) -> Result<()> {
+        self.send_legacy_event(port, channel_voice_event(channel, message))
+    }
+
+    /// Sends a system common or real time `message` to everything subscribed to
+    /// `port`, as a legacy event.
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_event_output_direct`'s code.
+    pub fn send_system(&self, port: PortId, message: &system::Message) -> Result<()> {
+        self.send_legacy_event(port, system_event(message))
+    }
+
+    /// Sends a whole System Exclusive message of `payload`, framed by `0xF0`
+    /// and `0xF7`, to everything subscribed to `port`, as one variable-length
+    /// legacy event.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TooLong`] for a message past `u32::MAX` bytes, with nothing
+    /// sent; otherwise `snd_seq_event_output_direct`'s code.
+    pub fn send_sysex(&self, port: PortId, payload: &[U7]) -> Result<()> {
+        let bytes: Vec<u8> = system_exclusive(payload).collect();
+        let ev = sysex_event(&bytes).ok_or(Error::TooLong { len: bytes.len() })?;
+        // `bytes` is alive until the call returns: alsa-lib writes the event and
+        // its external data before it does.
+        self.send_legacy_event(port, ev)
+    }
+
+    /// The one legacy send: `ev` to the port's subscribers, direct.
+    fn send_legacy_event(&self, port: PortId, mut ev: sys::snd_seq_event_t) -> Result<()> {
+        ev.queue = sys::SND_SEQ_QUEUE_DIRECT;
+        ev.source = sys::snd_seq_addr_t {
+            client: self.id.get(),
+            port: port.get(),
+        };
+        ev.dest = sys::snd_seq_addr_t {
+            client: sys::SND_SEQ_ADDRESS_SUBSCRIBERS,
+            port: 0,
+        };
+        // SAFETY: `self.raw()` is open; `ev` is a fully initialised event of the
+        // measured layout (the compile-time asserts in `sys`), which alsa-lib
+        // reads and does not retain; a variable-length event's bytes are the
+        // caller's, alive for this call.
+        let rc = unsafe { sys::snd_seq_event_output_direct(self.raw(), &mut ev) };
+        check(rc, Operation::EventOutputDirect).map(drop)
     }
 }
 

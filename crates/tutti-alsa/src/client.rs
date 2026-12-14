@@ -1,17 +1,12 @@
-//! A UMP-mode ALSA sequencer client, and the queue clock it can start.
+//! The process's session with the sequencer: an open client, its protocol and its poll
+//! descriptors.
 
 use std::ffi::CString;
-use std::time::Duration;
+use std::os::raw::c_uint;
 
-use crate::address::{Address, ClientId, PortCaps, PortId, PortKind};
-use crate::error::{Error, Operation, Result, address_byte, check};
-use crate::event::Event;
-use crate::legacy::{self, LegacyEvent};
-use crate::records::{PoolRecord, PortRecord, StatusRecord};
+use crate::error::{Error, Operation, Result, check};
+use crate::ports::ClientId;
 use crate::sys;
-use tutti_midi1::data_format::system_exclusive;
-use tutti_midi1::{MidiChannel, U7, channel_voice, system};
-use tutti_ump::Ump;
 
 /// `-EAGAIN`: nothing queued yet on a non-blocking client.
 pub(crate) const EAGAIN: i32 = -11;
@@ -23,15 +18,6 @@ pub(crate) const EAGAIN: i32 = -11;
 /// [`Error::NulInName`] when `name` has a NUL, which a C string cannot hold.
 pub(crate) fn c_name(name: &str) -> Result<CString> {
     CString::new(name).map_err(|source| Error::NulInName { source })
-}
-
-/// What [`Client::read_event`] (or [`Client::read_legacy_event`]) found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Read<E = Event> {
-    /// One event.
-    Event(E),
-    /// Nothing queued (`-EAGAIN`).
-    Empty,
 }
 
 /// The MIDI protocol a UMP client asks the kernel to deliver (and to convert
@@ -61,7 +47,7 @@ impl UmpVersion {
 /// It is `Send` and not `Sync`: one thread uses it at a time.
 ///
 /// A client is non-blocking: [`read_event`](Client::read_event) answers
-/// [`Read::Empty`] when nothing is queued, and a send into a full destination is
+/// [`Read::Empty`](crate::Read::Empty) when nothing is queued, and a send into a full destination is
 /// refused with `-EAGAIN`. One client per connection, not one per backend, so one
 /// device going quiet stalls no other's reads.
 #[derive(Debug)]
@@ -117,7 +103,7 @@ impl Client {
     }
 
     /// `snd_seq_open` and the name: a client that is not yet a UMP client.
-    fn open_plain(name: &str) -> Result<Self> {
+    pub(crate) fn open_plain(name: &str) -> Result<Self> {
         // `"hw"`, not `"default"`. The sequencer is a kernel device, and `hw`
         // addresses it directly; `default` routes through a config-file plugin
         // that, on at least Ubuntu, **cannot be opened non-blocking**: it
@@ -161,387 +147,41 @@ impl Client {
         self.id
     }
 
-    /// Creates a port on this client with `caps` and `kind`, and returns its number.
+    /// The client's input descriptors (`snd_seq_poll_descriptors` for `POLLIN`), as
+    /// `pollfd`s with `revents` zero.
+    ///
+    /// The descriptors belong to the client: they stay open until it drops, and a
+    /// caller never closes them.
     ///
     /// # Errors
     ///
-    /// `snd_seq_create_simple_port`'s code, or [`Error::Number`] for a number
-    /// that is no port.
-    pub fn open_port(&self, name: &str, caps: PortCaps, kind: PortKind) -> Result<PortId> {
-        let cname = c_name(name)?;
-        // SAFETY: `self.seq` is open; `cname` outlives the call.
+    /// The code of the descriptor query that failed.
+    pub fn poll_descriptors(&self) -> Result<Vec<libc::pollfd>> {
+        let events = libc::POLLIN;
+        // SAFETY: `self` is open.
+        let rc = unsafe { sys::snd_seq_poll_descriptors_count(self.raw(), events) };
+        let count = check(rc, Operation::PollDescriptorsCount)?;
+        let space = count as usize;
+        let mut polls = vec![
+            libc::pollfd {
+                fd: -1,
+                events: 0,
+                revents: 0
+            };
+            space
+        ];
+        // SAFETY: `polls` is `space` `pollfd`s, which is `count` of them, and
+        // alsa-lib writes at most that many.
         let rc = unsafe {
-            sys::snd_seq_create_simple_port(self.seq, cname.as_ptr(), caps.bits(), kind.bits())
-        };
-        let id = check(rc, Operation::CreateSimplePort)?;
-        PortId::from_int(id).ok_or(Error::Number { what: "port", id })
-    }
-
-    /// Subscribes `port` to what the port at `source` sends.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_connect_from`'s code: the address is not one that exists.
-    pub fn connect_from(&self, port: PortId, source: Address) -> Result<()> {
-        // SAFETY: `self.seq` is open; the arguments are plain integers the
-        // sequencer validates.
-        let rc = unsafe {
-            sys::snd_seq_connect_from(
-                self.seq,
-                i32::from(port.get()),
-                i32::from(source.client().get()),
-                i32::from(source.port().get()),
+            sys::snd_seq_poll_descriptors(
+                self.raw(),
+                polls.as_mut_ptr().cast(),
+                c_uint::try_from(space).unwrap_or(c_uint::MAX),
+                events,
             )
         };
-        check(rc, Operation::ConnectFrom).map(drop)
-    }
-
-    /// Subscribes the port at `dest` to what `port` sends.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_connect_to`'s code: the address is not one that exists.
-    pub fn connect_to(&self, port: PortId, dest: Address) -> Result<()> {
-        // SAFETY: `self.seq` is open; the arguments are plain integers the
-        // sequencer validates.
-        let rc = unsafe {
-            sys::snd_seq_connect_to(
-                self.seq,
-                i32::from(port.get()),
-                i32::from(dest.client().get()),
-                i32::from(dest.port().get()),
-            )
-        };
-        check(rc, Operation::ConnectTo).map(drop)
-    }
-
-    /// Subscribes `port` to the system announce port, which sends an event
-    /// whenever a client or port starts, exits or changes.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_connect_from`'s code.
-    pub fn connect_from_announce(&self, port: PortId) -> Result<()> {
-        self.connect_from(port, Address::ANNOUNCE)
-    }
-
-    /// Reads one event, skipping a read that succeeds with none. The client
-    /// answers [`Read::Empty`] when none is queued.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_ump_event_input`'s code for anything but an empty queue, an
-    /// overrun among them.
-    pub fn read_event(&self) -> Result<Read> {
-        loop {
-            let mut ev: *mut sys::snd_seq_ump_event_t = std::ptr::null_mut();
-            // SAFETY: `self.seq` is open; `ev` is a valid out-pointer. On
-            // success alsa-lib points it at a buffer it owns, valid until the
-            // next call on this client. `ev` is copied by value at once below,
-            // before any such call, and a `Client` is `!Sync`, so no other
-            // thread calls into it meanwhile.
-            let rc = unsafe { sys::snd_seq_ump_event_input(self.seq, &mut ev) };
-            if rc == EAGAIN {
-                return Ok(Read::Empty);
-            }
-            check(rc, Operation::UmpEventInput)?;
-            // A success with no event is read again.
-            // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev`,
-            // which `as_ref` checks for NULL; it is copied out by value before
-            // any other call.
-            if let Some(ev) = unsafe { ev.as_ref() } {
-                return Ok(Read::Event(Event::from_event(ev)));
-            }
-        }
-    }
-
-    /// Sends one UMP message to everything subscribed to `port` (see
-    /// [`connect_to`](Self::connect_to)), immediately, bypassing any queue.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_ump_event_output_direct`'s code; `-EAGAIN` when the
-    /// destination has no room.
-    pub fn send_to_subscribers(&self, port: PortId, ump: &Ump) -> Result<()> {
-        self.send_ump_event(port, ump, None)
-    }
-
-    /// Sends one UMP message to everything subscribed to `port`, held by
-    /// `queue` until the queue's real time reaches `at` (a time since the
-    /// queue started: [`QueueClock::now`]); an `at` already past is delivered
-    /// at once. The queue must be this client's own ([`start_queue`](Self::start_queue)):
-    /// another client's is refused by the sequencer.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_ump_event_output_direct`'s code; `-EAGAIN` when the
-    /// destination has no room.
-    pub fn send_to_subscribers_at(
-        &self,
-        port: PortId,
-        ump: &Ump,
-        queue: &QueueClock,
-        at: Duration,
-    ) -> Result<()> {
-        self.send_ump_event(port, ump, Some((queue.queue, at)))
-    }
-
-    /// The one send: direct, or scheduled on a queue of this client's.
-    fn send_ump_event(&self, port: PortId, ump: &Ump, on: Option<(u8, Duration)>) -> Result<()> {
-        let operation = Operation::UmpEventOutputDirect;
-        let mut ev = sys::snd_seq_ump_event_t {
-            // `SND_SEQ_EVENT_NONE`. For a UMP event the type field is unused:
-            // the message type lives in the first word's top nibble.
-            type_: 0,
-            flags: sys::SND_SEQ_EVENT_UMP,
-            source: sys::snd_seq_addr_t {
-                client: self.id.get(),
-                port: port.get(),
-            },
-            // **Not** the destination's own address, even though it is known.
-            //
-            // The port is already subscribed (`connect_to`), and an explicit
-            // `dest` on top of a subscription is rejected outright:
-            // `snd_seq_ump_event_output_direct` returns an error, not a partial
-            // send. `SUBSCRIBERS` means "everyone connected to my port", which
-            // is exactly the set `connect_to` established.
-            dest: sys::snd_seq_addr_t {
-                client: sys::SND_SEQ_ADDRESS_SUBSCRIBERS,
-                port: 0,
-            },
-            // Dispatch now rather than through a queue. Zero here is queue 0, a
-            // real queue this client never created, which is the other half of
-            // that same `-EINVAL`.
-            queue: sys::SND_SEQ_QUEUE_DIRECT,
-            ..Default::default()
-        };
-        if let Some((queue, at)) = on {
-            ev.queue = queue;
-            // Absolute (`SND_SEQ_TIME_MODE_ABS` is the clear bit), real time.
-            ev.flags |= sys::SND_SEQ_TIME_STAMP_REAL;
-            // A queue's real time counts seconds in a `c_uint`: saturate at
-            // its end rather than wrap to the past.
-            let secs = u32::try_from(at.as_secs()).unwrap_or(u32::MAX);
-            ev.time[..4].copy_from_slice(&secs.to_ne_bytes());
-            ev.time[4..].copy_from_slice(&at.subsec_nanos().to_ne_bytes());
-        }
-        // The message's own words, the rest of the event's fixed field zero.
-        let words = ump.words();
-        ev.ump[..words.len()].copy_from_slice(words);
-
-        // SAFETY: `self.seq` is open; `ev` is a fully initialised event of the
-        // measured layout (the compile-time asserts in `sys`), which alsa-lib
-        // reads and does not retain. `output_direct` hands it to the kernel
-        // without buffering, and the kernel holds it until `ev.time` on the
-        // queue named in `ev.queue`.
-        let rc = unsafe { sys::snd_seq_ump_event_output_direct(self.seq, &mut ev) };
-        check(rc, operation).map(drop)
-    }
-
-    /// How many more events this client can hold in its own output pool: what
-    /// a scheduled send needs a cell of, until the queue delivers it. A send
-    /// that finds the pool full is refused.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_get_client_pool`'s code.
-    pub fn output_free(&self) -> Result<usize> {
-        let pool = PoolRecord::new()?;
-        // SAFETY: `self.seq` is open and `pool` is a live record.
-        let rc = unsafe { sys::snd_seq_get_client_pool(self.seq, pool.as_ptr()) };
-        check(rc, Operation::GetClientPool)?;
-        // SAFETY: `pool` was just filled and is live.
-        Ok(unsafe { sys::snd_seq_client_pool_get_output_free(pool.as_ptr()) })
-    }
-
-    /// Allocates and starts a queue of this client's own: a real-time clock
-    /// that counts from zero now, read with [`QueueClock::now`] and used to
-    /// schedule sends ([`send_to_subscribers_at`](Self::send_to_subscribers_at)).
-    /// It closes with this client.
-    ///
-    /// # Errors
-    ///
-    /// The code of the call that failed.
-    pub fn start_queue(&self) -> Result<QueueClock> {
-        // SAFETY: `self.seq` is open.
-        let rc = unsafe { sys::snd_seq_alloc_queue(self.seq) };
-        let queue = address_byte("queue", check(rc, Operation::AllocQueue)?)?;
-        // SAFETY: `self.seq` is open; a NULL event is the call's documented
-        // "send directly".
-        let rc = unsafe {
-            sys::snd_seq_control_queue(
-                self.seq,
-                i32::from(queue),
-                i32::from(sys::SND_SEQ_EVENT_START),
-                0,
-                std::ptr::null_mut(),
-            )
-        };
-        check(rc, Operation::ControlQueue)?;
-        // The control event is buffered, not sent, until the buffer is drained.
-        // SAFETY: `self.seq` is open.
-        let rc = unsafe { sys::snd_seq_drain_output(self.seq) };
-        check(rc, Operation::DrainOutput)?;
-        Ok(QueueClock {
-            queue,
-            status: StatusRecord::new()?,
-        })
-    }
-
-    /// Starts a queue of this client's own and makes `port` stamp each event it
-    /// receives with that queue's real time, at the moment the kernel delivers
-    /// it. The returned clock reads that queue, and the queue closes with this
-    /// client.
-    ///
-    /// # Errors
-    ///
-    /// The code of the call that failed.
-    pub fn stamp_port(&self, port: PortId) -> Result<QueueClock> {
-        let clock = self.start_queue()?;
-        let queue = clock.queue;
-        self.edit_port(port, |info| {
-            // SAFETY: `info` is a live record, filled from this client's port.
-            unsafe {
-                sys::snd_seq_port_info_set_timestamping(info, 1);
-                sys::snd_seq_port_info_set_timestamp_real(info, 1);
-                sys::snd_seq_port_info_set_timestamp_queue(info, i32::from(queue));
-            }
-        })?;
-        Ok(clock)
-    }
-
-    /// Reads one of this client's ports into a record, lets `edit` change it,
-    /// and writes it back; the sequencer announces the change.
-    fn edit_port(
-        &self,
-        port: PortId,
-        edit: impl FnOnce(*mut sys::snd_seq_port_info_t),
-    ) -> Result<()> {
-        let info = PortRecord::new()?;
-        // SAFETY: `self.seq` is open and `info` is a live record.
-        let rc =
-            unsafe { sys::snd_seq_get_port_info(self.seq, i32::from(port.get()), info.as_ptr()) };
-        check(rc, Operation::GetPortInfo)?;
-        edit(info.as_ptr());
-        // SAFETY: `self.seq` is open and `info` is a live record.
-        let rc =
-            unsafe { sys::snd_seq_set_port_info(self.seq, i32::from(port.get()), info.as_ptr()) };
-        check(rc, Operation::SetPortInfo).map(drop)
-    }
-
-    /// The sequencer handle, for the crate's other modules.
-    pub(crate) fn raw(&self) -> *mut sys::snd_seq_t {
-        self.seq
-    }
-
-    /// Opens a **legacy** client (no UMP version: the kernel treats it as a
-    /// MIDI 1.0 byte-event application), the kind of source a MIDI 1.0 device
-    /// or an old application is. The kernel translates the UMP packets a UMP
-    /// source sends it into legacy events
-    /// (`snd_seq_set_client_ump_conversion`, as [`open`](Self::open) asks for the
-    /// other way). It reads [`LegacyEvent`]s with
-    /// [`read_legacy_event`](Self::read_legacy_event) and sends with
-    /// [`send_channel_voice`](Self::send_channel_voice),
-    /// [`send_system`](Self::send_system) and [`send_sysex`](Self::send_sysex);
-    /// reading UMP from it is an error.
-    ///
-    /// # Errors
-    ///
-    /// The step that failed, with alsa-lib's code.
-    pub fn open_legacy(name: &str) -> Result<Self> {
-        let client = Self::open_plain(name)?;
-        // SAFETY: `client.seq` is open.
-        let rc = unsafe { sys::snd_seq_set_client_ump_conversion(client.seq, 1) };
-        check(rc, Operation::SetClientUmpConversion)?;
-        Ok(client)
-    }
-
-    /// Reads one legacy event (`snd_seq_event_input`). The client answers
-    /// [`Read::Empty`] when none is queued.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_event_input`'s code for anything but an empty queue, an
-    /// overrun among them.
-    pub fn read_legacy_event(&self) -> Result<Read<LegacyEvent>> {
-        loop {
-            let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
-            // SAFETY: `self.seq` is open; `ev` is a valid out-pointer. On
-            // success alsa-lib points it at a buffer it owns, valid until the
-            // next call on this client, and copied by value at once below.
-            let rc = unsafe { sys::snd_seq_event_input(self.seq, &mut ev) };
-            if rc == EAGAIN {
-                return Ok(Read::Empty);
-            }
-            check(rc, Operation::EventInput)?;
-            // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev`,
-            // which `as_ref` checks for NULL; a variable-length event's bytes are
-            // valid with it, and both are copied out before any other call.
-            if let Some(ev) = unsafe { ev.as_ref() } {
-                // SAFETY: as above.
-                return Ok(Read::Event(unsafe { LegacyEvent::from_event(ev) }));
-            }
-        }
-    }
-
-    /// Sends a channel voice `message` on `channel` to everything subscribed to
-    /// `port`, as a legacy event.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_event_output_direct`'s code.
-    pub fn send_channel_voice(
-        &self,
-        port: PortId,
-        channel: MidiChannel,
-        message: &channel_voice::Message,
-    ) -> Result<()> {
-        self.send_legacy_event(port, legacy::channel_voice_event(channel, message))
-    }
-
-    /// Sends a system common or real time `message` to everything subscribed to
-    /// `port`, as a legacy event.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_event_output_direct`'s code.
-    pub fn send_system(&self, port: PortId, message: &system::Message) -> Result<()> {
-        self.send_legacy_event(port, legacy::system_event(message))
-    }
-
-    /// Sends a whole System Exclusive message of `payload`, framed by `0xF0`
-    /// and `0xF7`, to everything subscribed to `port`, as one variable-length
-    /// legacy event.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::TooLong`] for a message past `u32::MAX` bytes, with nothing
-    /// sent; otherwise `snd_seq_event_output_direct`'s code.
-    pub fn send_sysex(&self, port: PortId, payload: &[U7]) -> Result<()> {
-        let bytes: Vec<u8> = system_exclusive(payload).collect();
-        let ev = legacy::sysex_event(&bytes).ok_or(Error::TooLong { len: bytes.len() })?;
-        // `bytes` is alive until the call returns: alsa-lib writes the event and
-        // its external data before it does.
-        self.send_legacy_event(port, ev)
-    }
-
-    /// The one legacy send: `ev` to the port's subscribers, direct.
-    fn send_legacy_event(&self, port: PortId, mut ev: sys::snd_seq_event_t) -> Result<()> {
-        ev.queue = sys::SND_SEQ_QUEUE_DIRECT;
-        ev.source = sys::snd_seq_addr_t {
-            client: self.id.get(),
-            port: port.get(),
-        };
-        ev.dest = sys::snd_seq_addr_t {
-            client: sys::SND_SEQ_ADDRESS_SUBSCRIBERS,
-            port: 0,
-        };
-        // SAFETY: `self.seq` is open; `ev` is a fully initialised event of the
-        // measured layout (the compile-time asserts in `sys`), which alsa-lib
-        // reads and does not retain; a variable-length event's bytes are the
-        // caller's, alive for this call.
-        let rc = unsafe { sys::snd_seq_event_output_direct(self.seq, &mut ev) };
-        check(rc, Operation::EventOutputDirect).map(drop)
+        check(rc, Operation::PollDescriptors)?;
+        Ok(polls)
     }
 
     /// Renames this client (`snd_seq_set_client_name`); the sequencer announces
@@ -557,17 +197,9 @@ impl Client {
         Ok(())
     }
 
-    /// Sets the capability bits of one of this client's ports
-    /// (`snd_seq_port_info_set_capability`); the sequencer announces the change.
-    ///
-    /// # Errors
-    ///
-    /// The code of the call that failed.
-    pub fn set_port_caps(&self, port: PortId, caps: PortCaps) -> Result<()> {
-        self.edit_port(port, |info| {
-            // SAFETY: `info` is a live record, filled from this client's port.
-            unsafe { sys::snd_seq_port_info_set_capability(info, caps.bits()) };
-        })
+    /// The sequencer handle, for the crate's other modules.
+    pub(crate) fn raw(&self) -> *mut sys::snd_seq_t {
+        self.seq
     }
 }
 
@@ -576,38 +208,6 @@ impl Drop for Client {
         // SAFETY: opened by `open`, closed exactly once: `seq` is private and
         // never reassigned.
         unsafe { sys::snd_seq_close(self.seq) };
-    }
-}
-
-/// A queue's real-time clock, read through a status record kept for the
-/// purpose. Made by [`Client::stamp_port`].
-#[derive(Debug)]
-pub struct QueueClock {
-    queue: u8,
-    status: StatusRecord,
-}
-
-impl QueueClock {
-    /// The queue's real time now, as the time since it started. `client` is the
-    /// one that made the queue: another client has no such queue, and the call
-    /// fails.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_get_queue_status`'s code, or [`Error::NoQueueTime`] when the
-    /// sequencer will not say.
-    pub fn now(&mut self, client: &Client) -> Result<Duration> {
-        // SAFETY: `client.seq` is open and `status` is a live record.
-        let rc = unsafe {
-            sys::snd_seq_get_queue_status(client.seq, i32::from(self.queue), self.status.as_ptr())
-        };
-        check(rc, Operation::GetQueueStatus)?;
-        // SAFETY: `status` was just filled; the pointer is into it and read at
-        // once, before the record is used again.
-        let time =
-            unsafe { sys::snd_seq_queue_status_get_real_time(self.status.as_ptr()).as_ref() }
-                .ok_or(Error::NoQueueTime)?;
-        Ok(Duration::new(u64::from(time.tv_sec), time.tv_nsec))
     }
 }
 

@@ -1,0 +1,399 @@
+//! The sources and destinations CoreMIDI lists, and `kMIDIPropertyUniqueID`.
+
+use std::fmt;
+
+/// A CoreMIDI object's `kMIDIPropertyUniqueID`: an `SInt32` that persists across
+/// restarts and device list refreshes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UniqueId(i32);
+
+impl UniqueId {
+    /// The id with value `raw`.
+    #[must_use]
+    pub const fn new(raw: i32) -> Self {
+        Self(raw)
+    }
+
+    /// The value.
+    #[must_use]
+    pub const fn get(self) -> i32 {
+        self.0
+    }
+}
+
+impl fmt::Display for UniqueId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// The `MIDIObjectType` of a source: `kMIDIObjectType_Source` of `MIDIServices.h`.
+pub(crate) const OBJECT_TYPE_SOURCE: i32 = 2;
+/// The `MIDIObjectType` of a destination: `kMIDIObjectType_Destination` of
+/// `MIDIServices.h`.
+pub(crate) const OBJECT_TYPE_DESTINATION: i32 = 3;
+
+/// An endpoint was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FindError {
+    /// No endpoint has this unique id: it was removed, or never existed.
+    #[error("no CoreMIDI endpoint has unique id {0}")]
+    Missing(UniqueId),
+    /// The unique id names an object that is not a source (or destination) as asked.
+    #[error("CoreMIDI object {0} is not the kind of endpoint asked for")]
+    WrongKind(UniqueId),
+    /// The object taken reads a different unique id than the one asked for (or
+    /// none): the list changed between the listing and the take.
+    #[error("the CoreMIDI object taken for unique id {wanted} reads {found:?}")]
+    Changed {
+        /// The id asked for.
+        wanted: UniqueId,
+        /// The id the object reads now.
+        found: Option<UniqueId>,
+    },
+}
+
+/// Checks an object CoreMIDI returned for `wanted`: it has the `MIDIObjectType`
+/// `expected` and reads `wanted` as its unique id.
+pub(crate) fn confirm(
+    wanted: UniqueId,
+    expected: i32,
+    object_type: i32,
+    found: Option<UniqueId>,
+) -> Result<(), FindError> {
+    if object_type != expected {
+        return Err(FindError::WrongKind(wanted));
+    }
+    if found != Some(wanted) {
+        return Err(FindError::Changed { wanted, found });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    const WANTED: UniqueId = UniqueId::new(1234);
+
+    /// `kMIDIObjectType_Source` is 2 and `kMIDIObjectType_Destination` is 3.
+    #[test]
+    fn an_object_of_the_kind_asked_for_with_the_id_asked_for_is_taken() {
+        assert_eq!(confirm(WANTED, OBJECT_TYPE_SOURCE, 2, Some(WANTED)), Ok(()));
+        assert_eq!(
+            confirm(WANTED, OBJECT_TYPE_DESTINATION, 3, Some(WANTED)),
+            Ok(())
+        );
+    }
+
+    /// A list shift between listing and take leaves the object with another id:
+    /// the take fails and names both.
+    #[test]
+    fn an_object_with_another_id_is_refused() {
+        let other = UniqueId::new(-77);
+        assert_eq!(
+            confirm(WANTED, OBJECT_TYPE_SOURCE, 2, Some(other)),
+            Err(FindError::Changed {
+                wanted: WANTED,
+                found: Some(other)
+            })
+        );
+        assert_eq!(
+            confirm(WANTED, OBJECT_TYPE_DESTINATION, 3, None),
+            Err(FindError::Changed {
+                wanted: WANTED,
+                found: None
+            })
+        );
+    }
+
+    /// A source is not a destination, nor a device, entity or external endpoint.
+    #[test]
+    fn an_object_of_another_kind_is_refused() {
+        for object_type in [-1, 0, 1, 3, 16, 17, 18, 19] {
+            assert_eq!(
+                confirm(WANTED, OBJECT_TYPE_SOURCE, object_type, Some(WANTED)),
+                Err(FindError::WrongKind(WANTED)),
+                "type {object_type}"
+            );
+        }
+        assert_eq!(
+            confirm(WANTED, OBJECT_TYPE_DESTINATION, 2, Some(WANTED)),
+            Err(FindError::WrongKind(WANTED))
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod coremidi {
+    use super::*;
+    use crate::UniqueId;
+    use core_foundation::base::TCFType;
+    use core_foundation::string::{CFString, CFStringRef};
+    use coremidi_sys::{
+        ItemCount, MIDIEndpointRef, MIDIGetDestination, MIDIGetNumberOfDestinations,
+        MIDIGetNumberOfSources, MIDIGetSource, MIDIObjectFindByUniqueID,
+        MIDIObjectGetIntegerProperty, MIDIObjectGetStringProperty, MIDIObjectRef, MIDIObjectType,
+        kMIDIPropertyDisplayName, kMIDIPropertyName, kMIDIPropertyProtocolID,
+        kMIDIPropertyUniqueID,
+    };
+    use std::marker::PhantomData;
+    use std::ptr;
+    use tutti_ump::reserved::MaybeReserved;
+    use tutti_ump::stream::Protocol;
+
+    impl UniqueId {
+        /// The id of `object`, `None` for the null reference (an endpoint with no
+        /// source or no destination) or an object that has none.
+        pub(crate) fn of(object: MIDIObjectRef) -> Option<Self> {
+            if object == 0 {
+                return None;
+            }
+            let mut id: i32 = 0;
+            // SAFETY: `kMIDIPropertyUniqueID` is a constant CFString CoreMIDI exports,
+            // and `id` is a valid out-pointer for the call. A stale reference makes the
+            // call return an error status, which reads as `None`.
+            let status =
+                unsafe { MIDIObjectGetIntegerProperty(object, kMIDIPropertyUniqueID, &mut id) };
+            (status == 0).then_some(Self::new(id))
+        }
+    }
+
+    mod sealed {
+        /// The `MIDIObjectType` of the objects of one kind. Nameable only in this
+        /// crate, so no other crate can mark an endpoint as a kind CoreMIDI lacks.
+        pub trait Sealed {
+            /// The `MIDIObjectType` an endpoint of this kind has.
+            const OBJECT_TYPE: i32;
+        }
+    }
+
+    /// Which end of a connection an [`Endpoint`] is: [`Source`] or [`Destination`].
+    /// Sealed.
+    pub trait EndpointKind: sealed::Sealed {}
+
+    /// The marker of a source: what a device sends from, which an
+    /// [`InputPort`](crate::InputPort) connects to.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct Source;
+
+    /// The marker of a destination: what a device receives at, which an
+    /// [`OutputPort`](crate::OutputPort) sends to.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct Destination;
+
+    impl sealed::Sealed for Source {
+        const OBJECT_TYPE: i32 = OBJECT_TYPE_SOURCE;
+    }
+
+    impl sealed::Sealed for Destination {
+        const OBJECT_TYPE: i32 = OBJECT_TYPE_DESTINATION;
+    }
+
+    impl EndpointKind for Source {}
+    impl EndpointKind for Destination {}
+
+    /// A source or destination CoreMIDI listed or was asked for by id, as `K` says.
+    ///
+    /// It owns its object reference privately and has no list position. The
+    /// reference is CoreMIDI's, valid until the endpoint is removed; a read after
+    /// that returns `None`, or the value of another object if CoreMIDI reuses the
+    /// reference.
+    ///
+    /// A source is what [`InputPort::connect`](crate::InputPort::connect) takes and a
+    /// destination is what [`OutputPort::send`](crate::OutputPort::send) takes; the
+    /// other kind does not compile.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct Endpoint<K: EndpointKind> {
+        reference: MIDIEndpointRef,
+        id: UniqueId,
+        kind: PhantomData<K>,
+    }
+
+    impl<K: EndpointKind> Endpoint<K> {
+        /// The endpoint at `reference`, with the id it reads; `None` for the null
+        /// reference or an object with no id.
+        fn of(reference: MIDIEndpointRef) -> Option<Self> {
+            Some(Self {
+                reference,
+                id: UniqueId::of(reference)?,
+                kind: PhantomData,
+            })
+        }
+
+        /// The endpoint's object reference, for a call that takes an endpoint.
+        pub(crate) fn reference(&self) -> MIDIEndpointRef {
+            self.reference
+        }
+
+        /// Its `kMIDIPropertyUniqueID`, read when it was listed or taken.
+        #[must_use]
+        pub fn id(&self) -> UniqueId {
+            self.id
+        }
+
+        /// What a user sees in Audio MIDI Setup (`kMIDIPropertyDisplayName`), else the
+        /// bare endpoint name (`kMIDIPropertyName`); `None` when neither is a
+        /// non-empty string.
+        #[must_use]
+        pub fn name(&self) -> Option<String> {
+            // SAFETY: the property names are constant CFStrings CoreMIDI exports.
+            let (display, name) = unsafe { (kMIDIPropertyDisplayName, kMIDIPropertyName) };
+            string_property(self.reference, display)
+                .or_else(|| string_property(self.reference, name))
+        }
+
+        /// The Protocol `kMIDIPropertyProtocolID` names: 1 (`kMIDIProtocol_1_0`) is
+        /// MIDI 1.0, 2 (`kMIDIProtocol_2_0`) is MIDI 2.0 and any other value is
+        /// reserved; `None` when the endpoint does not report one.
+        #[must_use]
+        pub fn protocol(&self) -> Option<MaybeReserved<Protocol>> {
+            let mut value: i32 = 0;
+            // SAFETY: `kMIDIPropertyProtocolID` is a constant CFString CoreMIDI
+            // exports and `value` is a valid out-pointer; a stale reference or an
+            // absent property returns an error status, which reads as `None`.
+            let status = unsafe {
+                MIDIObjectGetIntegerProperty(self.reference, kMIDIPropertyProtocolID, &mut value)
+            };
+            (status == 0).then(|| MaybeReserved::from_raw(u8::try_from(value).unwrap_or(u8::MAX)))
+        }
+    }
+
+    /// `object`'s string property `property`, `None` when it has none or it is empty.
+    fn string_property(object: MIDIObjectRef, property: CFStringRef) -> Option<String> {
+        let mut value: CFStringRef = ptr::null();
+        // SAFETY: `property` is a CFString CoreMIDI exports and `value` is a valid
+        // out-pointer. A stale reference or an absent property returns an error
+        // status and leaves `value` null.
+        let status = unsafe { MIDIObjectGetStringProperty(object, property, &mut value) };
+        if status != 0 || value.is_null() {
+            return None;
+        }
+        // SAFETY: the call returned a CFString it created for the caller (CoreMIDI's
+        // `Get...Property` functions follow the Create rule), which this takes over
+        // and releases once.
+        let text = unsafe { CFString::wrap_under_create_rule(value) }.to_string();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The sources CoreMIDI lists now. A device that comes or goes while this runs
+    /// may be missing from the list, never paired with another's id.
+    #[must_use]
+    pub fn sources() -> Vec<Endpoint<Source>> {
+        // SAFETY: a plain query.
+        let count = unsafe { MIDIGetNumberOfSources() };
+        (0..count)
+            .filter_map(|index: ItemCount| {
+                // SAFETY: a plain query; an index past the list (it shrank) returns
+                // 0, the null reference, which `Endpoint::of` reads as `None`.
+                let reference = unsafe { MIDIGetSource(index) };
+                Endpoint::of(reference)
+            })
+            .collect()
+    }
+
+    /// The destinations CoreMIDI lists now, as [`sources`] lists sources.
+    #[must_use]
+    pub fn destinations() -> Vec<Endpoint<Destination>> {
+        // SAFETY: a plain query.
+        let count = unsafe { MIDIGetNumberOfDestinations() };
+        (0..count)
+            .filter_map(|index: ItemCount| {
+                // SAFETY: as in `sources`.
+                let reference = unsafe { MIDIGetDestination(index) };
+                Endpoint::of(reference)
+            })
+            .collect()
+    }
+
+    /// The source with unique id `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`FindError::Missing`] when no object has the id, [`FindError::WrongKind`] when
+    /// it is not a source, and [`FindError::Changed`] when the object reads another id.
+    pub fn find_source(id: UniqueId) -> Result<Endpoint<Source>, FindError> {
+        find(id)
+    }
+
+    /// The destination with unique id `id`.
+    ///
+    /// # Errors
+    ///
+    /// As [`find_source`], for a destination.
+    pub fn find_destination(id: UniqueId) -> Result<Endpoint<Destination>, FindError> {
+        find(id)
+    }
+
+    fn find<K: EndpointKind>(id: UniqueId) -> Result<Endpoint<K>, FindError> {
+        let mut object: MIDIObjectRef = 0;
+        let mut object_type: MIDIObjectType = 0;
+        // SAFETY: `object` and `object_type` are valid out-pointers; an id no object
+        // has returns an error status, which is `Missing`.
+        let status = unsafe { MIDIObjectFindByUniqueID(id.get(), &mut object, &mut object_type) };
+        if status != 0 || object == 0 {
+            return Err(FindError::Missing(id));
+        }
+        confirm(id, K::OBJECT_TYPE, object_type, UniqueId::of(object))?;
+        Ok(Endpoint {
+            reference: object,
+            id,
+            kind: PhantomData,
+        })
+    }
+
+    #[cfg(test)]
+    mod endpoint_tests {
+        use super::*;
+
+        /// The null reference has no id, so no endpoint is made of it (a listing never
+        /// yields it), and a take that finds no object (`find` gives `Missing`) never
+        /// reaches the id check.
+        #[test]
+        fn the_null_reference_has_no_endpoint() {
+            assert_eq!(Endpoint::<Source>::of(0), None);
+            assert_eq!(Endpoint::<Destination>::of(0), None);
+            assert_eq!(UniqueId::of(0), None);
+        }
+
+        /// An id no endpoint has is `Missing`, never another device.
+        #[test]
+        fn an_id_no_endpoint_has_is_missing() {
+            let taken: Vec<_> = sources()
+                .iter()
+                .map(Endpoint::id)
+                .chain(destinations().iter().map(Endpoint::id))
+                .collect();
+            let id = (i32::MIN..)
+                .map(UniqueId::new)
+                .find(|id| !taken.contains(id))
+                .expect("an unused id");
+            assert_eq!(find_source(id), Err(FindError::Missing(id)));
+            assert_eq!(find_destination(id), Err(FindError::Missing(id)));
+        }
+
+        /// Every endpoint listed is taken again by its id as the same endpoint, and
+        /// as the kind it was listed as: a source is not a destination.
+        #[test]
+        fn a_listed_endpoint_is_taken_again_by_its_id() {
+            for source in sources() {
+                assert_eq!(find_source(source.id()), Ok(source));
+                assert_eq!(
+                    find_destination(source.id()),
+                    Err(FindError::WrongKind(source.id()))
+                );
+            }
+            for destination in destinations() {
+                assert_eq!(find_destination(destination.id()), Ok(destination));
+                assert_eq!(
+                    find_source(destination.id()),
+                    Err(FindError::WrongKind(destination.id()))
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use coremidi::*;

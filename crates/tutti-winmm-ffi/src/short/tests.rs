@@ -2,20 +2,31 @@ use std::time::Duration;
 
 use tutti_midi1::Message;
 use tutti_midi1::data_format::parse_exact;
-use tutti_midi1::sysex::Byte;
 
-use super::{Stamps, pack, unpack};
+use super::{Short, Stamps, pack_channel_voice, pack_system, unpack};
 
-/// The message of MIDI 1.0 `bytes`, which the tests state as the wire gives them.
-fn message(bytes: &[u8]) -> Message {
-    parse_exact(bytes).expect("a whole MIDI 1.0 message")
+/// The short message of MIDI 1.0 `bytes`, which the tests state as the wire gives them.
+fn short(bytes: &[u8]) -> Short {
+    match parse_exact(bytes).expect("a whole MIDI 1.0 message") {
+        Message::ChannelVoice(channel, message) => Short::ChannelVoice(channel, message),
+        Message::System(message) => Short::System(message),
+        Message::SysEx(_) => panic!("a short message"),
+    }
+}
+
+/// The packed word of `short`, by the method that sends its kind.
+fn pack(short: &Short) -> u32 {
+    match short {
+        Short::ChannelVoice(channel, message) => pack_channel_voice(*channel, message),
+        Short::System(message) => pack_system(message),
+    }
 }
 
 /// `0x90 0x3C 0x64` is a Note On; winmm packs it low byte first.
 #[test]
 fn a_note_on_packs_to_status_low() {
-    let note_on = message(&[0x90, 0x3C, 0x64]);
-    assert_eq!(pack(&note_on), Some(0x0064_3C90));
+    let note_on = short(&[0x90, 0x3C, 0x64]);
+    assert_eq!(pack(&note_on), 0x0064_3C90);
     assert_eq!(unpack(0x0064_3C90), Some(note_on));
 }
 
@@ -23,24 +34,24 @@ fn a_note_on_packs_to_status_low() {
 /// and a nonzero padding byte in the `DWORD` is ignored.
 #[test]
 fn a_program_change_has_one_data_byte() {
-    let change = message(&[0xC3, 0x0A]);
-    assert_eq!(pack(&change), Some(0x0000_0AC3));
+    let change = short(&[0xC3, 0x0A]);
+    assert_eq!(pack(&change), 0x0000_0AC3);
     assert_eq!(unpack(0x7F00_0AC3), Some(change));
 }
 
 /// System Real Time is the status byte alone.
 #[test]
 fn a_timing_clock_is_a_one_byte_system_message() {
-    let clock = message(&[0xF8]);
-    assert_eq!(pack(&clock), Some(0xF8));
+    let clock = short(&[0xF8]);
+    assert_eq!(pack(&clock), 0xF8);
     assert_eq!(unpack(0xF8), Some(clock));
 }
 
 /// A Song Position Pointer is two data bytes, least significant first.
 #[test]
 fn a_song_position_has_two_data_bytes() {
-    let position = message(&[0xF2, 0x01, 0x02]);
-    assert_eq!(pack(&position), Some(0x0002_01F2));
+    let position = short(&[0xF2, 0x01, 0x02]);
+    assert_eq!(pack(&position), 0x0002_01F2);
     assert_eq!(unpack(0x0002_01F2), Some(position));
 }
 
@@ -53,8 +64,6 @@ fn a_data_byte_with_no_status_is_not_a_message() {
 #[test]
 fn a_sysex_status_is_not_a_short_message() {
     assert_eq!(unpack(0x0000_00F0), None);
-    assert_eq!(pack(&Message::SysEx(Byte::Start)), None);
-    assert_eq!(pack(&Message::SysEx(Byte::End)), None);
 }
 
 /// Stamps `u32::MAX - 5` ms and then `3` ms are 9 ms apart: the second is
@@ -97,6 +106,6 @@ fn an_out_of_order_stamp_holds_the_time() {
 /// The packed word holds a message's own bytes only: the unused bytes are zero.
 #[test]
 fn bytes_a_message_does_not_use_pack_as_zero() {
-    assert_eq!(pack(&message(&[0xC3, 0x0A, 0x7F])), Some(0x0000_0AC3));
-    assert_eq!(pack(&message(&[0xF8, 0xFF, 0xFF])), Some(0xF8));
+    assert_eq!(pack(&short(&[0xC3, 0x0A, 0x7F])), 0x0000_0AC3);
+    assert_eq!(pack(&short(&[0xF8, 0xFF, 0xFF])), 0xF8);
 }

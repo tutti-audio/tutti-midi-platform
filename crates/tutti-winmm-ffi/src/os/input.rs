@@ -42,13 +42,13 @@ use windows_sys::Win32::Media::{
     MM_MIM_CLOSE, MM_MIM_DATA, MM_MIM_LONGDATA, MM_MIM_LONGERROR, MMSYSERR_INVALHANDLE,
 };
 
-use tutti_midi1::Message;
+use tutti_midi1::{MidiChannel, channel_voice, system};
 
 use super::InputPort;
 use super::error::{Error, MmOperation, OsOperation, check};
 use super::sleeper::{TimerWaiter, TimerWaker, waitable_timer};
 use crate::lifetime::{Outcome, Owner, Poll, Registry, Slot};
-use crate::short::{Stamps, unpack};
+use crate::short::{Short, Stamps, unpack};
 
 /// How many SysEx buffers an input keeps with winmm, and how long each is:
 /// a message longer than one buffer arrives as consecutive [`Event::Long`]s.
@@ -63,12 +63,21 @@ const LEAVE_POLL: Duration = Duration::from_millis(1);
 /// What winmm delivered, with its stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event<'a> {
-    /// A short message (`MIM_DATA`): a channel voice message or a system one.
-    /// Running status is already expanded. A status that is not a message is
-    /// not delivered.
-    Short {
+    /// A channel voice short message (`MIM_DATA`). Running status is already
+    /// expanded.
+    ChannelVoice {
+        /// The channel.
+        channel: MidiChannel,
         /// The message.
-        message: Message,
+        message: channel_voice::Message,
+        /// The time since the input started.
+        at: Duration,
+    },
+    /// A system common or real time short message (`MIM_DATA`). A status that is
+    /// not a message is not delivered.
+    System {
+        /// The message.
+        message: system::Message,
         /// The time since the input started.
         at: Duration,
     },
@@ -512,8 +521,15 @@ fn deliver<'a>(shared: &Slot<Shared>, millis: u32, event: &dyn Fn(Duration) -> E
 fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {
     match message {
         MM_MIM_DATA => {
-            if let Some(message) = unpack(param1 as u32) {
-                deliver(shared, param2 as u32, &|at| Event::Short { message, at });
+            if let Some(short) = unpack(param1 as u32) {
+                deliver(shared, param2 as u32, &|at| match short {
+                    Short::ChannelVoice(channel, message) => Event::ChannelVoice {
+                        channel,
+                        message,
+                        at,
+                    },
+                    Short::System(message) => Event::System { message, at },
+                });
             }
         }
         // A bad SysEx message (`MIM_LONGERROR`) comes back with its buffer too:

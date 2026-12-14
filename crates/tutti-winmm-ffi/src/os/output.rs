@@ -12,13 +12,13 @@ use windows_sys::Win32::Media::Audio::{
 
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-use tutti_midi1::Message;
 use tutti_midi1::U7;
 use tutti_midi1::data_format::system_exclusive;
+use tutti_midi1::{MidiChannel, channel_voice, system};
 
 use super::OutputPort;
 use super::error::{Error, MmOperation, OsOperation, check, last_os};
-use crate::short::pack;
+use crate::short::{pack_channel_voice, pack_system};
 
 /// How long a SysEx send may take beyond what its bytes take on a MIDI 1.0
 /// wire (320 microseconds each, rounded up to a millisecond per three).
@@ -132,15 +132,30 @@ impl MidiOut {
         Ok(unconfirmed.confirm())
     }
 
-    /// Sends `message` as one short message: a channel voice, system common or
-    /// system real time message.
+    /// Sends a channel voice `message` on `channel` as one short message.
     ///
     /// # Errors
     ///
-    /// [`Error::NotShort`] for a System Exclusive byte (a payload goes to
-    /// [`long`](Self::long)), with nothing sent; otherwise `midiOutShortMsg`'s.
-    pub fn send(&mut self, message: &Message) -> Result<(), Error> {
-        let packed = pack(message).ok_or(Error::NotShort)?;
+    /// `midiOutShortMsg`'s.
+    pub fn send_channel_voice(
+        &mut self,
+        channel: MidiChannel,
+        message: &channel_voice::Message,
+    ) -> Result<(), Error> {
+        self.short(pack_channel_voice(channel, message))
+    }
+
+    /// Sends a system common or real time `message` as one short message. A System
+    /// Exclusive message goes to [`long`](Self::long).
+    ///
+    /// # Errors
+    ///
+    /// `midiOutShortMsg`'s.
+    pub fn send_system(&mut self, message: &system::Message) -> Result<(), Error> {
+        self.short(pack_system(message))
+    }
+
+    fn short(&mut self, packed: u32) -> Result<(), Error> {
         // SAFETY: `handle` is the open output.
         let code = unsafe { midiOutShortMsg(self.handle, packed) };
         check(MmOperation::MidiOutShortMsg, code)

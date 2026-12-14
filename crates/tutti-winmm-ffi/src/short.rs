@@ -2,32 +2,46 @@
 //!
 //! winmm packs a short message into a `DWORD`: the status byte, then its data
 //! bytes, low byte first, the unused bytes zero (Microsoft's `midiOutShortMsg`
-//! page). Here that is a [`tutti_midi1::Message`] and back.
+//! page). Here that is a [`Short`] and back.
 
 use std::time::Duration;
 
-use tutti_midi1::Message;
-use tutti_midi1::data_format::parse_exact;
+use tutti_midi1::data_format::{Bytes, parse_exact};
+use tutti_midi1::{Message, MidiChannel, channel_voice, system};
+
+/// A short message of winmm: one of the two kinds MIDI 1.0 Table I names that fit a
+/// `DWORD`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Short {
+    ChannelVoice(MidiChannel, channel_voice::Message),
+    System(system::Message),
+}
 
 /// The message of a packed short message. `None` for a status that is not a
 /// message (a stray data byte, or a SysEx status, which winmm sends as a buffer).
-pub(crate) fn unpack(packed: u32) -> Option<Message> {
+pub(crate) fn unpack(packed: u32) -> Option<Short> {
     let [status, d1, d2, _] = packed.to_le_bytes();
-    parse_exact(&[status, d1, d2])
+    match parse_exact(&[status, d1, d2])? {
+        Message::ChannelVoice(channel, message) => Some(Short::ChannelVoice(channel, message)),
+        Message::System(message) => Some(Short::System(message)),
+        Message::SysEx(_) => None,
+    }
 }
 
-/// The packed short message of `message`: its MIDI 1.0 bytes, low byte first, the
-/// rest of the word zero. `None` for a System Exclusive byte, which is not a short
-/// message.
-pub(crate) fn pack(message: &Message) -> Option<u32> {
-    let bytes = match *message {
-        Message::ChannelVoice(channel, voice) => voice.to_bytes(channel),
-        Message::System(system) => system.to_bytes(),
-        Message::SysEx(_) => return None,
-    };
-    let mut word = [0; 4];
-    word[..3].copy_from_slice(&bytes.padded());
-    Some(u32::from_le_bytes(word))
+/// The packed short message of a channel voice `message` on `channel`.
+pub(crate) fn pack_channel_voice(channel: MidiChannel, message: &channel_voice::Message) -> u32 {
+    word(message.to_bytes(channel))
+}
+
+/// The packed short message of a system `message`.
+pub(crate) fn pack_system(message: &system::Message) -> u32 {
+    word(message.to_bytes())
+}
+
+/// The message's MIDI 1.0 bytes, low byte first, the rest of the word zero.
+fn word(bytes: Bytes) -> u32 {
+    let [status, d1, d2] = bytes.padded();
+    u32::from_le_bytes([status, d1, d2, 0])
 }
 
 /// Widens winmm's stamp, milliseconds since the input started in a `u32` that

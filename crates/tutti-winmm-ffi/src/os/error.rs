@@ -212,10 +212,6 @@ pub enum Error {
         /// The call that did not return.
         operation: MmOperation,
     },
-    /// A System Exclusive byte given as a short message: winmm takes a System
-    /// Exclusive message whole, as a buffer.
-    #[error("winmm error: a System Exclusive byte is not a short message")]
-    NotShort,
     /// A System Exclusive message longer than a buffer winmm takes.
     #[error("winmm error: a message of {len} bytes is too long to send")]
     TooLong {

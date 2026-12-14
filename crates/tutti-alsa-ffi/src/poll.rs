@@ -7,9 +7,9 @@
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::raw::{c_short, c_uint};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
-use tutti_platform::Instant;
+use std::sync::{Arc, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+use tutti_rt_lock::Mutex;
 
 use crate::client::Client;
 use crate::error::{Operation, Result, check};
@@ -59,7 +59,7 @@ impl ClientHandle {
     /// [`Poller::client`] must not call it, which would wait on itself.
     pub fn with<R>(&self, call: impl FnOnce(&Client) -> R) -> Option<R> {
         let client = self.0.upgrade()?;
-        let guard = client.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = client.lock();
         Some(call(&guard))
     }
 }
@@ -70,7 +70,7 @@ impl Poller {
     /// before a wait, never across one, and the guard is never held while a
     /// [`ClientHandle`] of this poller is used on the same thread.
     pub fn client(&self) -> MutexGuard<'_, Client> {
-        self.client.lock().unwrap_or_else(PoisonError::into_inner)
+        self.client.lock()
     }
 
     /// A handle for sending on the client from another thread.

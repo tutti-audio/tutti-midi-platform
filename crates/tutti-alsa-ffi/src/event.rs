@@ -31,7 +31,7 @@ impl Event {
         if ev.type_ == sys::SND_SEQ_EVENT_UMP_PACKET {
             // The fixed field holds four words, which every message fits, so
             // the read always finds one.
-            if let Some(ump) = Ump::from_words(&ev.ump) {
+            if let Ok(ump) = Ump::from_words(&ev.ump) {
                 return Self::Ump {
                     ump,
                     stamp: ev
@@ -159,7 +159,7 @@ mod tests {
         let Event::Ump { ump, stamp } = Event::from_event(&ev) else {
             panic!("a UMP packet event is a message");
         };
-        assert_eq!(ump, Ump([0x2090_4040, 0, 0, 0]));
+        assert_eq!(ump, Ump::masked([0x2090_4040, 0, 0, 0]));
         assert_eq!(stamp, Some(Duration::new(3, 500)));
         ev.flags = 0;
         assert!(matches!(
@@ -180,6 +180,6 @@ mod tests {
         let Event::Ump { ump, .. } = Event::from_event(&ev) else {
             panic!("a UMP packet event is a message");
         };
-        assert_eq!(ump, Ump([0x4090_3C00, 0x8000_0000, 0, 0]));
+        assert_eq!(ump, Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]));
     }
 }

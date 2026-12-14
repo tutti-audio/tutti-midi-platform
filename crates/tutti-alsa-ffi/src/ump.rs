@@ -14,15 +14,17 @@ use std::os::raw::c_char;
 #[cfg(alsa_ump_create)]
 use std::os::raw::c_uint;
 
-#[cfg(alsa_ump_create)]
-use tutti_ump::{
-    BlockDirection, CiVersion, Field, FirstGroup, FunctionBlockId, GroupSpan, Midi1Port,
+use tutti_midi1::U7;
+use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
+use tutti_midi1::sysex::ManufacturerId;
+use tutti_ump::Group;
+use tutti_ump::discovery::Protocols;
+use tutti_ump::function_block::{
+    GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, Number, UserInterfaceHint,
 };
-use tutti_ump::{
-    DeviceIdentity, EndpointInfoNotification, FunctionBlockCount, FunctionBlockInfo,
-    FunctionBlocks, ManufacturerId, OsFunctionBlock, ProductInstanceId, Protocol, SoftwareRevision,
-    Sysex8StreamCount, U7, UiHint, UmpVersion, read_function_block, read_protocol,
-};
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::{EndpointInfo, ProductInstanceId, Protocol, UmpVersion};
+use tutti_ump::sysex8::MaxStreams;
 
 use crate::address::ClientId;
 use crate::client::Client;
@@ -80,20 +82,20 @@ fn is_absent(rc: i32) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UmpEndpoint {
     /// The protocol in use now. A record that names neither MIDI protocol, or
-    /// both, is [`Protocol::Reserved`] with the raw protocol bits as read.
-    pub protocol: Protocol,
+    /// both, is reserved, with the raw protocol bits as read.
+    pub protocol: MaybeReserved<Protocol>,
     /// What the Endpoint offers, as its Endpoint Info Notification: the UMP
     /// version, whether its blocks are static, how many it has, and the
     /// protocols and JR Timestamp directions it supports. Publishing writes the
     /// version, the static flag and the protocols and JR directions; the count is
     /// that of [`blocks`](Self::blocks).
-    pub offered: EndpointInfoNotification,
+    pub offered: EndpointInfo,
     /// The Endpoint's name, when it has one.
     pub name: Option<String>,
     /// Its Device Identity (M2-104 §7.1.3), when the record holds one: a record
     /// whose manufacturer bytes are no id (the kernel's zero before a device
     /// answers) has none.
-    pub device: Option<DeviceIdentity>,
+    pub device: Option<IdentityReply>,
     /// Its Product Instance Id (§7.1.5), when the record holds a valid one. The
     /// record's field is 128 bytes and the Id at most 42, so every Id fits. An
     /// empty field is the record's "no Id", so an empty Id reads back as `None`.
@@ -108,7 +110,7 @@ pub struct UmpBlock {
     /// What the record says of the block, as a Function Block Info
     /// Notification carries it. A value the record has that the spec does not
     /// define is the field's reserved raw, as read.
-    pub info: FunctionBlockInfo,
+    pub info: Info,
     /// Its name, when it has one, as long as the sequencer holds it.
     pub name: Option<String>,
 }
@@ -134,31 +136,31 @@ struct IdentityWords {
 impl IdentityWords {
     #[cfg(alsa_ump_create)]
     /// The record's numbers for `device`.
-    fn of(device: &DeviceIdentity) -> Self {
-        let [a, b, c] = device.manufacturer.sysex_bytes().map(U7::get);
+    fn of(device: &IdentityReply) -> Self {
+        let [a, b, c] = device.manufacturer.to_bytes().map(U7::get);
         let pair = |[lsb, msb]: [U7; 2]| u16::from(msb.get()) << 8 | u16::from(lsb.get());
         Self {
             manufacturer: u32::from(a) << 16 | u32::from(b) << 8 | u32::from(c),
-            family: pair(device.family),
-            model: pair(device.model),
-            revision: device.revision.get().map(U7::get),
+            family: pair(device.family_code),
+            model: pair(device.family_member_code),
+            revision: device.software_revision_level.get().map(U7::get),
         }
     }
 
     /// The Device Identity the numbers are, or `None` when the record holds what
     /// the spec cannot: manufacturer bytes that are no id, a non-zero top byte
     /// of the manufacturer word, or any byte past 7 bits.
-    fn device(self) -> Option<DeviceIdentity> {
+    fn device(self) -> Option<IdentityReply> {
         let [0, a, b, c] = self.manufacturer.to_be_bytes() else {
             return None;
         };
         let [family_msb, family_lsb] = self.family.to_be_bytes();
         let [model_msb, model_lsb] = self.model.to_be_bytes();
-        Some(DeviceIdentity {
-            manufacturer: ManufacturerId::try_from([U7::new(a)?, U7::new(b)?, U7::new(c)?]).ok()?,
-            family: [U7::new(family_lsb)?, U7::new(family_msb)?],
-            model: [U7::new(model_lsb)?, U7::new(model_msb)?],
-            revision: SoftwareRevision::from([
+        Some(IdentityReply {
+            manufacturer: ManufacturerId::new([a, b, c])?,
+            family_code: [U7::new(family_lsb)?, U7::new(family_msb)?],
+            family_member_code: [U7::new(model_lsb)?, U7::new(model_msb)?],
+            software_revision_level: SoftwareRevisionLevel::from([
                 U7::new(self.revision[0])?,
                 U7::new(self.revision[1])?,
                 U7::new(self.revision[2])?,
@@ -191,39 +193,47 @@ struct BlockFields {
 #[cfg(alsa_ump_create)]
 /// A field's number, or [`Error::Reserved`] naming `what` for a reserved raw: the
 /// record holds only the numbers the spec defines.
-fn defined<T>(field: Field<T>, what: &'static str, get: fn(T) -> u8) -> Result<u32> {
+fn defined<T: Copy>(field: MaybeReserved<T>, what: &'static str, get: fn(T) -> u8) -> Result<u32> {
     match field {
-        Field::Value(value) => Ok(u32::from(get(value))),
-        Field::Reserved(_) => Err(Error::Reserved { what }),
+        MaybeReserved::Value(value) => Ok(u32::from(get(value))),
+        MaybeReserved::Reserved(_) => Err(Error::Reserved { what }),
     }
 }
 
 impl BlockFields {
     /// The record's numbers as a Function Block Info, read as the decoder
     /// reads the wire.
-    fn info(self) -> FunctionBlockInfo {
+    fn info(self) -> Info {
         let midi1 = match (
             self.flags & BLOCK_IS_MIDI1 != 0,
             self.flags & BLOCK_IS_LOWSPEED != 0,
         ) {
-            (false, _) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
+            (false, _) => None,
+            (true, false) => Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted)),
+            (true, true) => Some(MaybeReserved::Value(Midi1Bandwidth::Restricted)),
         };
-        read_function_block(OsFunctionBlock {
+        Info {
             active: self.active,
-            id: byte(self.id),
-            direction: byte(self.direction),
+            number: MaybeReserved::from_raw(byte(self.id)),
+            direction: MaybeReserved::from_raw(byte(self.direction)),
             // The kernel's hint is the two bits the wire carries (`SND_UMP_BLOCK_UI_HINT_*`).
-            ui_hint: UiHint::masked(self.ui_hint),
+            user_interface_hint: match self.ui_hint & 0x3 {
+                0 => UserInterfaceHint::Unknown,
+                1 => UserInterfaceHint::Receiver,
+                2 => UserInterfaceHint::Sender,
+                _ => UserInterfaceHint::Both,
+            },
             midi1,
-            first_group: byte(self.first_group),
-            groups_spanned: byte(self.num_groups),
-            // The record's number as the kernel holds it; `read_function_block` reads it
-            // as the wire does, `0` being none and a byte above 0x1F reserved.
-            midi_ci_version: byte(self.midi_ci_version),
-            max_sysex8_streams: Sysex8StreamCount::new(byte(self.sysex8_streams)),
-        })
+            first_group: MaybeReserved::from_raw(byte(self.first_group)),
+            groups_spanned: MaybeReserved::from_raw(byte(self.num_groups)),
+            // The record's number as the kernel holds it, read as the wire does: `0` is
+            // none and a byte above 0x1F is reserved.
+            midi_ci_version: match byte(self.midi_ci_version) {
+                0 => None,
+                raw => Some(MaybeReserved::from_raw(raw)),
+            },
+            max_sysex8_streams: MaxStreams::new(byte(self.sysex8_streams)),
+        }
     }
 
     #[cfg(alsa_ump_create)]
@@ -233,49 +243,39 @@ impl BlockFields {
     ///
     /// [`Error::Reserved`] for a reserved field (the block number, direction,
     /// first Group, Group span, MIDI-CI version or MIDI 1.0 port), which the record cannot hold.
-    fn of(info: &FunctionBlockInfo) -> Result<Self> {
+    fn of(info: &Info) -> Result<Self> {
         let flags = match info.midi1 {
-            Midi1Port::No => 0,
-            Midi1Port::Unrestricted => BLOCK_IS_MIDI1,
-            Midi1Port::Restricted => BLOCK_IS_MIDI1 | BLOCK_IS_LOWSPEED,
-            Midi1Port::Reserved(_) => {
+            None => 0,
+            Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted)) => BLOCK_IS_MIDI1,
+            Some(MaybeReserved::Value(Midi1Bandwidth::Restricted)) => {
+                BLOCK_IS_MIDI1 | BLOCK_IS_LOWSPEED
+            }
+            Some(MaybeReserved::Reserved(_)) => {
                 return Err(Error::Reserved {
                     what: "MIDI 1.0 port",
                 });
             }
         };
         Ok(Self {
-            id: defined(info.id, "block number", FunctionBlockId::get)?,
+            id: defined(info.number, "block number", Number::get)?,
             active: info.active,
             flags,
-            direction: match info.direction {
-                BlockDirection::Input => 1,
-                BlockDirection::Output => 2,
-                BlockDirection::Bidirectional => 3,
-                BlockDirection::Reserved(_) => {
-                    return Err(Error::Reserved { what: "direction" });
-                }
-            },
-            first_group: defined(info.first_group, "first Group", FirstGroup::get)?,
-            num_groups: defined(info.groups_spanned, "Group span", GroupSpan::get)?,
+            direction: defined(info.direction, "direction", u8::from)?,
+            first_group: defined(info.first_group, "first Group", Group::get)?,
+            num_groups: defined(info.groups_spanned, "Group span", GroupsSpanned::get)?,
             midi_ci_version: match info.midi_ci_version {
                 None => 0,
-                Some(version) => defined(version, "MIDI-CI version", CiVersion::get)?,
+                Some(version) => defined(version, "MIDI-CI version", MidiCiVersion::get)?,
             },
             sysex8_streams: u32::from(info.max_sysex8_streams.get()),
-            ui_hint: match info.ui_hint {
-                UiHint::Unknown => 0,
-                UiHint::Receiver => 1,
-                UiHint::Sender => 2,
-                UiHint::Both => 3,
-            },
+            ui_hint: u32::from(u8::from(info.user_interface_hint)),
         })
     }
 }
 
 /// The protocol in use as the record's bits name it.
-fn protocol_of(bits: u32) -> Protocol {
-    read_protocol(byte(
+fn protocol_of(bits: u32) -> MaybeReserved<Protocol> {
+    MaybeReserved::from_raw(byte(
         (bits & (PROTO_MIDI1 | PROTO_MIDI2)) >> PROTO_MIDI_SHIFT,
     ))
 }
@@ -286,23 +286,26 @@ fn protocol_of(bits: u32) -> Protocol {
 /// # Errors
 ///
 /// [`Error::Reserved`] for a reserved protocol.
-fn protocol_bits(protocol: Protocol) -> Result<u32> {
+fn protocol_bits(protocol: MaybeReserved<Protocol>) -> Result<u32> {
     match protocol {
-        Protocol::Midi1 => Ok(PROTO_MIDI1),
-        Protocol::Midi2 => Ok(PROTO_MIDI2),
-        _ => Err(Error::Reserved { what: "protocol" }),
+        MaybeReserved::Value(Protocol::Midi1) => Ok(PROTO_MIDI1),
+        MaybeReserved::Value(Protocol::Midi2) => Ok(PROTO_MIDI2),
+        MaybeReserved::Reserved(_) => Err(Error::Reserved { what: "protocol" }),
     }
 }
 
 /// The Endpoint Info Notification a record's numbers are.
-fn offered_of(version: u32, flags: u32, num_blocks: u32, caps: u32) -> EndpointInfoNotification {
-    let count = FunctionBlockCount::saturating(usize::try_from(num_blocks).unwrap_or(usize::MAX));
-    EndpointInfoNotification {
-        version: UmpVersion::new(byte(version >> 8), byte(version & 0xFF)),
+fn offered_of(version: u32, flags: u32, num_blocks: u32, caps: u32) -> EndpointInfo {
+    // A count past the 32 blocks an Endpoint has is the most it can have.
+    let count = byte(num_blocks.min(MAX_BLOCKS));
+    EndpointInfo {
+        version: UmpVersion {
+            major: byte(version >> 8),
+            minor: byte(version & 0xFF),
+        },
         static_function_blocks: flags & EP_STATIC_BLOCKS != 0,
-        function_blocks: FunctionBlocks::Count(count),
-        midi2: caps & PROTO_MIDI2 != 0,
-        midi1: caps & PROTO_MIDI1 != 0,
+        number_of_function_blocks: MaybeReserved::from_raw(count),
+        protocols: Protocols::from_bits(caps & PROTO_MIDI1 != 0, caps & PROTO_MIDI2 != 0),
         rx_jr: caps & PROTO_JRTS_RX != 0,
         tx_jr: caps & PROTO_JRTS_TX != 0,
     }
@@ -316,7 +319,7 @@ fn version_word(version: UmpVersion) -> u32 {
 
 #[cfg(alsa_ump_create)]
 /// The record's flags: whether the Endpoint's blocks are static.
-fn endpoint_flags(offered: &EndpointInfoNotification) -> u32 {
+fn endpoint_flags(offered: &EndpointInfo) -> u32 {
     if offered.static_function_blocks {
         EP_STATIC_BLOCKS
     } else {
@@ -327,10 +330,11 @@ fn endpoint_flags(offered: &EndpointInfoNotification) -> u32 {
 #[cfg(alsa_ump_create)]
 /// The protocols and JR Timestamp directions an Endpoint Info Notification
 /// offers, as the record's bits.
-fn offered_bits(offered: &EndpointInfoNotification) -> u32 {
+fn offered_bits(offered: &EndpointInfo) -> u32 {
+    let protocols = |protocol| offered.protocols.is_some_and(|set| set.contains(protocol));
     [
-        (offered.midi1, PROTO_MIDI1),
-        (offered.midi2, PROTO_MIDI2),
+        (protocols(Protocol::Midi1), PROTO_MIDI1),
+        (protocols(Protocol::Midi2), PROTO_MIDI2),
         (offered.rx_jr, PROTO_JRTS_RX),
         (offered.tx_jr, PROTO_JRTS_TX),
     ]
@@ -436,7 +440,9 @@ impl Client {
             offered: offered_of(version, flags, count, caps),
             name: ep_name,
             device: words.device(),
-            instance: instance.as_deref().and_then(ProductInstanceId::new),
+            instance: instance
+                .as_deref()
+                .and_then(|text| ProductInstanceId::new(text).ok()),
             blocks,
         }))
     }
@@ -563,9 +569,11 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tutti_ump::{
-        BlockDirection, CiVersion, Field, FirstGroup, FunctionBlockId, GroupSpan, Midi1Port,
-    };
+    use tutti_ump::function_block::{Count, Direction};
+
+    fn u7(byte: u8) -> U7 {
+        U7::new(byte).unwrap()
+    }
 
     /// Blocks are numbered 0 to 31: a number past that, or one that does not fit
     /// alsa-lib's int, is refused, never published as another block.
@@ -606,12 +614,12 @@ mod tests {
     }
 
     /// A Device Identity whose every byte differs, with a 21-bit manufacturer.
-    fn identity() -> DeviceIdentity {
-        DeviceIdentity {
-            manufacturer: ManufacturerId::of(0x8000 | 0x2109),
-            family: [U7::of(0x11), U7::of(0x22)],
-            model: [U7::of(0x33), U7::of(0x44)],
-            revision: SoftwareRevision::from([0x55, 0x66, 0x77, 0x7F].map(U7::of)),
+    fn identity() -> IdentityReply {
+        IdentityReply {
+            manufacturer: ManufacturerId::new([0x00, 0x21, 0x09]).unwrap(),
+            family_code: [u7(0x11), u7(0x22)],
+            family_member_code: [u7(0x33), u7(0x44)],
+            software_revision_level: SoftwareRevisionLevel::from([0x55, 0x66, 0x77, 0x7F].map(u7)),
         }
     }
 
@@ -632,7 +640,7 @@ mod tests {
         };
         assert_eq!(
             one_byte.device(),
-            Some(DeviceIdentity {
+            Some(IdentityReply {
                 manufacturer: ManufacturerId::NON_COMMERCIAL,
                 ..identity()
             })
@@ -680,17 +688,20 @@ mod tests {
     #[test]
     fn a_record_the_spec_holds_reads_as_the_info_it_says() {
         let info = fields().info();
-        assert_eq!(info.id.value().map(FunctionBlockId::get), Some(3));
-        assert_eq!(info.direction, BlockDirection::Bidirectional);
-        assert_eq!(info.first_group.value().map(FirstGroup::get), Some(4));
-        assert_eq!(info.groups_spanned.value().map(GroupSpan::get), Some(2));
-        assert_eq!(info.ui_hint, UiHint::Both);
+        assert_eq!(info.number.value().map(Number::get), Some(3));
+        assert_eq!(
+            info.direction,
+            MaybeReserved::Value(Direction::Bidirectional)
+        );
+        assert_eq!(info.first_group.value().map(Group::get), Some(4));
+        assert_eq!(info.groups_spanned.value().map(GroupsSpanned::get), Some(2));
+        assert_eq!(info.user_interface_hint, UserInterfaceHint::Both);
         assert_eq!(
             (
-                info.midi_ci_version.and_then(Field::value),
+                info.midi_ci_version.and_then(MaybeReserved::value),
                 info.max_sysex8_streams.get()
             ),
-            (Some(CiVersion::of(2)), 5)
+            (Some(MidiCiVersion::new(2).unwrap()), 5)
         );
     }
 
@@ -700,12 +711,13 @@ mod tests {
     #[test]
     fn the_flag_bits_are_the_midi1_port_value() {
         let port = |flags| BlockFields { flags, ..fields() }.info().midi1;
-        assert_eq!(port(0), Midi1Port::No);
-        assert_eq!(port(BLOCK_IS_LOWSPEED), Midi1Port::No);
-        assert_eq!(port(BLOCK_IS_MIDI1), Midi1Port::Unrestricted);
+        let value = |bandwidth| Some(MaybeReserved::Value(bandwidth));
+        assert_eq!(port(0), None);
+        assert_eq!(port(BLOCK_IS_LOWSPEED), None);
+        assert_eq!(port(BLOCK_IS_MIDI1), value(Midi1Bandwidth::Unrestricted));
         assert_eq!(
             port(BLOCK_IS_MIDI1 | BLOCK_IS_LOWSPEED),
-            Midi1Port::Restricted
+            value(Midi1Bandwidth::Restricted)
         );
     }
 
@@ -722,10 +734,10 @@ mod tests {
             ..fields()
         }
         .info();
-        assert!(matches!(info.direction, BlockDirection::Reserved(r) if r.get() == 0));
-        assert!(matches!(info.id, Field::Reserved(r) if r.get() == 40));
-        assert!(matches!(info.groups_spanned, Field::Reserved(r) if r.get() == 0));
-        assert!(matches!(info.first_group, Field::Reserved(r) if r.get() == u8::MAX));
+        assert!(matches!(info.direction, MaybeReserved::Reserved(r) if r.get() == 0));
+        assert!(matches!(info.number, MaybeReserved::Reserved(r) if r.get() == 40));
+        assert!(matches!(info.groups_spanned, MaybeReserved::Reserved(r) if r.get() == 0));
+        assert!(matches!(info.first_group, MaybeReserved::Reserved(r) if r.get() == u8::MAX));
     }
 
     /// The record's protocol bits name one of the two protocols; none or both is
@@ -733,20 +745,27 @@ mod tests {
     /// are the Endpoint Info's bools.
     #[test]
     fn the_protocol_bits_read_as_the_spec_names_them() {
-        assert_eq!(protocol_of(PROTO_MIDI1), Protocol::Midi1);
-        assert_eq!(protocol_of(PROTO_MIDI2 | PROTO_JRTS_TX), Protocol::Midi2);
-        assert!(matches!(protocol_of(0), Protocol::Reserved(r) if r.get() == 0));
+        assert_eq!(
+            protocol_of(PROTO_MIDI1),
+            MaybeReserved::Value(Protocol::Midi1)
+        );
+        assert_eq!(
+            protocol_of(PROTO_MIDI2 | PROTO_JRTS_TX),
+            MaybeReserved::Value(Protocol::Midi2)
+        );
+        assert!(matches!(protocol_of(0), MaybeReserved::Reserved(r) if r.get() == 0));
         assert!(matches!(
             protocol_of(PROTO_MIDI1 | PROTO_MIDI2),
-            Protocol::Reserved(r) if r.get() == 3
+            MaybeReserved::Reserved(r) if r.get() == 3
         ));
         let offered = offered_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX);
-        assert_eq!(offered.version, UmpVersion::new(1, 1));
+        assert_eq!(offered.version, UmpVersion::V1_1);
         assert!(offered.static_function_blocks);
-        assert!(offered.midi2 && !offered.midi1 && offered.rx_jr && !offered.tx_jr);
+        assert_eq!(offered.protocols, Some(Protocols::Midi2));
+        assert!(offered.rx_jr && !offered.tx_jr);
         assert_eq!(
-            offered_of(0, 0, 40, 0).function_blocks,
-            FunctionBlocks::Count(FunctionBlockCount::MAX)
+            offered_of(0, 0, 40, 0).number_of_function_blocks,
+            MaybeReserved::Value(Count::new(32).unwrap())
         );
     }
 
@@ -764,19 +783,8 @@ mod tests {
 
     /// The reserved MIDI 1.0 port value the spec's table leaves open.
     #[cfg(alsa_ump_create)]
-    fn reserved_port() -> Midi1Port {
-        read_function_block(OsFunctionBlock {
-            active: true,
-            id: 0,
-            direction: 3,
-            ui_hint: UiHint::Unknown,
-            midi1: 3,
-            first_group: 0,
-            groups_spanned: 1,
-            midi_ci_version: 0,
-            max_sysex8_streams: Sysex8StreamCount::new(0),
-        })
-        .midi1
+    fn reserved_port() -> Option<MaybeReserved<Midi1Bandwidth>> {
+        Some(MaybeReserved::from_raw(3))
     }
 
     /// The record's numbers are the Device Identity Notification's bytes (M2-104
@@ -792,7 +800,7 @@ mod tests {
         assert_eq!(words.model, 0x4433);
         assert_eq!(words.revision, [0x55, 0x66, 0x77, 0x7F]);
         // A one-byte id is `xx 00 00`.
-        let one = DeviceIdentity {
+        let one = IdentityReply {
             manufacturer: ManufacturerId::NON_COMMERCIAL,
             ..identity()
         };
@@ -839,7 +847,7 @@ mod tests {
             Err(Error::Reserved { .. })
         ));
         assert!(refused(|_| {}).is_ok());
-        let reserved_port = FunctionBlockInfo {
+        let reserved_port = Info {
             midi1: reserved_port(),
             ..fields().info()
         };
@@ -848,7 +856,7 @@ mod tests {
             Err(Error::Reserved { .. })
         ));
         assert!(matches!(
-            protocol_bits(read_protocol(0)),
+            protocol_bits(MaybeReserved::from_raw(0)),
             Err(Error::Reserved { .. })
         ));
     }
@@ -867,6 +875,7 @@ mod tests {
             offered_bits(&offered),
         );
         assert_eq!(back.version, offered.version);
+        assert_eq!(back.protocols, offered.protocols);
         assert!(back.static_function_blocks);
         assert_eq!(
             protocol_bits(protocol_of(PROTO_MIDI2)).unwrap(),

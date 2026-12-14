@@ -1,0 +1,99 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # tutti-alsa-ffi builds against alsa-lib's headers; the other three crates are empty on Linux
+  # apart from their OS-free checks, which the tests here run. The macOS and Windows crates are
+  # also linted for their own target from Linux (`DOCS_RS` skips a C build script that needs
+  # Apple's toolchain; the Windows crates are pure Rust).
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked
+      - run: cargo clippy --workspace --all-targets --no-default-features --locked
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --all-features --doc --locked
+      - run: cargo doc --workspace --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo clippy -p tutti-coremidi-ffi --target aarch64-apple-darwin --all-targets --all-features --locked
+        env:
+          DOCS_RS: "1"
+      - run: cargo clippy -p tutti-winmm-ffi -p tutti-winmidi2-ffi --target x86_64-pc-windows-msvc --all-targets --all-features --locked
+
+  # CoreMIDI: the unit and integration tests need the OS's MIDI server, which a macOS runner has.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo clippy -p tutti-coremidi-ffi --all-targets --all-features --locked
+      - run: cargo test -p tutti-coremidi-ffi --all-features --locked
+
+  # winmm and Windows MIDI Services: the tests that need no service or audio endpoint.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo clippy -p tutti-winmm-ffi -p tutti-winmidi2-ffi --all-targets --all-features --locked
+      - run: cargo test -p tutti-winmm-ffi -p tutti-winmidi2-ffi --locked
+
+  # The suites that open the diagnostic loopback endpoints (`services-tests`) and the built-in
+  # synth (`synth-tests`) need the MIDI service and an audio endpoint, which a hosted runner may
+  # not have: they are reported here, and no branch rule requires them.
+  windows-os:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo test -p tutti-winmidi2-ffi --features services-tests --locked
+      - run: cargo test -p tutti-winmm-ffi --features synth-tests --locked
+
+  # The registry in tutti-winmm-ffi's `lifetime.rs` is compiled on every target, and its loom
+  # model checks every interleaving of an OS callback with the teardown.
+  loom:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg loom
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo test -p tutti-winmm-ffi --release --lib loom_model --locked
+
+  # Licences, advisories, bans and sources of the dependency tree, from deny.toml.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  # The one job a branch rule requires: it fails when any job above did not succeed.
+  result:
+    name: CI result
+    if: always()
+    needs: [check, macos, windows, loom, deny]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          test "${{ needs.check.result }}" = success
+          test "${{ needs.macos.result }}" = success
+          test "${{ needs.windows.result }}" = success
+          test "${{ needs.loom.result }}" = success
+          test "${{ needs.deny.result }}" = success

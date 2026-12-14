@@ -11,6 +11,14 @@
 //!   setters it fills a record with. Sets this crate's `cfg(alsa_ump_create)` and
 //!   emits `DEP_ASOUND_ALSA_UMP_CREATE=1`.
 //!
+//! # What a dependent reads
+//!
+//! The manifest's `links = "asound"` makes cargo hand each `cargo::metadata` key to the build
+//! scripts of the crates that depend on this one directly, as `DEP_ASOUND_ALSA_UMP` and
+//! `DEP_ASOUND_ALSA_UMP_CREATE` (set to `1` when present). A dependent that compiles its Linux
+//! half only where this crate has items reads them and sets its own cfg; this crate is empty
+//! without `alsa_ump`, so the keys are how the dependent learns that.
+//!
 //! # It degrades, it does not fail
 //!
 //! Ubuntu 22.04 ships alsa-lib 1.2.6.1, and CI installs whatever

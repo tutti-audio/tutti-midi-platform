@@ -1,0 +1,35 @@
+# tutti-midi-sys
+
+[![CI](https://github.com/tutti-audio/tutti-midi-sys/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-midi-sys/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](Cargo.toml)
+
+Safe Rust bindings to the operating systems' MIDI APIs: ALSA's sequencer on Linux, CoreMIDI on macOS, and WinMM and Windows MIDI Services on Windows. They are the layer `tutti-midi-os` is built on. Each crate wraps one API, names the OS call that failed in its errors, and hands back what the OS gives (its own clock ticks and stamps, its own reports) for the caller to interpret. Messages are the types of [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec).
+
+## Crates
+
+| Crate | The API | Platform |
+|---|---|---|
+| `tutti-alsa-ffi` | the ALSA sequencer and its UMP interface | Linux (needs `libasound2-dev` and `pkg-config` to build) |
+| `tutti-coremidi-ffi` | CoreMIDI, with MIDI 2.0 virtual endpoints and device endpoints | macOS |
+| `tutti-winmm-ffi` | the Windows Multimedia MIDI API (MIDI 1.0 bytes) | Windows |
+| `tutti-winmidi2-ffi` | Windows MIDI Services (`Windows.Devices.Midi2`) | Windows |
+
+A crate is empty on the platforms it does not target, so the workspace builds everywhere.
+
+## Dependencies
+
+The crates use the specification crates of [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec) (`tutti-ump`, `tutti-midi1`) and the runtime crates of [tutti-rt](https://github.com/tutti-audio/tutti-rt) (`tutti-rt-panic`, `tutti-rt-lock`, `tutti-rt-main-thread`). Their types appear in these crates' signatures, so use the same versions. All are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Rust 1.100, the toolchain `rust-toolchain.toml` pins. Raising it is a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.

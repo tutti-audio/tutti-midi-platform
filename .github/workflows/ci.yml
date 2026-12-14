@@ -20,11 +20,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.145
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked
       - run: cargo clippy --workspace --all-targets --no-default-features --locked
-      - run: cargo test --workspace --all-features --locked
-      - run: cargo test --workspace --locked
+      - run: cargo nextest run --workspace --all-features --locked
+      - run: cargo nextest run --workspace --locked
       - run: cargo test --workspace --all-features --doc --locked
       - run: cargo doc --workspace --no-deps --all-features --locked
         env:
@@ -35,13 +38,20 @@ jobs:
       - run: cargo clippy -p tutti-winmm -p tutti-midi-services --target x86_64-pc-windows-msvc --all-targets --all-features --locked
 
   # CoreMIDI: the unit and integration tests need the OS's MIDI server, which a macOS runner has.
+  # The `ump_endpoint` target is `harness = false` and each of its cases relies on running in its
+  # own process (the process's one CoreMIDI client, a run loop that has not yet read the endpoint
+  # list), which nextest gives it: `cargo test` would run every case in one process.
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.145
       - run: cargo clippy -p tutti-core-midi --all-targets --all-features --locked
-      - run: cargo test -p tutti-core-midi --all-features --locked
+      - run: cargo nextest run -p tutti-core-midi --all-features --locked
+      - run: cargo test -p tutti-core-midi --all-features --doc --locked
 
   # winmm and Windows MIDI Services: the tests that need no service or audio endpoint.
   windows:
@@ -49,8 +59,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.145
       - run: cargo clippy -p tutti-winmm -p tutti-midi-services --all-targets --all-features --locked
-      - run: cargo test -p tutti-winmm -p tutti-midi-services --locked
+      - run: cargo nextest run -p tutti-winmm -p tutti-midi-services --locked
+      - run: cargo test -p tutti-winmm -p tutti-midi-services --doc --locked
 
   # The suites that open the diagnostic loopback endpoints (`services-tests`) and the built-in
   # synth (`synth-tests`) need the MIDI service and an audio endpoint, which a hosted runner may
@@ -61,8 +75,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo test -p tutti-midi-services --features services-tests --locked
-      - run: cargo test -p tutti-winmm --features synth-tests --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.145
+      - run: cargo nextest run -p tutti-midi-services --features services-tests --locked
+      - run: cargo nextest run -p tutti-winmm --features synth-tests --locked
 
   # The registry in tutti-winmm's `lifetime.rs` is compiled on every target, and its loom
   # model checks every interleaving of an OS callback with the teardown.

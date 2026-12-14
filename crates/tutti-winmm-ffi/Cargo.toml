@@ -15,7 +15,6 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 thiserror = { workspace = true, features = ["std"] }
-tracing.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Properties",
@@ -27,7 +26,6 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Threading",
 ] }
 tutti-midi1 = { workspace = true }
-tutti-ump = { workspace = true }
 tutti-rt-lock = { workspace = true }
 tutti-rt-panic = { workspace = true }
 
@@ -44,10 +42,10 @@ loom = "0.7"
 # endpoint.
 synth-tests = []
 
-# The packing and stamp tests in `src/ump.rs` and the registry's tests in `src/lifetime.rs`
+# The packing and stamp tests in `src/short.rs` and the registry's tests in `src/lifetime.rs`
 # run on every target.
 [dev-dependencies]
-tutti-ump = { workspace = true }
+tutti-midi1 = { workspace = true }
 tutti-rt-lock = { workspace = true }
 
 [package.metadata.docs.rs]

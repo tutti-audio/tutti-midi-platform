@@ -1,5 +1,5 @@
 use tutti_midi1::U7;
-use tutti_ump::Ump;
+use tutti_midi1::data_format::parse_exact;
 use tutti_winmm_ffi::{MidiOut, Output, OutputPort, ports};
 
 /// Part of the name the Windows built-in synth is listed under.
@@ -28,10 +28,10 @@ fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
     for round in 0..2 {
         let mut out = MidiOut::open(&port)
             .unwrap_or_else(|e| panic!("the synth opens in round {round}: {e:?}"));
-        out.send(&Ump::masked([0x2090_3C64, 0, 0, 0]))
-            .expect("note on");
-        out.send(&Ump::masked([0x2080_3C00, 0, 0, 0]))
-            .expect("note off");
+        let note_on = parse_exact(&[0x90, 0x3C, 0x64]).expect("a Note On");
+        let note_off = parse_exact(&[0x80, 0x3C, 0x00]).expect("a Note Off");
+        out.send(&note_on).expect("note on");
+        out.send(&note_off).expect("note off");
         let reset = GS_RESET.map(|byte| U7::new(byte).expect("a 7-bit byte"));
         out.long(&reset).expect("the GS reset is sent whole");
         // Dropping resets and closes the port, so the next open is not refused

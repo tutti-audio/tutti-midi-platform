@@ -28,7 +28,7 @@
 
 use std::cell::UnsafeCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tutti_rt_lock::Mutex;
@@ -42,13 +42,13 @@ use windows_sys::Win32::Media::{
     MM_MIM_CLOSE, MM_MIM_DATA, MM_MIM_LONGDATA, MM_MIM_LONGERROR, MMSYSERR_INVALHANDLE,
 };
 
-use tutti_ump::Ump;
+use tutti_midi1::Message;
 
 use super::InputPort;
 use super::error::{Error, MmOperation, OsOperation, check};
 use super::sleeper::{TimerWaiter, TimerWaker, waitable_timer};
 use crate::lifetime::{Outcome, Owner, Poll, Registry, Slot};
-use crate::ump::{Stamps, unpack};
+use crate::short::{Stamps, unpack};
 
 /// How many SysEx buffers an input keeps with winmm, and how long each is:
 /// a message longer than one buffer arrives as consecutive [`Event::Long`]s.
@@ -63,12 +63,12 @@ const LEAVE_POLL: Duration = Duration::from_millis(1);
 /// What winmm delivered, with its stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event<'a> {
-    /// A short message (`MIM_DATA`) as a MIDI 1.0 UMP on Group 0: type 2 for a
-    /// channel voice message, type 1 for a system one. Running status is
-    /// already expanded. A status that is not a message is not delivered.
+    /// A short message (`MIM_DATA`): a channel voice message or a system one.
+    /// Running status is already expanded. A status that is not a message is
+    /// not delivered.
     Short {
         /// The message.
-        ump: Ump,
+        message: Message,
         /// The time since the input started.
         at: Duration,
     },
@@ -148,6 +148,19 @@ struct Shared {
     dead: AtomicBool,
     /// Wakes the worker: a buffer is done, or the input is closing.
     worker: TimerWaker,
+}
+
+/// The inputs whose state was left allocated for the life of the process.
+static LEAKED_INPUTS: AtomicU64 = AtomicU64::new(0);
+
+/// How many inputs have been dropped without their port closed and their state
+/// freed, since the process started. Each is a port left open with its buffers
+/// and handler allocated, because the driver may still hold them: the worker
+/// could not be woken, a callback did not leave within the bound, or `midiInClose`
+/// did not complete. An unplug of an open port (`Event::Closed`) is counted too.
+#[must_use]
+pub fn leaked_inputs() -> u64 {
+    LEAKED_INPUTS.load(Ordering::Relaxed)
 }
 
 /// The inputs that are open, by the id their callback is given.
@@ -350,10 +363,8 @@ impl Drop for MidiIn {
         // it. A wake that failed would leave that wait for ever, so the task is
         // detached, the worker is left running and, with the port still open,
         // nothing is freed.
-        if let Err(e) = shared.worker.wake() {
-            tracing::warn!(
-                "winmm MIDI input: the worker could not be woken, so the port is left open: {e}"
-            );
+        if shared.worker.wake().is_err() {
+            LEAKED_INPUTS.fetch_add(1, Ordering::Relaxed);
             // Dropping the join handle detaches the worker.
             drop(self.worker.take());
             drop(closing.leak());
@@ -379,6 +390,7 @@ impl Drop for MidiIn {
                     // A callback has not left: it may be in the handler, or
                     // winmm may call it again. The port is left open and the
                     // allocation kept.
+                    LEAKED_INPUTS.fetch_add(1, Ordering::Relaxed);
                     drop(leaked);
                     return;
                 }
@@ -387,6 +399,7 @@ impl Drop for MidiIn {
         // A close winmm did not complete may leave it holding the buffers: the
         // `Leaked` keeps the allocation for ever.
         if let Outcome::Leaked(leaked) = closed.teardown(|slot| self.teardown(slot)) {
+            LEAKED_INPUTS.fetch_add(1, Ordering::Relaxed);
             drop(leaked);
         }
     }
@@ -499,8 +512,8 @@ fn deliver<'a>(shared: &Slot<Shared>, millis: u32, event: &dyn Fn(Duration) -> E
 fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {
     match message {
         MM_MIM_DATA => {
-            if let Some(ump) = unpack(param1 as u32) {
-                deliver(shared, param2 as u32, &|at| Event::Short { ump, at });
+            if let Some(message) = unpack(param1 as u32) {
+                deliver(shared, param2 as u32, &|at| Event::Short { message, at });
             }
         }
         // A bad SysEx message (`MIM_LONGERROR`) comes back with its buffer too:

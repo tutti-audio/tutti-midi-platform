@@ -212,14 +212,10 @@ pub enum Error {
         /// The call that did not return.
         operation: MmOperation,
     },
-    /// A UMP that has no MIDI 1.0 byte-stream form, which a winmm short message
-    /// is: only MIDI 1.0 channel voice (type 2) and system (type 1) messages
-    /// are sent.
-    #[error("winmm error: a UMP of message type {message_type:?} has no MIDI 1.0 byte form")]
-    NoMidi1Form {
-        /// The message type, the top nibble of the UMP's first word.
-        message_type: tutti_ump::MessageType,
-    },
+    /// A System Exclusive byte given as a short message: winmm takes a System
+    /// Exclusive message whole, as a buffer.
+    #[error("winmm error: a System Exclusive byte is not a short message")]
+    NotShort,
     /// A System Exclusive message longer than a buffer winmm takes.
     #[error("winmm error: a message of {len} bytes is too long to send")]
     TooLong {

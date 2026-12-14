@@ -12,13 +12,13 @@ use windows_sys::Win32::Media::Audio::{
 
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
+use tutti_midi1::Message;
 use tutti_midi1::U7;
 use tutti_midi1::data_format::system_exclusive;
-use tutti_ump::Ump;
 
 use super::OutputPort;
 use super::error::{Error, MmOperation, OsOperation, check, last_os};
-use crate::ump::pack;
+use crate::short::pack;
 
 /// How long a SysEx send may take beyond what its bytes take on a MIDI 1.0
 /// wire (320 microseconds each, rounded up to a millisecond per three).
@@ -132,20 +132,17 @@ impl MidiOut {
         Ok(unconfirmed.confirm())
     }
 
-    /// Sends `ump` as one short message: a MIDI 1.0 channel voice (type 2) or
-    /// system common or real time (type 1) message, on any Group, which a byte
-    /// stream does not carry.
+    /// Sends `message` as one short message: a channel voice, system common or
+    /// system real time message.
     ///
     /// # Errors
     ///
-    /// [`Error::NoMidi1Form`] for any other message type (a MIDI 2.0 channel
-    /// voice message is one), with nothing sent; otherwise `midiOutShortMsg`'s.
-    pub fn send(&mut self, ump: &Ump) -> Result<(), Error> {
-        let message = pack(ump).ok_or(Error::NoMidi1Form {
-            message_type: ump.message_type(),
-        })?;
+    /// [`Error::NotShort`] for a System Exclusive byte (a payload goes to
+    /// [`long`](Self::long)), with nothing sent; otherwise `midiOutShortMsg`'s.
+    pub fn send(&mut self, message: &Message) -> Result<(), Error> {
+        let packed = pack(message).ok_or(Error::NotShort)?;
         // SAFETY: `handle` is the open output.
-        let code = unsafe { midiOutShortMsg(self.handle, message) };
+        let code = unsafe { midiOutShortMsg(self.handle, packed) };
         check(MmOperation::MidiOutShortMsg, code)
     }
 

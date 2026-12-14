@@ -352,10 +352,7 @@ pub type OutputPort = Port<Output>;
 pub fn ports<D: PortKind>() -> Vec<Port<D>> {
     (0..D::count())
         .filter_map(|index| {
-            let device = Device::read::<D>(index).or_else(|| {
-                tracing::debug!("winmm enumeration: no description of position {index}");
-                None
-            })?;
+            let device = Device::read::<D>(index)?;
             Some(Port {
                 index,
                 device,

@@ -12,8 +12,9 @@
 //! | | |
 //! |---|---|
 //! | `ports`, `Port`, `InputPort`, `OutputPort` | the ports winmm lists now, each owning its list position privately, with what the driver reports of it, the device interface path that names it across a replug, and its friendly name (which the ports of one multi-port device share, so the caller tells them apart by the driver's name) |
-//! | `MidiIn` | an open input, opened from an `InputPort`: short messages (each a MIDI 1.0 `Ump`) and SysEx buffers delivered to a closure on the driver's thread, each with its time since the input started; a panic of the closure is contained and ends the delivery (`panicked`); closing it returns every buffer first |
-//! | `MidiOut` | an open output, opened from an `OutputPort`: a `Ump` sent as a short message, or a System Exclusive payload (`&[U7]`) sent whole between `0xF0` and `0xF7` |
+//! | `MidiIn` | an open input, opened from an `InputPort`: short messages (each a `tutti_midi1::Message`) and SysEx buffers delivered to a closure on the driver's thread, each with its time since the input started; a panic of the closure is contained and ends the delivery (`panicked`); closing it returns every buffer first |
+//! | `MidiOut` | an open output, opened from an `OutputPort`: a `tutti_midi1::Message` sent as a short message, or a System Exclusive payload (`&[U7]`) sent whole between `0xF0` and `0xF7` |
+//! | `leaked_inputs` | how many inputs were dropped with their port left open and their state kept, the count a log line would otherwise carry |
 //! | `waitable_timer`, `TimerWaker`, `TimerWaiter` | a high-resolution waitable timer and a wake signal: the one waiter's wait ends at a time or when any clone of the waker wakes it |
 //!
 //! Each `unsafe` block carries one `// SAFETY:` argument where it is introduced;
@@ -36,7 +37,7 @@ mod lifetime;
 // The OS-free packing of a short message and widening of a stamp: tested
 // everywhere, and used by `os`'s input and output.
 #[cfg(any(windows, test))]
-mod ump;
+mod short;
 
 // The one platform seam: the Windows half, or nothing.
 #[cfg(windows)]

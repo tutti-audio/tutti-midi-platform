@@ -378,7 +378,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
  "pin-project-lite",
+ "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-attributes"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -590,6 +602,32 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tutti-winmidi2-ffi"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tutti-rt-lock",
+ "tutti-rt-panic",
+ "tutti-ump",
+ "windows-collections",
+ "windows-core",
+]
+
+[[package]]
+name = "tutti-winmm-ffi"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "thiserror",
+ "tracing",
+ "tutti-midi1",
+ "tutti-rt-lock",
+ "tutti-rt-panic",
+ "tutti-ump",
+ "windows-sys",
 ]
 
 [[package]]

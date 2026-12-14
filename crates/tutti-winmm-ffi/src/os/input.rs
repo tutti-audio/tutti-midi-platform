@@ -17,7 +17,8 @@
 //! - the callback is not confined to what a `MIDIINPROC` may call. It takes two
 //!   user-mode locks, which are outside that list: the registry's, held only for
 //!   a scan of the open inputs' slots, and the handler's `Mutex` in `dispatch`,
-//!   held for the handler's call. It also calls `SetEvent` (through
+//!   held for the handler's call, inside a `Fuse` that contains a panic of the
+//!   handler. It also calls `SetEvent` (through
 //!   `Requeue::drop` and the worker's wake), which is on the list. It calls no
 //!   other function of the system's, and the buffers go back to winmm only from
 //!   the worker;
@@ -26,10 +27,12 @@
 //!   `midiInAddBuffer` is not one of the calls a `MIDIINPROC` may make.
 
 use std::cell::UnsafeCell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-use tutti_platform::{Executor, Instant, Task, join};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tutti_rt_lock::Mutex;
+use tutti_rt_panic::Fuse;
 
 use windows_sys::Win32::Media::Audio::{
     CALLBACK_FUNCTION, HMIDIIN, MIDIHDR, midiInAddBuffer, midiInClose, midiInOpen,
@@ -133,6 +136,9 @@ impl Buffer {
 /// What the callback, the worker and the owner share.
 struct Shared {
     handler: Mutex<Sink>,
+    /// Contains a panic of the handler: the first one ends the delivery, since the
+    /// handler's captured state may be half-updated. The buffers are still given back.
+    fuse: Fuse,
     buffers: [Buffer; BUFFERS],
     /// The open port, set once `midiInOpen` has returned; the worker queues
     /// buffers on it.
@@ -170,7 +176,7 @@ pub struct MidiIn {
     /// Taken by `Drop`.
     owner: Option<Owner<'static, Shared>>,
     handle: HMIDIIN,
-    worker: Option<Task<()>>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for MidiIn {
@@ -181,7 +187,7 @@ impl std::fmt::Debug for MidiIn {
 
 // SAFETY: the `HMIDIIN` is a token for a driver object; winmm takes it from any
 // thread, and `MidiIn` uses it only in `Drop`, once. The rest of `MidiIn` is
-// `Send` (an `Arc` of `Sync` state and the worker's task).
+// `Send` (an `Arc` of `Sync` state and the worker's join handle).
 unsafe impl Send for MidiIn {}
 
 fn header_size() -> u32 {
@@ -194,15 +200,10 @@ impl MidiIn {
     ///
     /// The handler is called from a thread winmm owns, one call at a time, and
     /// must return quickly and call no winmm function. Buffers are handed back
-    /// to winmm by a future on a dedicated thread of `executor`, never by the
-    /// callback. A panic out of the handler aborts the process at the callback's
-    /// `extern` boundary, so the handler contains its own panics.
-    ///
-    /// The worker blocks on a wait it cannot interrupt but by its wake, so it
-    /// cannot see its executor shut down: an input still open when the last clone
-    /// of its executor drops costs the executor's shutdown bound, and the thread is
-    /// then detached with a warning (it ends when the input drops). Drop an input
-    /// before its executor.
+    /// to winmm by a worker thread the input starts and joins when it drops,
+    /// never by the callback. A panic out of the handler is contained at the
+    /// callback's `extern` boundary: it ends the delivery to the handler, and
+    /// [`panicked`](Self::panicked) reports it.
     ///
     /// `handler` is dropped when the last reference to the input's state goes,
     /// which can be on winmm's thread after the `MidiIn` has been dropped (a
@@ -227,7 +228,6 @@ impl MidiIn {
     /// gone), a buffer's preparation, `midiInStart`, or the worker's or its
     /// wake event's creation.
     pub fn open(
-        executor: &Executor,
         port: &InputPort,
         handler: impl FnMut(Event<'_>) + Send + 'static,
     ) -> Result<Self, Error> {
@@ -238,6 +238,7 @@ impl MidiIn {
                 handler: Box::new(handler),
                 stamps: Stamps::default(),
             }),
+            fuse: Fuse::new(),
             buffers: std::array::from_fn(|_| Buffer::new()),
             handle: AtomicPtr::new(std::ptr::null_mut()),
             dead: AtomicBool::new(false),
@@ -289,10 +290,9 @@ impl MidiIn {
             let shared = Arc::clone(&shared);
             // The worker stops by the input's own wake and closing flag, and
             // `Drop` waits for it to end before it closes the port.
-            executor
-                .spawn_dedicated("tutti-winmm-in", None, async move {
-                    requeue(&shared, wait);
-                })
+            std::thread::Builder::new()
+                .name("tutti-winmm-in".to_owned())
+                .spawn(move || requeue(&shared, wait))
                 .map_err(|source| Error::Os {
                     operation: OsOperation::SpawnInputWorker,
                     source,
@@ -324,6 +324,15 @@ impl MidiIn {
             .as_ref()
             .is_some_and(|owner| !owner.dead.load(Ordering::Acquire))
     }
+
+    /// Whether the handler panicked. The panic was contained, and the handler is
+    /// not called again.
+    #[must_use]
+    pub fn panicked(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.fuse.is_blown())
+    }
 }
 
 impl Drop for MidiIn {
@@ -345,16 +354,15 @@ impl Drop for MidiIn {
             tracing::warn!(
                 "winmm MIDI input: the worker could not be woken, so the port is left open: {e}"
             );
-            if let Some(task) = self.worker.take() {
-                task.detach();
-            }
+            // Dropping the join handle detaches the worker.
+            drop(self.worker.take());
             drop(closing.leak());
             return;
         }
-        if let Some(task) = self.worker.take() {
-            // The wake above is what ends the worker. A `None` means its future
-            // panicked or was dropped unrun; it no longer touches the handle.
-            let _ = join(task);
+        if let Some(worker) = self.worker.take() {
+            // The wake above is what ends the worker. An `Err` means it panicked;
+            // either way it no longer touches the handle.
+            let _ = worker.join();
         }
         // Callbacks that found the input before it was removed finish. This
         // loop is the only place that reads the clock.
@@ -481,12 +489,11 @@ extern "system" fn callback(
 /// Hands the handler `event(at)`, `at` being the time since the input started
 /// of the stamp `millis`.
 fn deliver<'a>(shared: &Slot<Shared>, millis: u32, event: &dyn Fn(Duration) -> Event<'a>) {
-    let mut sink = shared
-        .handler
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut sink = shared.handler.lock();
     let at = sink.stamps.since_start(millis);
-    (sink.handler)(event(at));
+    // A panic of the handler is read off the fuse (`MidiIn::panicked`); the buffer
+    // still goes back to the worker.
+    let _ = shared.fuse.run(|| (sink.handler)(event(at)));
 }
 
 fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {
@@ -525,11 +532,8 @@ fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {
             }
         }
         MM_MIM_CLOSE => {
-            let mut sink = shared
-                .handler
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            (sink.handler)(Event::Closed);
+            let mut sink = shared.handler.lock();
+            let _ = shared.fuse.run(|| (sink.handler)(Event::Closed));
         }
         _ => {}
     }

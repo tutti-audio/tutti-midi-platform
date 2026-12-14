@@ -7,22 +7,36 @@
 
 use std::time::Duration;
 
-use tutti_ump::{MidiGroup, Ump, parse_exact};
+use tutti_ump::byte_stream::parse_exact;
+use tutti_ump::translation::Translation;
+use tutti_ump::{Group, MessageType, Ump};
 
 /// The UMP of a packed short message, on Group 0. `None` for a status that is
 /// not a message (a stray data byte, or a SysEx status, which winmm sends as a
 /// buffer).
 pub(crate) fn unpack(packed: u32) -> Option<Ump> {
     let [status, d1, d2, _] = packed.to_le_bytes();
-    parse_exact(MidiGroup::FIRST, &[status, d1, d2]).map(Ump::from)
+    parse_exact(Group::MIN, &[status, d1, d2]).map(Ump::from)
 }
 
-/// The packed short message of `ump`: its MIDI 1.0 bytes ([`Ump::midi1_bytes`]),
-/// low byte first, the rest of the word zero. `None` for a UMP that has none.
-/// The Group is not sent: a byte stream has none.
+/// The packed short message of `ump`: its MIDI 1.0 bytes, low byte first, the rest
+/// of the word zero. `None` for a UMP that has none: only a MIDI 1.0 Channel Voice
+/// (type 2) or System (type 1) message is one. The Group is not sent: a byte
+/// stream has none.
 pub(crate) fn pack(ump: &Ump) -> Option<u32> {
+    if !matches!(
+        ump.message_type(),
+        MessageType::System | MessageType::Midi1ChannelVoice
+    ) {
+        return None;
+    }
     let mut word = [0; 4];
-    let bytes = ump.midi1_bytes()?;
+    let bytes = ump
+        .decode()
+        .ok()?
+        .to_midi1(Translation::Default)
+        .ok()?
+        .next()?;
     word[..bytes.as_slice().len()].copy_from_slice(bytes.as_slice());
     Some(u32::from_le_bytes(word))
 }

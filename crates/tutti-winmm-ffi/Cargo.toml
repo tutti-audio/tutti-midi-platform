@@ -3,7 +3,7 @@ name = "tutti-winmm-ffi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Safe bindings to the Windows Multimedia MIDI API (winmm), for tutti"
+description = "Safe bindings to the Windows Multimedia MIDI API (winmm)"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -26,9 +26,10 @@ windows-sys = { workspace = true, features = [
   "Win32_Security",
   "Win32_System_Threading",
 ] }
-tutti-ump = { version = "0.0.1", path = "../tutti-ump", default-features = false }
-# `Instant`, the one clock type.
-tutti-platform = { version = "0.0.1", path = "../tutti-platform" }
+tutti-midi1 = { workspace = true }
+tutti-ump = { workspace = true }
+tutti-rt-lock = { workspace = true }
+tutti-rt-panic = { workspace = true }
 
 # The protocol's atomics and lock become loom's under the loom cfg flag, so the
 # `loom_model` unit module in `src/lifetime.rs` models the shipped code. Only
@@ -43,12 +44,11 @@ loom = "0.7"
 # endpoint.
 synth-tests = []
 
-# The packing and stamp tests in `src/ump.rs` run on every target.
+# The packing and stamp tests in `src/ump.rs` and the registry's tests in `src/lifetime.rs`
+# run on every target.
 [dev-dependencies]
-tutti-ump = { version = "0.0.1", path = "../tutti-ump", default-features = false }
-
-[target.'cfg(windows)'.dev-dependencies]
-tutti-fixtures = { path = "../../testing/tutti-fixtures" }
+tutti-ump = { workspace = true }
+tutti-rt-lock = { workspace = true }
 
 [package.metadata.docs.rs]
 targets = ["x86_64-pc-windows-msvc"]

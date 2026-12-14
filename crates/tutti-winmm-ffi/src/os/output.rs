@@ -1,8 +1,6 @@
 //! An open winmm output.
 
-use std::time::Duration;
-
-use tutti_platform::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -14,7 +12,9 @@ use windows_sys::Win32::Media::Audio::{
 
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-use tutti_ump::{SysexMessage, Ump};
+use tutti_midi1::U7;
+use tutti_midi1::data_format::system_exclusive;
+use tutti_ump::Ump;
 
 use super::OutputPort;
 use super::error::{Error, MmOperation, OsOperation, check, last_os};
@@ -142,15 +142,15 @@ impl MidiOut {
     /// voice message is one), with nothing sent; otherwise `midiOutShortMsg`'s.
     pub fn send(&mut self, ump: &Ump) -> Result<(), Error> {
         let message = pack(ump).ok_or(Error::NoMidi1Form {
-            message_type: ump.message_type().get(),
+            message_type: ump.message_type(),
         })?;
         // SAFETY: `handle` is the open output.
         let code = unsafe { midiOutShortMsg(self.handle, message) };
         check(MmOperation::MidiOutShortMsg, code)
     }
 
-    /// Sends `message`, a whole System Exclusive message, and returns when the
-    /// driver has taken all of it.
+    /// Sends a whole System Exclusive message of `payload`, framed by `0xF0` and
+    /// `0xF7`, and returns when the driver has taken all of it.
     ///
     /// # Errors
     ///
@@ -162,15 +162,15 @@ impl MidiOut {
     /// outlasting its timeout ([`Error::NotReturned`]), and an unprepare
     /// that returns any code but `MIDIERR_STILLPLAYING` or success. The port
     /// is then never closed: dropping it only resets it.
-    pub fn long(&mut self, message: SysexMessage<'_>) -> Result<(), Error> {
-        let message = message.bytes();
+    pub fn long(&mut self, payload: &[U7]) -> Result<(), Error> {
+        let message: Vec<u8> = system_exclusive(payload).collect();
         let length = u32::try_from(message.len()).map_err(|source| Error::TooLong {
             len: message.len(),
             source,
         })?;
         // The bytes and the header are raw allocations while the driver may own
         // them; they are rebuilt as boxes, and freed, only once it is done.
-        let data: *mut [u8] = Box::into_raw(message.to_vec().into_boxed_slice());
+        let data: *mut [u8] = Box::into_raw(message.into_boxed_slice());
         let header: *mut MIDIHDR = Box::into_raw(Box::new(MIDIHDR {
             lpData: data.cast::<u8>(),
             dwBufferLength: length,
@@ -196,7 +196,7 @@ impl MidiOut {
         // buffer is finished, and a set that predates this send only costs one
         // more check. This runs on the output's sender thread, which holds
         // everything after this message until it is out.
-        let bound = Duration::from_millis(message.len() as u64 / 3 + 1) + SLACK;
+        let bound = Duration::from_millis(length as u64 / 3 + 1) + SLACK;
         let deadline = Instant::now() + bound;
         let released = loop {
             // SAFETY: `header` is the header prepared above (or one whose

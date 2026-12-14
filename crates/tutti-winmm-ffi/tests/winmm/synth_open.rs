@@ -1,6 +1,13 @@
-use tutti_fixtures::midi::{GS_RESET, GS_WAVETABLE};
-use tutti_ump::{SysexMessage, Ump};
+use tutti_midi1::U7;
+use tutti_ump::Ump;
 use tutti_winmm_ffi::{MidiOut, Output, OutputPort, ports};
+
+/// Part of the name the Windows built-in synth is listed under.
+const GS_WAVETABLE: &str = "GS Wavetable";
+
+/// The payload of the Roland GS reset (between `F0` and `F7`): Data Set 1 to device
+/// 0x10, address 40 00 7F, data 00, and its checksum. The built-in synth takes it.
+const GS_RESET: [u8; 9] = [0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41];
 
 /// The built-in synth, or a failure that lists what is there.
 fn synth() -> OutputPort {
@@ -21,10 +28,12 @@ fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
     for round in 0..2 {
         let mut out = MidiOut::open(&port)
             .unwrap_or_else(|e| panic!("the synth opens in round {round}: {e:?}"));
-        out.send(&Ump([0x2090_3C64, 0, 0, 0])).expect("note on");
-        out.send(&Ump([0x2080_3C00, 0, 0, 0])).expect("note off");
-        out.long(SysexMessage::try_from(&GS_RESET[..]).expect("a framed message"))
-            .expect("the GS reset is sent whole");
+        out.send(&Ump::masked([0x2090_3C64, 0, 0, 0]))
+            .expect("note on");
+        out.send(&Ump::masked([0x2080_3C00, 0, 0, 0]))
+            .expect("note off");
+        let reset = GS_RESET.map(|byte| U7::new(byte).expect("a 7-bit byte"));
+        out.long(&reset).expect("the GS reset is sent whole");
         // Dropping resets and closes the port, so the next open is not refused
         // as allocated.
     }

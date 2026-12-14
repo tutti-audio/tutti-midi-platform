@@ -8,7 +8,7 @@ use super::{Stamps, pack, unpack};
 /// word `0x2090_3C64`, and winmm packs it low byte first.
 #[test]
 fn a_note_on_packs_to_status_low_and_unpacks_to_its_type_2_word() {
-    let ump = Ump([0x2090_3C64, 0, 0, 0]);
+    let ump = Ump::masked([0x2090_3C64, 0, 0, 0]);
     assert_eq!(pack(&ump), Some(0x0064_3C90));
     assert_eq!(unpack(0x0064_3C90), Some(ump));
 }
@@ -17,7 +17,7 @@ fn a_note_on_packs_to_status_low_and_unpacks_to_its_type_2_word() {
 /// the packed `DWORD`'s, and a nonzero padding byte in the `DWORD` is ignored.
 #[test]
 fn a_program_change_has_one_data_byte() {
-    let ump = Ump([0x20C3_0A00, 0, 0, 0]);
+    let ump = Ump::masked([0x20C3_0A00, 0, 0, 0]);
     assert_eq!(pack(&ump), Some(0x0000_0AC3));
     assert_eq!(unpack(0x7F00_0AC3), Some(ump));
 }
@@ -25,7 +25,7 @@ fn a_program_change_has_one_data_byte() {
 /// System Real Time (M2-104 section 7.6) is type 1 with the status byte alone.
 #[test]
 fn a_timing_clock_is_a_one_byte_system_message() {
-    let ump = Ump([0x10F8_0000, 0, 0, 0]);
+    let ump = Ump::masked([0x10F8_0000, 0, 0, 0]);
     assert_eq!(pack(&ump), Some(0xF8));
     assert_eq!(unpack(0xF8), Some(ump));
 }
@@ -40,7 +40,7 @@ fn a_data_byte_with_no_status_is_not_a_message() {
 #[test]
 fn a_message_type_with_no_midi1_byte_form_is_not_packed() {
     for first in [0x4090_3C00, 0x0000_0000, 0x3004_7E7F, 0xD010_0000] {
-        assert_eq!(pack(&Ump([first, 0, 0, 0])), None, "{first:#010x}");
+        assert_eq!(pack(&Ump::masked([first, 0, 0, 0])), None, "{first:#010x}");
     }
 }
 
@@ -84,6 +84,9 @@ fn an_out_of_order_stamp_holds_the_time() {
 /// The packed word holds a message's own bytes only: the unused bytes are zero.
 #[test]
 fn bytes_a_message_does_not_use_pack_as_zero() {
-    assert_eq!(pack(&Ump([0x20C3_0A7F, 0, 0, 0])), Some(0x0000_0AC3));
-    assert_eq!(pack(&Ump([0x10F8_FFFF, 0, 0, 0])), Some(0xF8));
+    assert_eq!(
+        pack(&Ump::masked([0x20C3_0A7F, 0, 0, 0])),
+        Some(0x0000_0AC3)
+    );
+    assert_eq!(pack(&Ump::masked([0x10F8_FFFF, 0, 0, 0])), Some(0xF8));
 }

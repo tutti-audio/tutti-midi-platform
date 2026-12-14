@@ -51,7 +51,9 @@ mod sync {
     #[cfg(not(loom))]
     pub(super) use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     #[cfg(not(loom))]
-    pub(super) use std::sync::{Arc, Mutex, MutexGuard};
+    pub(super) use std::sync::{Arc, MutexGuard};
+    #[cfg(not(loom))]
+    pub(super) use tutti_rt_lock::Mutex;
 }
 
 /// One open input's state and the counts that guard it.
@@ -120,8 +122,16 @@ impl<S> Registry<S> {
 
     fn slots(&self) -> sync::MutexGuard<'_, Vec<(usize, Arc<Slot<S>>)>> {
         // A poisoned lock still holds a consistent list: every critical
-        // section is a scan, a push or a retain.
-        self.slots.lock().unwrap_or_else(|e| e.into_inner())
+        // section is a scan, a push or a retain. `tutti_rt_lock`'s answers its guard
+        // either way; loom's lock is its own, and the model reads a poisoned one alike.
+        #[cfg(not(loom))]
+        {
+            self.slots.lock()
+        }
+        #[cfg(loom)]
+        {
+            self.slots.lock().unwrap_or_else(|e| e.into_inner())
+        }
     }
 
     /// Registers `state` under a fresh id.

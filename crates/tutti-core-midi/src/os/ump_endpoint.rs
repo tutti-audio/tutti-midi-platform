@@ -12,10 +12,9 @@
 //! # Main thread
 //!
 //! Apple documents every interaction with a `MIDIUMPMutableEndpoint` as
-//! main-thread only. A [`CreateUmpEndpoint`] takes a [`MainThreadMarker`] (and the
-//! process's [`SharedClient`], see its docs) at each poll, and the creation and the
-//! endpoint are `!Send` and `!Sync`, so creating, enabling, disabling and
-//! releasing it all happen on the main thread. What may cross threads is the
+//! main-thread only. [`UmpEndpoint::new`] takes a [`MainThreadMarker`] (and a
+//! [`SharedClient`], see its docs), and the endpoint is `!Send` and `!Sync`, so
+//! creating, enabling, disabling and releasing it all happen on the main thread. What may cross threads is the
 //! [`UmpSender`]: the source's `u32` reference and the callback's counters.
 
 use super::client::SharedClient;
@@ -23,9 +22,8 @@ use super::error::{Error, Operation};
 use super::objc_exception::catch;
 use super::receive::{Counts, Receiver};
 use super::source::{protocol_id, publish};
-use crate::checks::backoff::Failure;
 use crate::checks::blocks::{PlatformBlock, numbers_in_registered_order, platform_blocks};
-use crate::checks::endpoint_phases::{Phases, RegisterFailure, Stage, TakeDown, settle_register};
+use crate::checks::endpoint_create::{RegisterFailure, TakeDown, settle_register};
 use block2::DynBlock;
 use coremidi_sys::{MIDIEndpointRef, MIDIProtocolID};
 use objc2::AnyThread;
@@ -37,11 +35,8 @@ use objc2_core_midi::{
     MIDIUMPFunctionBlockUIHint, MIDIUMPMutableEndpoint, MIDIUMPMutableFunctionBlock,
 };
 use objc2_foundation::{NSArray, NSError, NSString};
-use std::marker::PhantomData;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
-use std::time::Instant;
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::IdentityReply;
 use tutti_rt_lock::RwLock;
@@ -57,6 +52,9 @@ fn uinteger14(bytes: [U7; 2]) -> u16 {
 }
 
 /// A CoreMIDI virtual UMP Endpoint that declares its Function Blocks.
+///
+/// [`new`](Self::new) makes it: it registers the blocks as static, enables the
+/// endpoint and reads the blocks back, each CoreMIDI call once, in that order.
 ///
 /// Other apps see one UMP Endpoint with the blocks it was created with, a source
 /// they read from and a destination they write to. Its [`sender`](Self::sender)
@@ -145,41 +143,6 @@ impl UmpSender {
     }
 }
 
-/// A virtual UMP Endpoint being made: a value polled until the endpoint is
-/// registered, enabled and read back.
-///
-/// CoreMIDI has been seen to refuse the registration of the blocks and the enable
-/// with `kMIDINotPermitted` while other processes create endpoints, and to accept
-/// the same call a few milliseconds later. A poll runs the attempt of the current
-/// phase only when one is due (waits of 10 ms doubling to 200 ms, a bound of two
-/// seconds from the phase's first attempt), and [`deadline`](Self::deadline) is the
-/// instant the next poll can make progress. It waits for nothing itself.
-///
-/// It stays on the main thread that made it:
-///
-/// ```compile_fail,E0277
-/// fn send<T: Send>() {}
-/// send::<tutti_core_midi::CreateUmpEndpoint>();
-/// ```
-///
-/// Dropping it before it finished takes the endpoint down: it is disabled and
-/// released, so no endpoint is left published.
-#[must_use = "a creation that is not polled makes no endpoint"]
-pub struct CreateUmpEndpoint {
-    // Declared first, so it is taken down before the receiver its callback reads
-    // goes (fields drop in order).
-    endpoint: TakeDown<Held>,
-    blocks: Vec<PlatformBlock>,
-    protocol: MIDIProtocolID,
-    // `None` once the finished endpoint owns it.
-    receiver: Option<Receiver>,
-    phases: Phases,
-    // What the read-back found, taken when the creation finishes.
-    built: Option<(MIDIEndpointRef, Vec<Number>)>,
-    // Makes the type `!Send` and `!Sync` whatever its fields are.
-    _thread: PhantomData<*const ()>,
-}
-
 /// What a creation owns of CoreMIDI: the endpoint and the blocks it registers.
 /// Both are Objective-C objects, so both are released inside the guarded disposal.
 struct Held {
@@ -187,51 +150,51 @@ struct Held {
     function_blocks: Retained<NSArray<MIDIUMPMutableFunctionBlock>>,
 }
 
-impl core::fmt::Debug for CreateUmpEndpoint {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("CreateUmpEndpoint")
-            .field("stage", &self.phases.stage())
-            .finish_non_exhaustive()
-    }
-}
-
-impl CreateUmpEndpoint {
-    /// Starts creating the endpoint `name` on `client`, carrying `protocol`,
-    /// identified as `device` (the Device Identity, M2-104 §7.1.3) with Product
-    /// Instance Id `instance` (§7.1.5, `None` for none), to register `blocks` as its
-    /// static Function Blocks and enable. `on_ump` gets each message sent to it, on
+impl UmpEndpoint {
+    /// Creates the endpoint `name` on `client`, carrying `protocol`, identified as
+    /// `device` (the Device Identity, M2-104 §7.1.3) with Product Instance Id
+    /// `instance` (§7.1.5, `None` for none), registers `blocks` as its static
+    /// Function Blocks and enables it. `on_ump` gets each message sent to it, on
     /// CoreMIDI's delivery thread. `main` proves the caller is on the main thread.
-    /// The first registration is due at `now`.
     ///
-    /// This does the part that is not retried: the checks on the arguments, the
-    /// platform's blocks and the allocation of the endpoint. Nothing is published
-    /// until the polls finish.
+    /// Each CoreMIDI call is made once: a refusal is returned as it came, with the
+    /// endpoint taken down, so no endpoint is left published. CoreMIDI has been seen
+    /// to refuse the registration and the enable with `kMIDINotPermitted` while
+    /// other processes create endpoints and to accept the same call a few
+    /// milliseconds later; this call does not try again.
     ///
-    /// `client` proves that the process's [`StartClient`](crate::StartClient)
-    /// finished, so the process has connected to the MIDI server. The endpoint API
-    /// takes no client, and with no connection and the server gone, CoreMIDI raises
-    /// an exception that the crate's exception catch cannot catch: the process
-    /// aborts. A process whose start failed has no way to call this. The proof does
-    /// not cover a server that dies after the start.
+    /// `client` proves the process has a CoreMIDI client, so it has connected to the
+    /// MIDI server. The endpoint API takes no client, and with no connection and the
+    /// server gone, CoreMIDI raises an exception that the crate's exception catch
+    /// cannot catch: the process aborts. The proof does not cover a server that dies
+    /// after the client was made.
     ///
     /// CoreMIDI numbers the blocks itself, in registration order. `blocks` are
     /// given in number order with their numbers running from 0 without a gap, and
-    /// [`UmpEndpoint::blocks`] reads back the numbers CoreMIDI gave them: those are
+    /// [`blocks`](Self::blocks) reads back the numbers CoreMIDI gave them: those are
     /// the numbers other apps read.
+    ///
+    /// On macOS 15.8.2 the registration has been seen to report failure without an
+    /// error after registering the blocks; that is accepted when the endpoint holds
+    /// as many blocks as were registered.
     ///
     /// # Errors
     ///
-    /// [`Error::Block`] for a
-    /// block CoreMIDI cannot carry (checked before the class lookup, so it is the
-    /// same on every macOS), [`Error::UmpEndpointUnsupported`] before macOS 15,
-    /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-    /// [`Error::NoObject`] when it refuses to make the endpoint.
+    /// [`Error::Block`] for a block CoreMIDI cannot carry (checked before the class
+    /// lookup, so it is the same on every macOS), [`Error::UmpEndpointUnsupported`]
+    /// before macOS 15, [`Error::Exception`] when CoreMIDI raises an Objective-C
+    /// exception, [`Error::NotPermitted`] (the registration and the enable) or
+    /// [`Error::Objc`] when it refuses a call, [`Error::NoObject`] when it refuses to
+    /// make the endpoint or the registration reports failure without an error,
+    /// [`Error::BlockNumber`] for a number the spec cannot hold, and
+    /// [`Error::BlockReadBack`] when CoreMIDI lists blocks other than the
+    /// registered ones.
     #[allow(
         clippy::too_many_arguments,
         reason = "every one is a field of the endpoint's creation"
     )]
     pub fn new<F>(
-        _main: MainThreadMarker,
+        main: MainThreadMarker,
         _client: SharedClient,
         name: &str,
         protocol: Protocol,
@@ -239,7 +202,6 @@ impl CreateUmpEndpoint {
         instance: Option<&ProductInstanceId>,
         blocks: &[(Info, Option<&str>)],
         on_ump: F,
-        now: Instant,
     ) -> Result<Self, Error>
     where
         F: FnMut(Option<Duration>, Ump) + Send + 'static,
@@ -253,6 +215,8 @@ impl CreateUmpEndpoint {
         {
             return Err(Error::UmpEndpointUnsupported);
         }
+        // Declared before `held`, so it drops after the endpoint is taken down: the
+        // endpoint's callback reads it.
         let receiver = Receiver::ump(on_ump);
         // Nothing autoreleased escapes the pool: the endpoint and the array are
         // owned (+1).
@@ -261,127 +225,38 @@ impl CreateUmpEndpoint {
         })
         .map_err(Error::from)
         .and_then(|inner| inner)?;
-        Ok(Self {
-            endpoint: TakeDown::new(
-                Held {
-                    endpoint,
-                    function_blocks,
-                },
-                take_down,
-            ),
-            blocks,
-            protocol,
-            receiver: Some(receiver),
-            phases: Phases::new(now),
-            built: None,
-            _thread: PhantomData,
-        })
-    }
-
-    /// When the next poll can make progress: the next attempt's instant.
-    #[must_use]
-    pub fn deadline(&self) -> Instant {
-        self.phases.deadline()
-    }
-
-    /// One poll at `now`: runs the attempt of the current phase when one is due.
-    /// A phase that succeeds starts the next with a fresh bound; the last is the
-    /// read-back of the blocks.
-    ///
-    /// `Pending` means try again at [`deadline`](Self::deadline). A poll after the
-    /// creation finished, or failed, is [`Error::EndpointGone`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception,
-    /// [`Error::RetryTimedOut`] when a refusal with `kMIDINotPermitted` (the
-    /// registration and the enable) lasted until the phase's bound,
-    /// [`Error::Objc`] or [`Error::NoObject`] when it refuses a call otherwise,
-    /// [`Error::BlockNumber`] for a number the spec cannot hold, and
-    /// [`Error::BlockReadBack`] when CoreMIDI lists blocks other than the
-    /// registered ones. An `Err` leaves no endpoint published.
-    ///
-    /// On macOS 15.8.2 the registration has been seen to report failure without an
-    /// error after registering the blocks; that is accepted when the endpoint holds
-    /// as many blocks as were registered.
-    pub fn poll(
-        &mut self,
-        main: MainThreadMarker,
-        now: Instant,
-    ) -> Poll<Result<UmpEndpoint, Error>> {
-        let Self {
-            endpoint,
-            blocks,
-            phases,
-            built,
-            ..
-        } = self;
-        let Some(live) = endpoint.get() else {
-            return Poll::Ready(Err(Error::EndpointGone));
-        };
-        let count = blocks.len();
-        // Nothing autoreleased escapes the pool: what leaves is a `u32` and bytes.
-        let polled = autoreleasepool(|_| {
-            catch(|| {
-                phases.poll(
-                    now,
-                    |stage| match stage {
-                        Stage::Register => register(&live.endpoint, &live.function_blocks, count),
-                        Stage::Enable => enable(&live.endpoint),
-                        Stage::ReadBack => {
-                            read_back(&live.endpoint, blocks).map(|done| *built = Some(done))
-                        }
-                    },
-                    Error::os_status,
-                )
-            })
-        });
-        let failure = match polled {
-            Err(exception) => Error::from(exception),
-            Ok(Poll::Pending) => return Poll::Pending,
-            Ok(Poll::Ready(Ok(()))) => return Poll::Ready(Ok(self.finish(main))),
-            Ok(Poll::Ready(Err((_, Failure::Failed(error))))) => error,
-            Ok(Poll::Ready(Err((stage, Failure::TimedOut { last })))) => Error::RetryTimedOut {
-                operation: match stage {
-                    Stage::Register => Operation::RegisterFunctionBlocks,
-                    Stage::Enable | Stage::ReadBack => Operation::EnableUmpEndpoint,
-                },
-                last,
+        // Taken down on an error return, since the endpoint may be enabled by then.
+        let mut held = TakeDown::new(
+            Held {
+                endpoint,
+                function_blocks,
             },
+            take_down,
+        );
+        let (source, numbers) = held
+            .get()
+            .map_or(Err(Error::EndpointGone), |live| bring_up(live, &blocks))?;
+        let Some(held) = held.release() else {
+            return Err(Error::EndpointGone);
         };
-        // The endpoint may be enabled: take it down before it is released.
-        self.endpoint.dispose();
-        Poll::Ready(Err(failure))
-    }
-
-    /// The finished endpoint, once the read-back has succeeded.
-    fn finish(&mut self, main: MainThreadMarker) -> UmpEndpoint {
-        let (source, numbers) = self.built.take().expect("the read-back ran");
-        let receiver = self.receiver.take().expect("the creation has not finished");
-        let held = self
-            .endpoint
-            .release()
-            .expect("the creation has not finished");
         // The blocks were registered and are no longer needed: released with the
         // exceptions caught, as the endpoint's own release is.
         let function_blocks = held.function_blocks;
         let _ = autoreleasepool(|_| catch(|| drop(function_blocks)));
-        UmpEndpoint {
+        Ok(Self {
             endpoint: Some(held.endpoint),
             sender: UmpSender {
                 source,
-                protocol: self.protocol,
+                protocol,
                 live: Arc::new(RwLock::new(true)),
                 counts: receiver.counts(),
             },
             blocks: numbers,
             _main: main,
             _receiver: receiver,
-        }
+        })
     }
-}
 
-impl UmpEndpoint {
     /// A handle that sends on the endpoint's source from any thread.
     pub fn sender(&self) -> UmpSender {
         self.sender.clone()
@@ -420,7 +295,7 @@ fn allocate(
     // SAFETY: every initialiser is sent to a freshly allocated object with valid
     // arguments, the strings and `info` live across their calls, and the callback
     // block is the receiver's, which CoreMIDI copies before `init` returns. The
-    // block outlives the endpoint: the receiver outlives it (`CreateUmpEndpoint`
+    // block outlives the endpoint: the receiver outlives it (`UmpEndpoint::new`
     // and `UmpEndpoint` take the endpoint down first), and `Receiver::new` also
     // leaks one reference to the block.
     let endpoint = unsafe {
@@ -446,6 +321,24 @@ fn allocate(
     }
     .ok_or(Error::NoObject(Operation::CreateUmpEndpoint))?;
     Ok((endpoint, function_blocks))
+}
+
+/// Registers the blocks, enables the endpoint and reads the blocks back, each once,
+/// in a pool and a [`catch`]: the source and the numbers CoreMIDI gave the blocks.
+fn bring_up(
+    live: &Held,
+    blocks: &[PlatformBlock],
+) -> Result<(MIDIEndpointRef, Vec<Number>), Error> {
+    // Nothing autoreleased escapes the pool: what leaves is a `u32` and bytes.
+    autoreleasepool(|_| {
+        catch(|| {
+            register(&live.endpoint, &live.function_blocks, blocks.len())?;
+            enable(&live.endpoint)?;
+            read_back(&live.endpoint, blocks)
+        })
+    })
+    .map_err(Error::from)
+    .and_then(|inner| inner)
 }
 
 /// The source of the enabled `endpoint` and the numbers CoreMIDI gave its blocks,
@@ -478,8 +371,7 @@ fn read_back(
 
 /// The failure of `registerFunctionBlocks:markAsStatic:error:` for an `NSError`
 /// with these fields: `Unreported` for the one objc2 makes when the method returns
-/// `NO` and leaves its error out, a refusal otherwise. The refusal keeps its error,
-/// [`Error::os_status`] is the status the retry rule filters on.
+/// `NO` and leaves its error out, a refusal otherwise, which keeps its error.
 fn classify(
     operation: Operation,
     code: isize,
@@ -504,10 +396,9 @@ fn is_missing_error(code: isize, domain: &str) -> bool {
     code == 0 && domain == "__objc2.missingError"
 }
 
-/// One attempt to register `function_blocks` (`count` of them) as static. A `NO`
+/// Registers `function_blocks` (`count` of them) as static. A `NO`
 /// without an `NSError` is accepted when the endpoint holds `count` blocks, and is
-/// [`Error::NoObject`] otherwise. A refusal keeps its `NSError`, and
-/// [`Error::os_status`] says whether it is retried. Called inside [`catch`].
+/// [`Error::NoObject`] otherwise. A refusal keeps its `NSError`. Called inside [`catch`].
 fn register(
     endpoint: &MIDIUMPMutableEndpoint,
     function_blocks: &NSArray<MIDIUMPMutableFunctionBlock>,
@@ -534,9 +425,8 @@ fn register(
     )
 }
 
-/// One attempt to enable `endpoint`. An attempt fails with the whole [`Error`], so
-/// a refusal keeps its `NSError` domain and description; [`Error::os_status`] is
-/// the status the retry rule filters on. Called inside [`catch`].
+/// Enables `endpoint`. A refusal keeps its `NSError` domain and description in the
+/// [`Error`]. Called inside [`catch`].
 fn enable(endpoint: &MIDIUMPMutableEndpoint) -> Result<(), Error> {
     // SAFETY: a plain message to the live endpoint.
     unsafe { endpoint.setEnabled_error(true) }.map_err(|e| objc(Operation::EnableUmpEndpoint, &e))

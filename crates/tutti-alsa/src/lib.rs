@@ -19,7 +19,7 @@
 //! | `LegacyEvent` | what a legacy (MIDI 1.0 byte-event) client reads from `Client::open_legacy`'s `read_legacy_event`: `tutti_midi1` channel voice and system messages, SysEx bytes, and the events ALSA bundles (`SND_SEQ_EVENT_NOTE`, `CONTROL14`, `NONREGPARAM`, `REGPARAM`); it sends with `send_channel_voice`, `send_system` and `send_sysex` |
 //! | `UmpEndpoint`, `UmpBlock` | what the sequencer records of a client's UMP Endpoint (the protocol in use as a `MaybeReserved<tutti_ump::stream::Protocol>`, the protocols offered as a `tutti_ump::stream::EndpointInfo`) and its Function Blocks (a `tutti_ump::function_block::Info` and a name), from `Client::ump_endpoint`; with alsa-lib 1.2.13 or newer (`cfg(alsa_ump_create)`), `Client::publish_ump_endpoint` records them for the client itself |
 //! | `QueueClock` | the queue a stamped port reads its timestamps from, and the clock that says what time it is now |
-//! | `Poller`, `ClientHandle` | a client and a stop descriptor it owns, waited on with `poll(2)`: `Client::into_poller`, then `wait` and `wait_for`; a `ClientHandle` sends on the client from another thread without keeping it open |
+//! | `Client::poll_descriptors` | the client's input descriptors as `libc::pollfd`s, for the caller's own `poll(2)` |
 //! | `Event`, `Announced` | an event copied out of alsa-lib's buffer (a UMP message, an announcement or a notice), and what an announce-port event says |
 //! | `Address`, `ClientId`, `PortId`, `PortCaps`, `PortKind` | a port's client and number, what it allows, and what it is |
 //! | `Error`, `Operation` | the alsa-lib call that failed and the OS error it returned |
@@ -48,10 +48,6 @@
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-#![allow(
-    clippy::disallowed_types,
-    reason = "layer 0, below tutti-rt: the poll thread's handle table is a std lock"
-)]
 #![warn(unsafe_op_in_unsafe_fn)]
 
 mod address;
@@ -70,6 +66,5 @@ pub use client::{Client, QueueClock, Read, UmpVersion};
 pub use error::{Error, Operation, Result};
 pub use event::{Announced, Event};
 pub use legacy::LegacyEvent;
-pub use poll::{ClientHandle, Poller, Wait};
 pub use ports::{PortEntry, Ports};
 pub use ump::{UmpBlock, UmpEndpoint};

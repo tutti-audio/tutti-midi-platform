@@ -1,7 +1,10 @@
+use std::os::windows::io::AsRawHandle;
+
 use tutti_midi1::Message;
 use tutti_midi1::U7;
 use tutti_midi1::data_format::parse_exact;
 use tutti_winmm::{MidiOut, Output, OutputPort, ports};
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 /// Part of the name the Windows built-in synth is listed under.
 const GS_WAVETABLE: &str = "GS Wavetable";
@@ -39,7 +42,24 @@ fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
         out.send_channel_voice(channel, &note_off)
             .expect("note off");
         let reset = GS_RESET.map(|byte| U7::new(byte).expect("a 7-bit byte"));
-        out.long(&reset).expect("the GS reset is sent whole");
+        out.long(&reset).expect("the GS reset is queued whole");
+        // The driver gives the message back once it has played it; the event
+        // it sets as each buffer finishes ends each wait. The wait is a guard
+        // against a hang, not a speed: it asserts completion only.
+        let event = out.as_raw_handle();
+        let mut returned = false;
+        for _ in 0..30 {
+            if out
+                .long_returned()
+                .expect("the header is released or still playing")
+            {
+                returned = true;
+                break;
+            }
+            // SAFETY: `event` is the output's open event, kept open by `out`.
+            unsafe { WaitForSingleObject(event, 1000) };
+        }
+        assert!(returned, "the driver gave the GS reset back");
         // Dropping resets and closes the port, so the next open is not refused
         // as allocated.
     }

@@ -5,7 +5,5 @@
 //! CI installs a virtual audio driver before it runs them.
 #[cfg(windows)]
 mod listing;
-#[cfg(windows)]
-mod sleeper;
 #[cfg(all(windows, feature = "synth-tests"))]
 mod synth_open;

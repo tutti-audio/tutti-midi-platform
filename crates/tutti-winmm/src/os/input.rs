@@ -28,7 +28,7 @@
 
 use std::cell::UnsafeCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tutti_rt_lock::Mutex;
@@ -46,7 +46,7 @@ use tutti_midi1::{MidiChannel, channel_voice, system};
 
 use super::InputPort;
 use super::error::{Error, MmOperation, OsOperation, check};
-use super::sleeper::{TimerWaiter, TimerWaker, waitable_timer};
+use super::sleeper::{Waiter, Waker, wake_event};
 use crate::lifetime::{Outcome, Owner, Poll, Registry, Slot};
 use crate::short::{Short, Stamps, unpack};
 
@@ -156,20 +156,7 @@ struct Shared {
     /// records until its buffers run out and no longer.
     dead: AtomicBool,
     /// Wakes the worker: a buffer is done, or the input is closing.
-    worker: TimerWaker,
-}
-
-/// The inputs whose state was left allocated for the life of the process.
-static LEAKED_INPUTS: AtomicU64 = AtomicU64::new(0);
-
-/// How many inputs have been dropped without their port closed and their state
-/// freed, since the process started. Each is a port left open with its buffers
-/// and handler allocated, because the driver may still hold them: the worker
-/// could not be woken, a callback did not leave within the bound, or `midiInClose`
-/// did not complete. An unplug of an open port (`Event::Closed`) is counted too.
-#[must_use]
-pub fn leaked_inputs() -> u64 {
-    LEAKED_INPUTS.load(Ordering::Relaxed)
+    worker: Waker,
 }
 
 /// The inputs that are open, by the id their callback is given.
@@ -254,7 +241,7 @@ impl MidiIn {
         handler: impl FnMut(Event<'_>) + Send + 'static,
     ) -> Result<Self, Error> {
         port.verify()?;
-        let (wake, wait) = waitable_timer()?;
+        let (wake, wait) = wake_event()?;
         let shared = Shared {
             handler: Mutex::new(Sink {
                 handler: Box::new(handler),
@@ -373,7 +360,6 @@ impl Drop for MidiIn {
         // detached, the worker is left running and, with the port still open,
         // nothing is freed.
         if shared.worker.wake().is_err() {
-            LEAKED_INPUTS.fetch_add(1, Ordering::Relaxed);
             // Dropping the join handle detaches the worker.
             drop(self.worker.take());
             drop(closing.leak());
@@ -399,7 +385,6 @@ impl Drop for MidiIn {
                     // A callback has not left: it may be in the handler, or
                     // winmm may call it again. The port is left open and the
                     // allocation kept.
-                    LEAKED_INPUTS.fetch_add(1, Ordering::Relaxed);
                     drop(leaked);
                     return;
                 }
@@ -408,7 +393,6 @@ impl Drop for MidiIn {
         // A close winmm did not complete may leave it holding the buffers: the
         // `Leaked` keeps the allocation for ever.
         if let Outcome::Leaked(leaked) = closed.teardown(|slot| self.teardown(slot)) {
-            LEAKED_INPUTS.fetch_add(1, Ordering::Relaxed);
             drop(leaked);
         }
     }
@@ -438,7 +422,7 @@ impl MidiIn {
 }
 
 /// Gives each done buffer back to winmm until the input closes.
-fn requeue(shared: &Slot<Shared>, mut wait: TimerWaiter) {
+fn requeue(shared: &Slot<Shared>, mut wait: Waiter) {
     loop {
         if wait.wait().is_err() {
             shared.dead.store(true, Ordering::Release);

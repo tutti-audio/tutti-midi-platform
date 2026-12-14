@@ -9,6 +9,5 @@ mod sleeper;
 
 pub use caps::{Caps, Input, InputPort, Output, OutputPort, Port, PortKind, ports};
 pub use error::{Direction, Error, MmOperation, MmResult, OsOperation};
-pub use input::{Event, MidiIn, leaked_inputs};
+pub use input::{Event, MidiIn};
 pub use output::MidiOut;
-pub use sleeper::{TimerWaiter, TimerWaker, Woken, waitable_timer};

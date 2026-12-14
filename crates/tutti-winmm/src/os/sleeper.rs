@@ -1,180 +1,125 @@
-//! One wait that ends at a time or when another thread says so.
+//! The wake signal between winmm's callback thread and the input's worker
+//! thread: a Win32 event the callback sets (`SetEvent` is one of the few calls
+//! a `MIDIINPROC` may make) and the worker waits on.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, INFINITE,
-    SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+    CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
 };
 
 use super::error::{Error, OsOperation, last_os};
 
-/// Why [`TimerWaiter::wait_for`] returned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Woken {
-    /// The time passed.
-    Elapsed,
-    /// A [`TimerWaker`] was woken.
-    Signalled,
-}
-
-/// The kernel objects both halves share.
+/// The kernel event both halves share.
 #[derive(Debug)]
-struct Handles {
-    timer: HANDLE,
+struct Event {
     event: HANDLE,
 }
 
-// SAFETY: both handles are kernel objects, valid from any thread for their
-// whole life, and nothing here is tied to the thread that made them.
-unsafe impl Send for Handles {}
-// SAFETY: `event` is only passed to `SetEvent`, which any thread may call at any
-// time, and to a wait. `timer` is armed and waited on only through
-// `TimerWaiter`'s `&mut self` methods, and there is one `TimerWaiter`, so no two
-// threads touch it at once.
-unsafe impl Sync for Handles {}
+// SAFETY: the handle is a kernel object, valid from any thread for its whole
+// life, and nothing here is tied to the thread that made it.
+unsafe impl Send for Event {}
+// SAFETY: the event is only passed to `SetEvent`, which any thread may call at
+// any time, and to a wait, which only the one `Waiter` (a `&mut self` method)
+// makes.
+unsafe impl Sync for Event {}
 
-impl Drop for Handles {
+impl Drop for Event {
     fn drop(&mut self) {
-        // SAFETY: both are open handles, each closed once, when the last half
-        // is gone.
-        unsafe {
-            CloseHandle(self.timer);
-            CloseHandle(self.event);
-        }
+        // SAFETY: an open handle, closed once, when the last half is gone.
+        unsafe { CloseHandle(self.event) };
     }
 }
 
-/// The waking half of a wake signal and a waitable timer: any thread, through
-/// any clone, ends the [`TimerWaiter`]'s current or next wait.
+/// The waking half: any thread, through any clone, ends the [`Waiter`]'s
+/// current or next wait.
 #[derive(Clone, Debug)]
-pub struct TimerWaker {
-    handles: Arc<Handles>,
+pub(super) struct Waker {
+    event: Arc<Event>,
 }
 
-/// The waiting half: a waitable timer, high resolution where Windows has it,
-/// and the wake signal. There is one, and its waits take `&mut self`, so two
-/// threads cannot wait on the timer at once.
+/// The waiting half. There is one, and its wait takes `&mut self`.
 #[derive(Debug)]
-pub struct TimerWaiter {
-    handles: Arc<Handles>,
+pub(super) struct Waiter {
+    event: Arc<Event>,
 }
 
-/// A [`TimerWaker`] and the one [`TimerWaiter`] it ends, with nothing signalled.
+/// A [`Waker`] and the one [`Waiter`] it ends, with nothing signalled.
 ///
 /// # Errors
 ///
-/// The failing call, with `GetLastError`'s error.
-pub fn waitable_timer() -> Result<(TimerWaker, TimerWaiter), Error> {
+/// `CreateEventW`'s, with `GetLastError`'s error.
+pub(super) fn wake_event() -> Result<(Waker, Waiter), Error> {
     // SAFETY: null security attributes and name; an auto-reset event that
     // starts unsignalled.
     let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
     if event.is_null() {
         return Err(last_os(OsOperation::CreateEvent));
     }
-    // High resolution needs Windows 10 1803; the call refuses the flag
-    // before that, and the plain timer is the fallback.
-    // SAFETY: null attributes and name; the flag and access are constants.
-    let mut timer = unsafe {
-        CreateWaitableTimerExW(
-            std::ptr::null(),
-            std::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        )
-    };
-    if timer.is_null() {
-        // SAFETY: as above, without the flag.
-        timer = unsafe {
-            CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0, TIMER_ALL_ACCESS)
-        };
-    }
-    if timer.is_null() {
-        let error = last_os(OsOperation::CreateWaitableTimer);
-        // SAFETY: `event` is the open event made above, closed once.
-        unsafe { CloseHandle(event) };
-        return Err(error);
-    }
-    let handles = Arc::new(Handles { timer, event });
+    let event = Arc::new(Event { event });
     Ok((
-        TimerWaker {
-            handles: Arc::clone(&handles),
+        Waker {
+            event: Arc::clone(&event),
         },
-        TimerWaiter { handles },
+        Waiter { event },
     ))
 }
 
-impl TimerWaker {
-    /// Ends the [`TimerWaiter`]'s current or next wait. A wake made while
-    /// nobody waits ends the next wait at once.
+impl Waker {
+    /// Ends the [`Waiter`]'s current or next wait. A wake made while nobody
+    /// waits ends the next wait at once.
     ///
     /// # Errors
     ///
     /// `SetEvent`'s, with `GetLastError`'s error.
-    pub fn wake(&self) -> Result<(), Error> {
+    pub(super) fn wake(&self) -> Result<(), Error> {
         // SAFETY: `event` is the open event.
-        if unsafe { SetEvent(self.handles.event) } == 0 {
+        if unsafe { SetEvent(self.event.event) } == 0 {
             return Err(last_os(OsOperation::SetEvent));
         }
         Ok(())
     }
 }
 
-impl TimerWaiter {
-    /// Returns when a [`TimerWaker`] has woken it. A wake made while nobody
-    /// waits ends this wait at once.
+impl Waiter {
+    /// Returns when a [`Waker`] has woken it, consuming the wake. A wake made
+    /// while nobody waits ends this wait at once.
     ///
     /// # Errors
     ///
-    /// The failing call, with `GetLastError`'s error.
-    pub fn wait(&mut self) -> Result<(), Error> {
-        self.block(1).map(|_| ())
+    /// `WaitForSingleObject`'s, with `GetLastError`'s error.
+    pub(super) fn wait(&mut self) -> Result<(), Error> {
+        // SAFETY: `event` is the open event, kept open by `self.event` for the
+        // call.
+        let result = unsafe { WaitForSingleObject(self.event.event, INFINITE) };
+        if result == WAIT_OBJECT_0 {
+            Ok(())
+        } else {
+            Err(last_os(OsOperation::WaitForSingleObject))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wake_event;
+
+    #[test]
+    fn a_wake_made_before_the_wait_ends_it_at_once() {
+        let (wake, mut wait) = wake_event().unwrap();
+        wake.wake().unwrap();
+        wait.wait().unwrap();
     }
 
-    /// Returns when `timeout` has passed or a [`TimerWaker`] has woken it.
-    ///
-    /// # Errors
-    ///
-    /// The failing call, with `GetLastError`'s error.
-    pub fn wait_for(&mut self, timeout: Duration) -> Result<Woken, Error> {
-        // A negative due time is relative, in 100 ns units; at least one unit,
-        // as zero would be absolute time.
-        let units = i64::try_from(timeout.as_nanos() / 100).unwrap_or(i64::MAX);
-        let due = -units.max(1);
-        // SAFETY: `timer` is the open timer and `due` a live i64; no period
-        // and no completion routine.
-        let armed = unsafe {
-            SetWaitableTimer(
-                self.handles.timer,
-                &raw const due,
-                0,
-                None,
-                std::ptr::null(),
-                0,
-            )
-        };
-        if armed == 0 {
-            return Err(last_os(OsOperation::SetWaitableTimer));
-        }
-        Ok(match self.block(2)? {
-            0 => Woken::Signalled,
-            _ => Woken::Elapsed,
-        })
-    }
-
-    /// Waits on the first `count` of the event and the timer; the index of the
-    /// one that ended the wait. `block(1)` waits on the event alone, so an
-    /// armed or fired timer never ends it.
-    fn block(&mut self, count: u32) -> Result<u32, Error> {
-        let handles = [self.handles.event, self.handles.timer];
-        // SAFETY: `handles` holds open handles, `count` of them are read, and
-        // `self.handles` keeps them open for the call.
-        let result = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, INFINITE) };
-        match result.wrapping_sub(WAIT_OBJECT_0) {
-            index if index < count => Ok(index),
-            _ => Err(last_os(OsOperation::WaitForMultipleObjects)),
-        }
+    #[test]
+    fn a_wake_from_a_clone_on_another_thread_ends_a_wait() {
+        let (wake, mut wait) = wake_event().unwrap();
+        let waker = wake.clone();
+        let thread = std::thread::spawn(move || {
+            waker.wake().unwrap();
+        });
+        wait.wait().unwrap();
+        thread.join().unwrap();
     }
 }

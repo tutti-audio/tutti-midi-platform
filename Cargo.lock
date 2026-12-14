@@ -426,7 +426,6 @@ dependencies = [
  "libc",
  "thiserror",
  "tutti-midi1",
- "tutti-rt-lock",
  "tutti-ump",
 ]
 

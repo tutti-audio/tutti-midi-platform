@@ -25,6 +25,26 @@ use tutti_ump::Ump;
 /// A bound that only guards a hang: the kernel delivers a direct event before the send returns.
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
+/// Blocks until a descriptor of `client` is ready (`true`) or `HANG_GUARD` passes (`false`). A failed
+/// descriptor also reads as ready: the read that follows reports the failure.
+fn wait_input(client: &Client) -> bool {
+    let mut polls = client.poll_descriptors().expect("the descriptors");
+    let timeout = i32::try_from(HANG_GUARD.as_millis()).expect("a timeout in milliseconds");
+    loop {
+        // SAFETY: `polls` is a live array of `polls.len()` `pollfd`s.
+        let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, timeout) };
+        if ready >= 0 {
+            return ready > 0;
+        }
+        let error = std::io::Error::last_os_error();
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::Interrupted,
+            "poll: {error}"
+        );
+    }
+}
+
 /// A legacy client whose port a UMP client reads, and the UMP client.
 struct Pair {
     legacy: Client,
@@ -70,10 +90,7 @@ impl Pair {
             match self.ump.read_event().expect("a read") {
                 Read::Event(Event::Ump { ump, .. }) => return ump,
                 Read::Event(_) => {}
-                Read::Empty => assert!(
-                    self.ump.wait_input(HANG_GUARD).expect("a wait"),
-                    "no event reached the UMP client"
-                ),
+                Read::Empty => assert!(wait_input(&self.ump), "no event reached the UMP client"),
             }
         }
     }
@@ -85,7 +102,7 @@ impl Pair {
                 Read::Event(LegacyEvent::Announce(_) | LegacyEvent::Notice) => {}
                 Read::Event(event) => return event,
                 Read::Empty => assert!(
-                    self.legacy.wait_input(HANG_GUARD).expect("a wait"),
+                    wait_input(&self.legacy),
                     "no event reached the legacy client"
                 ),
             }
@@ -305,10 +322,7 @@ fn a_ump_packet_of_four_words_arrives_whole() {
                 break;
             }
             Read::Event(_) => {}
-            Read::Empty => assert!(
-                receiver.wait_input(HANG_GUARD).expect("a wait"),
-                "no event arrived"
-            ),
+            Read::Empty => assert!(wait_input(&receiver), "no event arrived"),
         }
     }
 }

@@ -25,7 +25,6 @@ libc = "0.2"
 thiserror = { workspace = true, features = ["std"] }
 tutti-midi1 = { workspace = true }
 tutti-ump = { workspace = true }
-tutti-rt-lock = { workspace = true }
 
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]

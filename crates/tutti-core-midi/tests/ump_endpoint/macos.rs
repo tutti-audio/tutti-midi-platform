@@ -1,12 +1,11 @@
 //! The cases, on macOS.
 
 use std::sync::mpsc;
-use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 use tutti_core_midi::{
-    BlockRefusal, CreateUmpEndpoint, Error, InputPort, OutputPort, SharedClient, StartClient,
-    UmpEndpoint, UmpEndpointInfo, find_destination, find_source, ump_endpoints,
+    BlockRefusal, Error, InputPort, OutputPort, SharedClient, UmpEndpoint, UmpEndpointInfo,
+    find_destination, find_source, ump_endpoints,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -32,38 +31,71 @@ fn instance(text: &str) -> ProductInstanceId {
 /// A bound that only guards a hang: each message arrives on CoreMIDI's thread.
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
-/// The process's client, started once: an endpoint is created on it.
+/// How long the test waits for CoreMIDI's server to be reachable: it fails a client
+/// creation while it exits, and a fresh one is up about five seconds later. The bound
+/// only guards a hang.
+const SERVER_WAIT: Duration = Duration::from_secs(30);
+
+/// How long [`attempts`] waits between two calls.
+const RETRY_PAUSE: Duration = Duration::from_millis(10);
+
+/// Calls `attempt` until it succeeds, for at most `bound`: the test's own retry, since
+/// the binding makes each call once. CoreMIDI is seen to refuse a creation for a
+/// while (the server exiting, other processes creating endpoints) and accept it
+/// later. An error `retry` rejects is returned at once.
+fn attempts<T>(
+    bound: Duration,
+    retry: impl Fn(&Error) -> bool,
+    mut attempt: impl FnMut() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let start = Instant::now();
+    loop {
+        match attempt() {
+            Err(error) if retry(&error) && start.elapsed() < bound => {
+                std::thread::sleep(RETRY_PAUSE);
+            }
+            done => return done,
+        }
+    }
+}
+
+/// The process's client, made once: an endpoint is created on it.
 fn client() -> SharedClient {
     static CLIENT: std::sync::OnceLock<SharedClient> = std::sync::OnceLock::new();
     *CLIENT.get_or_init(|| {
-        let mut start = StartClient::new("tutti-core-midi-test", |_| {}, Instant::now(), None)
-            .expect("the client is not started yet");
-        loop {
-            if let Poll::Ready(client) = start.poll(Instant::now()) {
-                return client.expect("CoreMIDI client");
-            }
-            wait_for(start.deadline());
-        }
+        attempts(
+            SERVER_WAIT,
+            |error| matches!(error, Error::Call { status, .. } if status.get() == -304),
+            || SharedClient::new("tutti-core-midi-test", |_| {}),
+        )
+        .expect("CoreMIDI client")
     })
 }
 
-/// Returns once `deadline` has passed: the instant a polled value says its next poll
-/// can make progress. The bound only guards a hang.
-fn wait_for(deadline: Instant) {
-    crate::support::wait_until("the next attempt's instant", HANG_GUARD, || {
-        Instant::now() >= deadline
-    });
-}
-
-/// Polls a creation to its end: the endpoint, or the error it failed with.
-fn finish(created: Result<CreateUmpEndpoint, Error>) -> Result<UmpEndpoint, Error> {
-    let mut creating = created?;
-    loop {
-        if let Poll::Ready(made) = creating.poll(main_thread(), Instant::now()) {
-            return made;
-        }
-        wait_for(creating.deadline());
-    }
+/// Creates an endpoint, repeating a refusal with `kMIDINotPermitted` for a bounded
+/// time, as CoreMIDI accepts the same call a few milliseconds later.
+fn create(
+    name: &str,
+    instance: &ProductInstanceId,
+    blocks: &[(Info, Option<&str>)],
+    on_ump: impl FnMut(Option<Duration>, Ump) + Send + Clone + 'static,
+) -> Result<UmpEndpoint, Error> {
+    attempts(
+        Duration::from_secs(2),
+        |error| matches!(error, Error::NotPermitted(_)),
+        || {
+            UmpEndpoint::new(
+                main_thread(),
+                client(),
+                name,
+                Protocol::Midi2,
+                &identity(),
+                Some(instance),
+                blocks,
+                on_ump.clone(),
+            )
+        },
+    )
 }
 
 fn main_thread() -> MainThreadMarker {
@@ -118,21 +150,16 @@ fn jr() -> Ump {
 /// must be refused by name. The name and the id are unique on the machine, so a
 /// case never meets an endpoint of another case or of another test run.
 fn endpoint(
-    on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
+    on_ump: impl FnMut(Option<Duration>, Ump) + Send + Clone + 'static,
 ) -> Option<(UmpEndpoint, String)> {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     let id = crate::support::unique_name("tutti-core-midi");
-    let created = finish(CreateUmpEndpoint::new(
-        main_thread(),
-        client(),
+    let created = create(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
-        Protocol::Midi2,
-        &identity(),
-        Some(&instance(&id)),
+        &instance(&id),
         &[(keys(), Some(KEYS)), (port(), Some(PORT))],
         on_ump,
-        Instant::now(),
-    ));
+    );
     if major >= 15 {
         Some((created.expect("macOS 15 creates the endpoint"), id))
     } else {
@@ -237,17 +264,12 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
         midi_ci_version: 2,
         ..base(0)
     });
-    let refused = finish(CreateUmpEndpoint::new(
-        main_thread(),
-        client(),
+    let refused = create(
         "tutti-core-midi-test-ci",
-        Protocol::Midi2,
-        &identity(),
-        Some(&instance("tutti-core-midi-test-ci")),
+        &instance("tutti-core-midi-test-ci"),
         &[(ci, None)],
         |_, _| {},
-        Instant::now(),
-    ));
+    );
     assert_eq!(
         refused.err(),
         Some(Error::Block(BlockRefusal::MidiCiVersion {
@@ -263,17 +285,12 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
 pub(crate) fn a_42_character_instance_id_is_listed_back_intact() {
     let longest = format!("{:x<42}", crate::support::unique_name("t"));
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
-    let created = finish(CreateUmpEndpoint::new(
-        main_thread(),
-        client(),
+    let created = create(
         &crate::support::unique_name("tutti-core-midi-test-instance"),
-        Protocol::Midi2,
-        &identity(),
-        Some(&instance(&longest)),
+        &instance(&longest),
         &[(keys(), Some(KEYS))],
         |_, _| {},
-        Instant::now(),
-    ));
+    );
     if major < 15 {
         assert_eq!(created.err(), Some(Error::UmpEndpointUnsupported));
         return;

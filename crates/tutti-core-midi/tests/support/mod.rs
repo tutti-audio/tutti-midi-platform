@@ -1,4 +1,4 @@
-//! What the tests share: durations, a bounded wait, the macOS release, unique names
+//! What the tests share: the macOS release, unique names
 //! and the cases of a test that runs on the process's main thread. Each test binary
 //! (and the unit tests, through `#[path]`) takes the pieces it uses.
 #![allow(
@@ -11,32 +11,6 @@
 
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-
-/// `n` milliseconds.
-pub fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
-
-/// How long [`wait_until`] sleeps between looks at the condition.
-const POLL: Duration = Duration::from_millis(1);
-
-/// Looks at `condition` every millisecond until it holds, for at most `deadline`;
-/// the deadline only guards a hang.
-///
-/// # Panics
-///
-/// If `condition` still does not hold at `deadline`, naming `what` was waited for.
-pub fn wait_until(what: &str, deadline: Duration, mut condition: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !condition() {
-        assert!(
-            start.elapsed() < deadline,
-            "timed out after {deadline:?} waiting for {what}"
-        );
-        std::thread::sleep(POLL);
-    }
-}
 
 /// The major version of the macOS the process runs on (15 for macOS 15.x), from
 /// `sw_vers -productVersion`; `None` off macOS, where the command does not exist.

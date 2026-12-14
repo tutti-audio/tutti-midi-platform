@@ -7,13 +7,6 @@ use std::fmt;
 pub struct OsStatus(i32);
 
 impl OsStatus {
-    /// The status `MIDIClientCreate` returns while the MIDI server is exiting.
-    ///
-    /// `MIDIServices.h` names no constant for it. The number is the Carbon code
-    /// `smNoDir` (`MacErrors.h`), which CoreMIDI reports when its Mach connection
-    /// to the server fails.
-    pub(crate) const SERVER_GONE: Self = Self(-304);
-
     /// `kMIDINotPermitted` (`MIDIServices.h`): CoreMIDI refuses the call.
     pub(crate) const NOT_PERMITTED: Self = Self(-10844);
 
@@ -66,12 +59,12 @@ mod tests {
     #[test]
     fn a_reference_the_call_wrote_is_made_whatever_the_status() {
         assert_eq!(OsStatus::made(0, 7), Ok(7));
-        assert_eq!(OsStatus::made(-304, 7), Ok(7));
+        assert_eq!(OsStatus::made(-10844, 7), Ok(7));
     }
 
     #[test]
     fn no_reference_is_the_failing_status() {
-        assert_eq!(OsStatus::made(-304, 0), Err(OsStatus::SERVER_GONE));
+        assert_eq!(OsStatus::made(-304, 0), Err(OsStatus::new(-304)));
         assert_eq!(OsStatus::made(0, 0), Ok(0));
     }
 }

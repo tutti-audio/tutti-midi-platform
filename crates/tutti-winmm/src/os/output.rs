@@ -1,41 +1,65 @@
 //! An open winmm output.
 
-use std::time::{Duration, Instant};
+use std::os::windows::io::{AsRawHandle, RawHandle};
 
-use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Media::Audio::{
     CALLBACK_EVENT, HMIDIOUT, MIDIERR_STILLPLAYING, MIDIHDR, midiOutClose, midiOutLongMsg,
     midiOutOpen, midiOutPrepareHeader, midiOutReset, midiOutShortMsg, midiOutUnprepareHeader,
 };
 
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::CreateEventW;
 
 use tutti_midi1::U7;
 use tutti_midi1::data_format::system_exclusive;
 use tutti_midi1::{MidiChannel, channel_voice, system};
 
 use super::OutputPort;
-use super::error::{Error, MmOperation, OsOperation, check, last_os};
+use super::error::{Error, MmOperation, MmResult, OsOperation, check, last_os};
 use crate::short::{pack_channel_voice, pack_system};
 
-/// How long a SysEx send may take beyond what its bytes take on a MIDI 1.0
-/// wire (320 microseconds each, rounded up to a millisecond per three).
-const SLACK: Duration = Duration::from_secs(1);
-
-/// An open output. Dropping it silences the port and closes it, except after a
-/// SysEx send the driver did not give back (see [`long`](Self::long)): the port
-/// is then silenced and left open.
+/// An open output. Dropping it silences the port (which returns a queued SysEx
+/// message), frees the message and closes the port, except when the driver does
+/// not give a header back (see [`long`](Self::long)): the port is then silenced
+/// and left open.
 pub struct MidiOut {
     handle: HMIDIOUT,
     /// The auto-reset event the driver sets when it finishes a buffer
-    /// (`CALLBACK_EVENT`): what a SysEx send waits on. Closed after the port,
+    /// (`CALLBACK_EVENT`): [`AsRawHandle`] hands it to a caller that waits for a SysEx message. Closed after the port,
     /// and never when the port is left open, because the driver may still set it.
     done: HANDLE,
+    /// The System Exclusive message the driver has not yet returned.
+    pending: Option<Pending>,
     /// Set when a SysEx send left its header and bytes with the driver for
     /// good: the port is then reset on drop but never closed.
     leaked: bool,
+}
+
+const HEADER_SIZE: u32 = size_of::<MIDIHDR>() as u32;
+
+/// A queued System Exclusive message: the header and its bytes, raw while the
+/// driver may own them.
+#[derive(Clone, Copy)]
+struct Pending {
+    header: *mut MIDIHDR,
+    data: *mut [u8],
+}
+
+impl Pending {
+    /// Frees the header and the bytes.
+    ///
+    /// # Safety
+    ///
+    /// The driver holds neither (an unprepare returned 0), and `self` is the
+    /// pair `long` allocated, freed once.
+    unsafe fn free(self) {
+        // SAFETY: by the caller's contract, each pointer made by `Box::into_raw`
+        // and freed once.
+        unsafe {
+            drop(Box::from_raw(self.header));
+            drop(Box::from_raw(self.data));
+        }
+    }
 }
 
 impl std::fmt::Debug for MidiOut {
@@ -62,6 +86,7 @@ impl Unconfirmed {
         let out = MidiOut {
             handle: self.handle,
             done: self.done,
+            pending: None,
             leaked: false,
         };
         std::mem::forget(self);
@@ -161,25 +186,36 @@ impl MidiOut {
         check(MmOperation::MidiOutShortMsg, code)
     }
 
-    /// Sends a whole System Exclusive message of `payload`, framed by `0xF0` and
-    /// `0xF7`, and returns when the driver has taken all of it.
+    /// Queues a whole System Exclusive message of `payload`, framed by `0xF0`
+    /// and `0xF7`, with `midiOutLongMsg` and returns without waiting for the
+    /// driver: winmm plays it asynchronously and keeps the header and the bytes
+    /// until it is done. [`long_returned`](Self::long_returned) says when the
+    /// driver is done; the event [`as_raw_handle`](AsRawHandle::as_raw_handle)
+    /// returns is set as each buffer finishes.
     ///
     /// # Errors
     ///
     /// [`Error::TooLong`] for a message past `u32::MAX` bytes, with nothing
-    /// sent; otherwise the failing call.
+    /// sent; `MIDIERR_STILLPLAYING` ([`MmResult::StillPlaying`](crate::MmResult::StillPlaying))
+    /// from the unprepare of the previous message when the driver has not
+    /// returned it yet, with nothing sent; otherwise the failing call.
     ///
-    /// Two failures leave the header and the bytes
-    /// allocated for good, because the driver may still read them: the send
-    /// outlasting its timeout ([`Error::NotReturned`]), and an unprepare
-    /// that returns any code but `MIDIERR_STILLPLAYING` or success. The port
-    /// is then never closed: dropping it only resets it.
+    /// A header the driver does not give back (an unprepare that returns any
+    /// code but `MIDIERR_STILLPLAYING` or success) stays allocated for good,
+    /// because the driver may still read it. The port is then never closed:
+    /// dropping it only resets it.
     pub fn long(&mut self, payload: &[U7]) -> Result<(), Error> {
         let message: Vec<u8> = system_exclusive(payload).collect();
         let length = u32::try_from(message.len()).map_err(|source| Error::TooLong {
             len: message.len(),
             source,
         })?;
+        if !self.long_returned()? {
+            return Err(Error::Call {
+                operation: MmOperation::MidiOutUnprepareHeader,
+                source: MmResult::StillPlaying,
+            });
+        }
         // The bytes and the header are raw allocations while the driver may own
         // them; they are rebuilt as boxes, and freed, only once it is done.
         let data: *mut [u8] = Box::into_raw(message.into_boxed_slice());
@@ -188,98 +224,101 @@ impl MidiOut {
             dwBufferLength: length,
             ..MIDIHDR::default()
         }));
-        let size = size_of::<MIDIHDR>() as u32;
+        let pending = Pending { header, data };
         // SAFETY: `header` is a live header whose `lpData` is a live buffer of
         // `dwBufferLength` bytes, both allocated above and not freed before the
         // driver is done with them.
         let prepared = check(MmOperation::MidiOutPrepareHeader, unsafe {
-            midiOutPrepareHeader(self.handle, header, size)
+            midiOutPrepareHeader(self.handle, header, HEADER_SIZE)
         });
         let sent = prepared.and_then(|()| {
             // SAFETY: the header is prepared and stays allocated until it is
-            // unprepared below.
+            // unprepared.
             check(MmOperation::MidiOutLongMsg, unsafe {
-                midiOutLongMsg(self.handle, header, size)
+                midiOutLongMsg(self.handle, header, HEADER_SIZE)
             })
         });
-        // Unpreparing a header the driver is still playing fails with
-        // `MIDIERR_STILLPLAYING`, so the call that releases it is the check, and
-        // the driver's event ends the wait between checks: it is set as each
-        // buffer is finished, and a set that predates this send only costs one
-        // more check. This runs on the output's sender thread, which holds
-        // everything after this message until it is out.
-        let bound = Duration::from_millis(length as u64 / 3 + 1) + SLACK;
-        let deadline = Instant::now() + bound;
-        let released = loop {
-            // SAFETY: `header` is the header prepared above (or one whose
-            // preparation failed, which unprepare accepts).
-            let code = unsafe { midiOutUnprepareHeader(self.handle, header, size) };
-            if code != MIDIERR_STILLPLAYING {
-                break code;
-            }
-            let left = deadline.checked_duration_since(Instant::now());
-            let waited = left.map(|left| self.wait_done(left));
-            match waited {
-                Some(Ok(())) => {}
-                Some(Err(e)) => {
-                    // The wait failed, so the driver's state is unknown: the
-                    // header and the bytes are never freed.
-                    self.leaked = true;
-                    return Err(e);
-                }
-                None => {
-                    // The driver may still read the header and the bytes: they
-                    // are never freed.
-                    self.leaked = true;
-                    return Err(Error::NotReturned {
-                        operation: MmOperation::MidiOutLongMsg,
-                    });
-                }
-            }
-        };
-        if released != 0 {
-            // The driver did not say it was done with the header (a failure
-            // other than `MIDIERR_STILLPLAYING`): it may still read it and the
-            // bytes, so neither is freed.
-            self.leaked = true;
-            sent?;
-            return check(MmOperation::MidiOutUnprepareHeader, released);
+        if sent.is_ok() {
+            self.pending = Some(pending);
+            return Ok(());
         }
-        // SAFETY: the unprepare returned 0, so the driver holds neither the
-        // header nor the bytes; nothing else points at either allocation, and
-        // each is freed once, by the pointer that made it.
-        unsafe {
-            drop(Box::from_raw(header));
-            drop(Box::from_raw(data));
+        // The send failed: the driver holds nothing unless the unprepare says
+        // otherwise (it accepts a header whose preparation failed).
+        // SAFETY: `header` is the header allocated above.
+        let code = unsafe { midiOutUnprepareHeader(self.handle, header, HEADER_SIZE) };
+        if code == 0 {
+            // SAFETY: the unprepare returned 0, so the driver holds neither.
+            unsafe { pending.free() };
+        } else {
+            // The driver may still read the header and the bytes: they are
+            // never freed.
+            self.leaked = true;
         }
         sent
     }
+
+    /// Whether the driver has given back the System Exclusive message
+    /// [`long`](Self::long) queued, freeing it (`midiOutUnprepareHeader`):
+    /// `true` when none is queued, `false` while the driver still plays it
+    /// (`MIDIERR_STILLPLAYING`).
+    ///
+    /// # Errors
+    ///
+    /// `midiOutUnprepareHeader`'s failure other than `MIDIERR_STILLPLAYING`;
+    /// the header then stays allocated for good and the port is never closed.
+    pub fn long_returned(&mut self) -> Result<bool, Error> {
+        let Some(pending) = self.pending else {
+            return Ok(true);
+        };
+        // SAFETY: `pending` is the header prepared by the last send, with its
+        // bytes, still allocated.
+        let code = unsafe { midiOutUnprepareHeader(self.handle, pending.header, HEADER_SIZE) };
+        match code {
+            0 => {
+                self.pending = None;
+                // SAFETY: the unprepare returned 0, so the driver holds
+                // neither allocation.
+                unsafe { pending.free() };
+                Ok(true)
+            }
+            MIDIERR_STILLPLAYING => Ok(false),
+            other => {
+                // The driver may still read the header and the bytes: they are
+                // never freed.
+                self.pending = None;
+                self.leaked = true;
+                check(MmOperation::MidiOutUnprepareHeader, other).map(|()| false)
+            }
+        }
+    }
 }
 
-impl MidiOut {
-    /// Returns when the driver has set the event or `timeout` has passed.
-    fn wait_done(&self, timeout: Duration) -> Result<(), Error> {
-        // Rounded up, so the last wait does not end before the deadline.
-        let millis = u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX);
-        // SAFETY: `done` is the open event, which this output keeps open for the
-        // call.
-        let result = unsafe { WaitForSingleObject(self.done, millis) };
-        match result {
-            WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(()),
-            // An event is never abandoned; the code has no `GetLastError`.
-            WAIT_ABANDONED => Err(Error::Os {
-                operation: OsOperation::WaitForSingleObject,
-                source: std::io::Error::other("the wait was abandoned"),
-            }),
-            _ => Err(last_os(OsOperation::WaitForSingleObject)),
-        }
+impl AsRawHandle for MidiOut {
+    /// The auto-reset event the driver sets as it finishes each buffer, for a
+    /// caller that waits for [`long_returned`](MidiOut::long_returned). The
+    /// output owns it: it is valid until the output is dropped.
+    fn as_raw_handle(&self) -> RawHandle {
+        self.done
     }
 }
 
 impl Drop for MidiOut {
     fn drop(&mut self) {
-        // SAFETY: `handle` is the open output, reset (all notes off).
+        // SAFETY: `handle` is the open output, reset (all notes off); the reset
+        // returns every buffer the driver holds.
         unsafe { midiOutReset(self.handle) };
+        if let Some(pending) = self.pending.take() {
+            // SAFETY: `pending` is the header prepared by the last send, with
+            // its bytes, still allocated.
+            let code = unsafe { midiOutUnprepareHeader(self.handle, pending.header, HEADER_SIZE) };
+            if code == 0 {
+                // SAFETY: the unprepare returned 0, so the driver holds neither
+                // allocation.
+                unsafe { pending.free() };
+            } else {
+                self.leaked = true;
+            }
+        }
         if self.leaked {
             // The driver may still hold a header that a send leaked; the port
             // stays open so that header is never closed under it.

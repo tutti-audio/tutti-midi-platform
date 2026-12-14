@@ -74,14 +74,8 @@ impl std::fmt::Display for Direction {
 pub enum OsOperation {
     /// `CreateEventW`.
     CreateEvent,
-    /// `CreateWaitableTimerExW`.
-    CreateWaitableTimer,
-    /// `SetWaitableTimer`.
-    SetWaitableTimer,
     /// `SetEvent`.
     SetEvent,
-    /// `WaitForMultipleObjects`.
-    WaitForMultipleObjects,
     /// `WaitForSingleObject`.
     WaitForSingleObject,
     /// Starting the input's worker thread.
@@ -92,10 +86,7 @@ impl std::fmt::Display for OsOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::CreateEvent => "CreateEventW",
-            Self::CreateWaitableTimer => "CreateWaitableTimerExW",
-            Self::SetWaitableTimer => "SetWaitableTimer",
             Self::SetEvent => "SetEvent",
-            Self::WaitForMultipleObjects => "WaitForMultipleObjects",
             Self::WaitForSingleObject => "WaitForSingleObject",
             Self::SpawnInputWorker => "spawn the input worker",
         })
@@ -176,8 +167,7 @@ fn text(code: u32) -> String {
     String::from_utf16_lossy(&buffer[..end])
 }
 
-/// What winmm did not do: a call that failed, a call that never returned, or a
-/// message too long to send.
+/// What winmm did not do: a call that failed, or a message too long to send.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A winmm call returned a failure.
@@ -204,13 +194,6 @@ pub enum Error {
     PortMoved {
         /// Which list shifted.
         direction: Direction,
-    },
-    /// A call did not return within its bound, so winmm still holds what it was
-    /// given: a buffer after a timeout.
-    #[error("winmm error: {operation} did not return")]
-    NotReturned {
-        /// The call that did not return.
-        operation: MmOperation,
     },
     /// A System Exclusive message longer than a buffer winmm takes.
     #[error("winmm error: a message of {len} bytes is too long to send")]

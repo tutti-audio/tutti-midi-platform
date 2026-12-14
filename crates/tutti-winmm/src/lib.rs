@@ -4,6 +4,10 @@
 //! `unsafe` and holds the logic (enumeration identity, SysEx reassembly, timestamp
 //! placement).
 //!
+//! The crate starts one thread, on each `MidiIn`: the worker that gives buffers
+//! back to winmm, which its callback may not do. winmm calls the open input's
+//! callback on a thread of its own; an output has no callback.
+//!
 //! The crate is empty off Windows, except `lifetime`, the open-callback-close
 //! protocol with no OS call, which is tested and modelled on every target.
 //!
@@ -13,9 +17,7 @@
 //! |---|---|
 //! | `ports`, `Port`, `InputPort`, `OutputPort` | the ports winmm lists now, each owning its list position privately, with what the driver reports of it, the device interface path that names it across a replug, and its friendly name (which the ports of one multi-port device share, so the caller tells them apart by the driver's name) |
 //! | `MidiIn` | an open input, opened from an `InputPort`: short messages (`Event::ChannelVoice` and `Event::System`, in `tutti_midi1`'s types) and SysEx buffers delivered to a closure on the driver's thread, each with its time since the input started; a panic of the closure is contained and ends the delivery (`panicked`); closing it returns every buffer first |
-//! | `MidiOut` | an open output, opened from an `OutputPort`: a channel voice or system message sent as a short message (`send_channel_voice`, `send_system`), or a System Exclusive payload (`&[U7]`) sent whole between `0xF0` and `0xF7` |
-//! | `leaked_inputs` | how many inputs were dropped with their port left open and their state kept, the count a log line would otherwise carry |
-//! | `waitable_timer`, `TimerWaker`, `TimerWaiter` | a high-resolution waitable timer and a wake signal: the one waiter's wait ends at a time or when any clone of the waker wakes it |
+//! | `MidiOut` | an open output, opened from an `OutputPort`: a channel voice or system message sent as a short message (`send_channel_voice`, `send_system`), or a System Exclusive payload (`&[U7]`) queued whole between `0xF0` and `0xF7` (`long`; `long_returned` says when the driver has given it back, and the output's raw handle is the event the driver sets as each buffer finishes) |
 //!
 //! Each `unsafe` block carries one `// SAFETY:` argument where it is introduced;
 //! `undocumented_unsafe_blocks` and `missing_safety_doc` are denied.

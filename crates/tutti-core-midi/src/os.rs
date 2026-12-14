@@ -19,7 +19,7 @@ pub use crate::checks::blocks::{BlockField, BlockRefusal};
 pub use crate::checks::find::FindError;
 pub use crate::checks::notification::Notification;
 pub use crate::checks::unique_id::UniqueId;
-pub use client::{SharedClient, StartClient, notification_panics};
+pub use client::SharedClient;
 pub use endpoint::{
     Destination, Endpoint, EndpointKind, Source, destinations, find_destination, find_source,
     sources,
@@ -32,5 +32,5 @@ pub use output_port::OutputPort;
 pub use run_loop::run_notifications;
 pub use source::UmpSource;
 pub use ump_destination::UmpDestination;
-pub use ump_endpoint::{CreateUmpEndpoint, UmpEndpoint, UmpSender};
+pub use ump_endpoint::{UmpEndpoint, UmpSender};
 pub use ump_endpoints::{UmpBlockInfo, UmpEndpointInfo, UmpEndpointsError, ump_endpoints};

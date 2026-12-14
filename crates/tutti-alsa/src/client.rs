@@ -58,9 +58,7 @@ impl UmpVersion {
 /// An open sequencer client that speaks UMP. Owns the `snd_seq_t` and closes it
 /// on drop.
 ///
-/// It is `Send` and not `Sync`: one thread uses it at a time. A client that
-/// several threads use lives in a [`Poller`](crate::Poller), which locks it per
-/// call.
+/// It is `Send` and not `Sync`: one thread uses it at a time.
 ///
 /// A client is non-blocking: [`read_event`](Client::read_event) answers
 /// [`Read::Empty`] when nothing is queued, and a send into a full destination is

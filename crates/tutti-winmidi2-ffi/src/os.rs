@@ -12,6 +12,7 @@ mod watcher;
 
 pub use crate::checks::declared::Block;
 pub use crate::checks::read::Declared;
+pub use crate::checks::timestamp::Frequency;
 use clock::Clock;
 pub use connection::Connection;
 pub use endpoint::{Endpoint, Loopback, endpoints, ensure_service_available};

@@ -1,13 +1,13 @@
 //! What an endpoint declares, as the service's numbers: the Function Blocks and the
 //! endpoint's info.
 
-use tutti_ump::FunctionBlockInfo;
+use tutti_ump::function_block::Info;
 
 /// One Function Block an endpoint declares: its fields and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     /// The block's fields, its number included.
-    pub info: FunctionBlockInfo,
+    pub info: Info,
     /// Its name, if it has one.
     pub name: Option<String>,
 }

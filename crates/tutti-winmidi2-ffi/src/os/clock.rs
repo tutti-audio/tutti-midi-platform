@@ -1,18 +1,15 @@
-//! The service's clock, as `tutti_platform`'s `Instant`.
-
-use tutti_platform::{Instant, instant_of_monotonic_ns, monotonic_ns_of};
+//! The service's clock: its frequency and the timestamp that asks for a send now.
 
 use super::Error;
 use super::call::{call, statics};
 use crate::bindings::Windows::Devices::Midi2::{IMidiClockStatics, MidiClock};
 use crate::checks::timestamp::Frequency;
 
-/// The service's clock, whose ticks are `QueryPerformanceCounter`'s: the timestamps of the
-/// messages it carries are points on the clock `Instant` reads, so a timestamp and an
-/// `Instant` convert exactly (to a tick).
+/// The service's clock, whose ticks are `QueryPerformanceCounter`'s. A timestamp is a tick
+/// count of it; the binding passes them as they are.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Clock {
-    frequency: Frequency,
+    pub(super) frequency: Frequency,
     /// `MidiClock.TimestampConstantSendImmediately`: the timestamp that asks for a send now.
     immediate: u64,
 }
@@ -35,21 +32,15 @@ impl Clock {
         })
     }
 
-    /// The `Instant` of a timestamp; `None` where it is not one (before the process's
-    /// clock pairing by more than an `Instant` holds, or past an `i64` of nanoseconds).
-    pub(super) fn instant(&self, ticks: u64) -> Option<Instant> {
-        instant_of_monotonic_ns(self.frequency.nanos(ticks)?)
+    /// The service's clock now, in ticks.
+    pub(super) fn now(&self) -> Result<u64, Error> {
+        let clock = statics::<MidiClock, IMidiClockStatics>()?;
+        call!("Now", clock, Now() -> u64)
     }
 
-    /// The timestamp that sends at `at`, or now for `None`. A time the service's clock
-    /// reaches only later is rounded up to its next tick.
-    pub(super) fn timestamp(&self, at: Option<Instant>) -> Result<u64, Error> {
-        let Some(at) = at else {
-            return Ok(self.immediate);
-        };
-        monotonic_ns_of(at)
-            .and_then(|nanos| self.frequency.ticks(nanos))
-            .ok_or(Error::Timestamp)
+    /// The timestamp that sends at `at` ticks, or now for `None`.
+    pub(super) fn timestamp(&self, at: Option<u64>) -> u64 {
+        at.unwrap_or(self.immediate)
     }
 }
 
@@ -57,18 +48,15 @@ impl Clock {
 mod tests {
     use super::*;
 
-    /// **The service's clock is the OS monotonic clock `Instant` is paired with**: a
-    /// reading, in nanoseconds through the clock's frequency, lies between two reads of
-    /// `tutti_platform::monotonic_ns`. Both sides floor the same `QueryPerformanceCounter`
-    /// count, so the comparison needs no tolerance and no `Instant` pairing.
+    /// **The service's clock runs forward at its reported frequency**: two readings of `Now`
+    /// never decrease, and the frequency is nonzero.
     #[test]
-    fn the_services_clock_is_the_monotonic_clock() {
+    fn the_services_clock_does_not_run_backwards() {
         let clock = Clock::new().expect("the API's clock");
         let service = statics::<MidiClock, IMidiClockStatics>().expect("the clock's statics");
-        let before = tutti_platform::monotonic_ns();
-        let ticks = call!("Now", service, Now() -> u64).expect("a reading");
-        let after = tutti_platform::monotonic_ns();
-        let now = clock.frequency.nanos(ticks).expect("a reading is in range");
-        assert!(before <= now && now <= after, "{before} {now} {after}");
+        let first = call!("Now", service, Now() -> u64).expect("a reading");
+        let second = call!("Now", service, Now() -> u64).expect("a reading");
+        assert!(first <= second, "{first} {second}");
+        assert!(clock.frequency.get() > 0);
     }
 }

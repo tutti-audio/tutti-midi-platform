@@ -1,6 +1,9 @@
 //! What the service declares of its endpoints.
 
-use tutti_ump::{FunctionBlockCount, FunctionBlocks, UmpVersion};
+use tutti_ump::discovery::Protocols;
+use tutti_ump::function_block::Count;
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::UmpVersion;
 use tutti_winmidi2_ffi::{Endpoint, Loopback, endpoints, ensure_service_available};
 
 fn loopback(which: Loopback) -> Endpoint {
@@ -26,7 +29,7 @@ fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
             .declared
             .expect("the service answers for a diagnostic loopback endpoint");
         assert!(
-            declared.info.midi1 && declared.info.midi2,
+            declared.info.protocols == Protocols::from_bits(true, true),
             "{which:?}: {declared:?}"
         );
         assert!(
@@ -34,8 +37,8 @@ fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
         );
         assert_eq!(declared.info.version, UmpVersion { major: 0, minor: 0 });
         assert_eq!(
-            declared.info.function_blocks,
-            FunctionBlocks::Count(FunctionBlockCount::saturating(0))
+            declared.info.number_of_function_blocks,
+            MaybeReserved::Value(Count::new(0).unwrap())
         );
         assert!(declared.blocks.is_empty(), "{which:?}: {declared:?}");
     }

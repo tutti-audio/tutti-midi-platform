@@ -1,9 +1,9 @@
 //! The service's timestamps: ticks of its clock, `MidiClock.TimestampFrequency` per
 //! second, in nanoseconds and back.
 //!
-//! The ticks are `QueryPerformanceCounter`'s, which is also what the OS monotonic clock
-//! `tutti_platform::monotonic_ns` reads, so a tick count is a point on that clock and
-//! the two conversions are the whole mapping.
+//! The ticks are `QueryPerformanceCounter`'s, so a tick count is a point on the OS
+//! monotonic clock, and the two conversions are the whole mapping from a tick count to
+//! time since that clock's origin. Pairing it with another clock is the caller's.
 
 use std::num::NonZeroU64;
 
@@ -11,16 +11,24 @@ const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
 /// Ticks per second of the service's clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Frequency(NonZeroU64);
+pub struct Frequency(NonZeroU64);
 
 impl Frequency {
     /// The frequency `ticks_per_second`; `None` for zero, which no clock has.
-    pub(crate) fn new(ticks_per_second: u64) -> Option<Self> {
+    #[must_use]
+    pub fn new(ticks_per_second: u64) -> Option<Self> {
         NonZeroU64::new(ticks_per_second).map(Self)
     }
 
+    /// The ticks per second.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
     /// The nanoseconds `ticks` ticks last, rounded down; `None` past an `i64`.
-    pub(crate) fn nanos(self, ticks: u64) -> Option<i64> {
+    #[must_use]
+    pub fn nanos(self, ticks: u64) -> Option<i64> {
         let nanos = u128::from(ticks) * NANOS_PER_SECOND / u128::from(self.0.get());
         i64::try_from(nanos).ok()
     }
@@ -28,7 +36,8 @@ impl Frequency {
     /// The fewest ticks that last at least `nanos` nanoseconds, so that
     /// `nanos(ticks(n)) >= n`: a message stamped with them is never stamped before `n`.
     /// `None` for a negative time and past a `u64`.
-    pub(crate) fn ticks(self, nanos: i64) -> Option<u64> {
+    #[must_use]
+    pub fn ticks(self, nanos: i64) -> Option<u64> {
         let nanos = u128::try_from(nanos).ok()?;
         let ticks = (nanos * u128::from(self.0.get())).div_ceil(NANOS_PER_SECOND);
         u64::try_from(ticks).ok()

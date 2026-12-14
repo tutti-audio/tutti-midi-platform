@@ -1,12 +1,11 @@
 //! A session with the service.
 
-use tutti_platform::Instant;
 use tutti_ump::Ump;
 use windows_core::HSTRING;
 
 use super::call::{abi, call, statics};
 use super::connection::Connection;
-use super::{Clock, Error};
+use super::{Clock, Error, Frequency};
 use crate::bindings::Windows::Devices::Midi2::{IMidiSessionStatics, MidiSession};
 
 /// A session: the app's identity with the service, which its endpoint connections belong to.
@@ -43,14 +42,31 @@ impl Session {
         })
     }
 
+    /// The frequency of the service's clock, whose ticks are the timestamps `send` takes and
+    /// `connect`'s handler receives.
+    #[must_use]
+    pub fn frequency(&self) -> Frequency {
+        self.clock.frequency
+    }
+
+    /// The service's clock now, in ticks: a point to send at or to compare a received
+    /// timestamp with.
+    ///
+    /// # Errors
+    ///
+    /// `Error::ApiMissing` when the API is not present, `Error::Call` when the read fails.
+    pub fn now(&self) -> Result<u64, Error> {
+        self.clock.now()
+    }
+
     /// Opens a connection to the endpoint with device id `endpoint_id` (an `Endpoint::id`).
-    /// `on_message` receives each message the endpoint sends: its time on the service's
-    /// clock as an `Instant`, `None` where the timestamp is not one, and the message. A
+    /// `on_message` receives each message the endpoint sends: its timestamp, in ticks of the
+    /// service's clock (see [`frequency`](Self::frequency)), and the message. A
     /// message the service delivered that cannot be read is the `Err` it receives in its
     /// place (`Error::Call` for a failed read, `Error::NotAMessage` for a word count that is
     /// not a whole message), so a caller counts each drop. It runs on a thread of the
-    /// service, one message at a time; a panic out of it aborts the process at the
-    /// handler's `extern` boundary, so it contains its own panics. `on_message` is dropped on
+    /// service, one message at a time; a panic out of it is contained at the handler's
+    /// `extern` boundary and ends the delivery ([`Connection::panicked`]). `on_message` is dropped on
     /// whichever thread releases the service's handler last, which is a thread of the
     /// service when the connection closes while a message is delivered.
     ///
@@ -60,7 +76,7 @@ impl Session {
     /// not open it, and `Error::Call` when the handler's registration fails.
     pub fn connect<F>(&self, endpoint_id: &str, on_message: F) -> Result<Connection, Error>
     where
-        F: FnMut(Result<(Option<Instant>, Ump), Error>) + Send + 'static,
+        F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
     {
         Connection::open_receiving(&self.session, self.clock, endpoint_id, on_message)
     }

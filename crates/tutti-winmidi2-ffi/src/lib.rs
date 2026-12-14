@@ -1,11 +1,12 @@
 #![doc = include_str!("../README.md")]
-//! The unsafe half of the Windows MIDI Services backend. Every `unsafe` call
-//! `tutti-midi-hardware` makes into the `Windows.Devices.Midi2` API lives here, behind
-//! safe handles; the backend above it is `#![forbid(unsafe_code)]` and holds the logic.
+//! Safe bindings to the Windows MIDI Services API. Every `unsafe` call into
+//! `Windows.Devices.Midi2` lives here, behind safe handles; the code above is free of
+//! `unsafe` and holds the logic.
 //!
-//! The crate takes and returns `tutti-ump`'s `Ump` for a message and `tutti-platform`'s
-//! `Instant` for a time: the service carries UMP words as they are, and its timestamps are
-//! points on the clock `Instant` reads.
+//! The crate takes and returns `tutti-ump`'s `Ump` for a message and the service's own
+//! ticks for a time: the service carries UMP words as they are, and its timestamps are
+//! `QueryPerformanceCounter` ticks, whose rate is `Session::frequency`. Pairing them
+//! with another clock is the caller's.
 //!
 //! The crate is empty off Windows, except the timestamp arithmetic, which has no OS call
 //! and is tested on every target.
@@ -18,7 +19,7 @@
 //! | `endpoints`, `Endpoint`, `Loopback` | the endpoints the service lists now with their device id and name, which of the two diagnostic loopback endpoints (A, B) one is, and what each declares |
 //! | `Declared`, `Block` | what an endpoint declares: its Endpoint Info, its Function Blocks and the protocol the service and the endpoint agreed on, read as `tutti-ump`'s fields; a number outside a field's table is kept as the reserved raw |
 //! | `Session` | the app's session with the service, closed by `close` or by dropping it |
-//! | `Connection` | an open connection to an endpoint, made by `Session::connect` (or `Session::connect_send_only`, which registers no handler): `send` a `Ump` now or at an `Instant`, and a callback that receives each `Ump` with its `Instant`, or the `Error` that kept a message from being read, on the service's thread; `close`, or dropping it, removes the handler and disconnects it, and a closed connection refuses a send with `Error::Closed` |
+//! | `Connection` | an open connection to an endpoint, made by `Session::connect` (or `Session::connect_send_only`, which registers no handler): `send` a `Ump` now or at a timestamp in ticks, and a callback that receives each `Ump` with its timestamp, or the `Error` that kept a message from being read, on the service's thread; `close`, or dropping it, removes the handler and disconnects it, and a closed connection refuses a send with `Error::Closed` |
 //! | `Watcher`, `Change` | the service's endpoint list followed: each endpoint added, removed or updated, on the service's thread, and the watcher stopping on its own as an `Error`; dropping it removes its handlers and stops it |
 //! | `Error` | the named causes: the API missing, the service unavailable, a call that failed or was refused, a closed connection, a full buffer, a time that is not a timestamp or is further ahead than the service schedules, a message that is not whole, a watcher that stopped |
 //!
@@ -36,10 +37,6 @@
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![warn(unsafe_op_in_unsafe_fn)]
-#![allow(
-    clippy::disallowed_types,
-    reason = "the service calls a connection's handler on its own thread, and the lock is that handler's"
-)]
 
 // The generated bindings of `Windows.Devices.Midi2`.
 #[cfg(windows)]

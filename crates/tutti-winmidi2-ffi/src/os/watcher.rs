@@ -1,7 +1,9 @@
 //! The service's endpoint device watcher: endpoints appearing, disappearing and changing.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use tutti_rt_lock::Mutex;
+use tutti_rt_panic::Fuse;
 use windows_core::{IInspectable, Ref, Type};
 
 use super::Endpoint;
@@ -37,6 +39,15 @@ pub struct Watcher {
     /// The tokens of the registered handlers, in the order they were registered, so a drop
     /// removes exactly those that were.
     tokens: Vec<Token>,
+    /// Contains a panic of the change handler: the first one ends the delivery.
+    fuse: Arc<Fuse>,
+}
+
+/// The change handler and the fuse that contains its panics, shared by the four
+/// event handlers.
+struct Sink<F> {
+    handler: Mutex<F>,
+    fuse: Arc<Fuse>,
 }
 
 /// A registered handler, by the event it is for.
@@ -50,8 +61,9 @@ enum Token {
 
 impl Watcher {
     /// Starts watching the standard endpoints and the diagnostic loopback pair. `on_change`
-    /// receives each change on a thread of the service, one at a time; a panic out of it
-    /// aborts the process at the handler's `extern` boundary, so it contains its own panics.
+    /// receives each change on a thread of the service, one at a time; a panic out of it is
+    /// contained at the handler's `extern` boundary and ends the delivery
+    /// ([`panicked`](Self::panicked)).
     /// A change that cannot be read, and the watcher stopping on its own
     /// (`Error::WatcherStopped`), is the `Err` it receives in its place: the list it is
     /// keeping is then out of date.
@@ -83,11 +95,16 @@ impl Watcher {
         .ok_or(Error::Refused {
             call: "MidiEndpointDeviceWatcher.Create",
         })?;
-        let sink = Arc::new(Mutex::new(on_change));
+        let fuse = Arc::new(Fuse::new());
+        let sink = Arc::new(Sink {
+            handler: Mutex::new(on_change),
+            fuse: Arc::clone(&fuse),
+        });
         // From here a drop undoes whatever is registered, so a failure returns with `this`.
         let mut this = Self {
             watcher,
             tokens: Vec::new(),
+            fuse,
         };
         this.register(&sink, &loopbacks)?;
         call!("Start", this.watcher, Start())?;
@@ -95,7 +112,7 @@ impl Watcher {
     }
 
     /// Registers the four handlers, each recording its token as it succeeds.
-    fn register<F>(&mut self, sink: &Arc<Mutex<F>>, loopbacks: &LoopbackIds) -> Result<(), Error>
+    fn register<F>(&mut self, sink: &Arc<Sink<F>>, loopbacks: &LoopbackIds) -> Result<(), Error>
     where
         F: FnMut(Result<Change, Error>) + Send + 'static,
     {
@@ -181,15 +198,18 @@ impl Watcher {
 }
 
 /// Hands the handler one change, or why there is none.
-fn deliver<F: FnMut(Result<Change, Error>)>(sink: &Mutex<F>, change: Result<Change, Error>) {
-    let mut handler = sink.lock().unwrap_or_else(PoisonError::into_inner);
-    (*handler)(change);
+fn deliver<F: FnMut(Result<Change, Error>)>(sink: &Sink<F>, change: Result<Change, Error>) {
+    // A panic of the handler is read off the fuse (`Watcher::panicked`).
+    let _ = sink.fuse.run(|| {
+        let mut handler = sink.handler.lock();
+        (*handler)(change);
+    });
 }
 
 /// The body of an event handler: delivers what `read` makes of the event's arguments, or
 /// `Error::Refused` when the service passes none.
 fn deliver_event<F, A>(
-    sink: &Mutex<F>,
+    sink: &Sink<F>,
     args: Ref<A>,
     read: impl FnOnce(&A) -> Result<Change, Error>,
 ) -> windows_core::Result<()>
@@ -205,6 +225,15 @@ where
     );
     deliver(sink, change);
     Ok(())
+}
+
+impl Watcher {
+    /// Whether the change handler panicked. The panic was contained, and the handler is not
+    /// called again.
+    #[must_use]
+    pub fn panicked(&self) -> bool {
+        self.fuse.is_blown()
+    }
 }
 
 impl Drop for Watcher {

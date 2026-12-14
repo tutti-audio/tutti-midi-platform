@@ -1,7 +1,5 @@
 use super::*;
-use tutti_ump::{
-    BlockDirection, FunctionBlockCount, FunctionBlocks, Midi1Port, Protocol, UmpVersion,
-};
+use tutti_ump::function_block::{Count, Direction, Midi1Bandwidth};
 
 /// `MidiFunctionBlockDirection` as the service numbers it: M2-104's direction field, `0b01`
 /// input, `0b10` output, `0b11` bidirectional.
@@ -58,12 +56,11 @@ fn each_endpoint_info_flag_is_the_notifications_flag_of_its_name() {
     });
     assert_eq!(
         read,
-        EndpointInfoNotification {
+        EndpointInfo {
             version: UmpVersion { major: 1, minor: 1 },
             static_function_blocks: true,
-            function_blocks: FunctionBlocks::Count(FunctionBlockCount::saturating(3)),
-            midi2: false,
-            midi1: true,
+            number_of_function_blocks: MaybeReserved::Value(Count::new(3).unwrap()),
+            protocols: Protocols::from_bits(true, false),
             rx_jr: true,
             tx_jr: false,
         }
@@ -73,7 +70,8 @@ fn each_endpoint_info_flag_is_the_notifications_flag_of_its_name() {
         tx_jr: true,
         ..info()
     });
-    assert!(other.midi2 && other.tx_jr && !other.midi1 && !other.rx_jr);
+    assert_eq!(other.protocols, Protocols::from_bits(false, true));
+    assert!(other.tx_jr && !other.rx_jr);
 }
 
 /// M2-104 §7.1.2: a count of Function Blocks above 32 is more than the field holds, and
@@ -86,10 +84,9 @@ fn a_block_count_above_32_saturates_to_32() {
         ..info()
     });
     assert_eq!(
-        read.function_blocks,
-        FunctionBlocks::Count(FunctionBlockCount::saturating(32))
+        read.number_of_function_blocks,
+        MaybeReserved::Value(Count::new(32).unwrap())
     );
-    assert_eq!(read.function_blocks.count().map(|c| c.get()), Some(32));
 }
 
 /// The service's `MidiProtocol` is `Midi1` = 1 and `Midi2` = 2; `Default` = 0, which it
@@ -128,20 +125,26 @@ fn a_blocks_numbers_read_as_the_specs_values() {
     });
     assert_eq!(read.name.as_deref(), Some("Keys"));
     assert!(!read.info.active);
-    assert_eq!(read.info.direction, BlockDirection::Output);
-    assert_eq!(read.info.midi1, Midi1Port::Restricted);
-    assert_eq!(read.info.ui_hint, UiHint::Sender);
-    assert_eq!(read.info.id.value().map(|id| id.get()), Some(9));
+    assert_eq!(read.info.direction.value(), Some(Direction::Output));
+    assert_eq!(
+        read.info.midi1.and_then(|m| m.value()),
+        Some(Midi1Bandwidth::Restricted)
+    );
+    assert_eq!(read.info.user_interface_hint, UserInterfaceHint::Sender);
+    assert_eq!(read.info.number.value().map(|id| id.get()), Some(9));
     assert_eq!(read.info.first_group.value().map(|g| g.get()), Some(5));
-    assert_eq!(read.info.max_sysex8_streams.get(), 7);
+    assert_eq!(read.info.max_sysex8_streams, MaxStreams::new(7));
     let nameless = function_block(&PlatformBlock {
         direction: DIRECTION_INPUT,
         midi1: MIDI1_UNRESTRICTED,
         ..block()
     });
     assert_eq!(nameless.name, None);
-    assert_eq!(nameless.info.direction, BlockDirection::Input);
-    assert_eq!(nameless.info.midi1, Midi1Port::Unrestricted);
+    assert_eq!(nameless.info.direction.value(), Some(Direction::Input));
+    assert_eq!(
+        nameless.info.midi1.and_then(|m| m.value()),
+        Some(Midi1Bandwidth::Unrestricted)
+    );
 }
 
 /// M2-104 §7.1.8: a direction of `0b00`, which the spec reserves, reads as the reserved
@@ -154,7 +157,7 @@ fn a_reserved_direction_is_kept_as_read() {
             ..block()
         });
         assert!(
-            matches!(read.info.direction, BlockDirection::Reserved(_)),
+            matches!(read.info.direction, MaybeReserved::Reserved(_)),
             "{direction}: {:?}",
             read.info.direction
         );
@@ -167,16 +170,16 @@ fn a_ui_hint_is_its_low_two_bits() {
     let read = |ui_hint| {
         function_block(&PlatformBlock { ui_hint, ..block() })
             .info
-            .ui_hint
+            .user_interface_hint
     };
     assert_eq!(
         [0, 1, 2, 3, 6].map(read),
         [
-            UiHint::Unknown,
-            UiHint::Receiver,
-            UiHint::Sender,
-            UiHint::Both,
-            UiHint::Sender
+            UserInterfaceHint::Unknown,
+            UserInterfaceHint::Receiver,
+            UserInterfaceHint::Sender,
+            UserInterfaceHint::Both,
+            UserInterfaceHint::Sender
         ]
     );
 }

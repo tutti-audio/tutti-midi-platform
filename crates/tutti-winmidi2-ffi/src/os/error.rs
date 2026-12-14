@@ -40,9 +40,8 @@ pub enum Error {
     /// The service's message queue for the connection is full.
     #[error("the service's message buffer is full")]
     BufferFull,
-    /// A time is not on the service's clock: it is before the clock's origin or beyond what
-    /// a timestamp holds, or the clock reports no frequency.
-    #[error("the time is not a timestamp of the service's clock")]
+    /// The service's clock reports no frequency.
+    #[error("the service's clock reports no frequency")]
     Timestamp,
     /// The time is further ahead than the service schedules: it refuses a time more than 20 s
     /// ahead of its clock (`MIDI_MAX_ALLOWED_SCHEDULER_SECONDS_INTO_FUTURE`). The refusal is

@@ -4,10 +4,11 @@
 //!
 //! The numbers are the spec's (M2-104 §7.1.2, §7.1.8), so the mapping runs on every target.
 
-use tutti_ump::{
-    EndpointInfoNotification, FunctionBlockCount, FunctionBlocks, OsFunctionBlock, Protocol,
-    Sysex8StreamCount, UiHint, UmpVersion, read_function_block,
-};
+use tutti_ump::discovery::Protocols;
+use tutti_ump::function_block::{Info, UserInterfaceHint};
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::{EndpointInfo, Protocol, UmpVersion};
+use tutti_ump::sysex8::MaxStreams;
 
 use super::declared::{Block, PlatformBlock, PlatformInfo};
 
@@ -19,7 +20,7 @@ use super::declared::{Block, PlatformBlock, PlatformInfo};
 pub struct Declared {
     /// The protocols it supports, its JR Timestamp capabilities, its UMP version and how
     /// many Function Blocks it declares.
-    pub info: EndpointInfoNotification,
+    pub info: EndpointInfo,
     /// The Function Blocks it declares, in the service's order.
     pub blocks: Vec<Block>,
     /// The protocol the service and the endpoint agreed on, filled in by MIDI 2.0 protocol
@@ -30,15 +31,15 @@ pub struct Declared {
 
 /// The Endpoint Info Notification `info` reads as. A count of Function Blocks above 32
 /// saturates to the most the field holds, as a count read from ALSA does.
-pub(crate) fn endpoint_info(info: &PlatformInfo) -> EndpointInfoNotification {
-    EndpointInfoNotification {
-        version: UmpVersion::new(info.version_major, info.version_minor),
+pub(crate) fn endpoint_info(info: &PlatformInfo) -> EndpointInfo {
+    EndpointInfo {
+        version: UmpVersion {
+            major: info.version_major,
+            minor: info.version_minor,
+        },
         static_function_blocks: info.static_blocks,
-        function_blocks: FunctionBlocks::Count(FunctionBlockCount::saturating(usize::from(
-            info.block_count,
-        ))),
-        midi2: info.midi2,
-        midi1: info.midi1,
+        number_of_function_blocks: MaybeReserved::from_raw(info.block_count.min(32)),
+        protocols: Protocols::from_bits(info.midi1, info.midi2),
         rx_jr: info.rx_jr,
         tx_jr: info.tx_jr,
     }
@@ -68,19 +69,27 @@ fn byte(value: i32) -> u8 {
 /// The Function Block `block` reads as, its name `None` when empty. The UI hint is the two
 /// bits the wire carries, so the bits above them are not part of it.
 pub(crate) fn function_block(block: &PlatformBlock) -> Block {
-    let ui_hint = UiHint::masked(block.ui_hint.cast_unsigned());
+    let user_interface_hint = match block.ui_hint.cast_unsigned() & 0x3 {
+        0 => UserInterfaceHint::Unknown,
+        1 => UserInterfaceHint::Receiver,
+        2 => UserInterfaceHint::Sender,
+        _ => UserInterfaceHint::Both,
+    };
+    // `0` is no MIDI 1.0 port and no MIDI-CI version; any other number is the field's
+    // value, or its reserved raw.
     Block {
-        info: read_function_block(OsFunctionBlock {
+        info: Info {
             active: block.active,
-            id: block.number,
-            direction: byte(block.direction),
-            ui_hint,
-            midi1: byte(block.midi1),
-            first_group: block.first_group,
-            groups_spanned: block.groups,
-            midi_ci_version: block.ci_version,
-            max_sysex8_streams: Sysex8StreamCount::new(block.max_sysex8_streams),
-        }),
+            number: MaybeReserved::from_raw(block.number),
+            direction: MaybeReserved::from_raw(byte(block.direction)),
+            user_interface_hint,
+            midi1: (block.midi1 != 0).then(|| MaybeReserved::from_raw(byte(block.midi1))),
+            first_group: MaybeReserved::from_raw(block.first_group),
+            groups_spanned: MaybeReserved::from_raw(block.groups),
+            midi_ci_version: (block.ci_version != 0)
+                .then(|| MaybeReserved::from_raw(block.ci_version)),
+            max_sysex8_streams: MaxStreams::new(block.max_sysex8_streams),
+        },
         name: (!block.name.is_empty()).then(|| block.name.clone()),
     }
 }

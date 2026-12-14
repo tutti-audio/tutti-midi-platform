@@ -5,7 +5,6 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use crate::deadline::Wait;
-use tutti_platform::Instant;
 use tutti_ump::Ump;
 use tutti_winmidi2_ffi::{
     Connection, Endpoint, Error, Loopback, Session, endpoints, ensure_service_available,
@@ -20,12 +19,10 @@ fn loopback(which: Loopback) -> Endpoint {
         .unwrap_or_else(|| panic!("the service lists diagnostic loopback {which:?}"))
 }
 
-/// One message the receiving connection was handed: its timestamp, and the time the handler
-/// ran.
+/// One message the receiving connection was handed, with its timestamp.
 struct Received {
-    stamp: Option<Instant>,
+    stamp: u64,
     ump: Ump,
-    arrived: Instant,
 }
 
 /// A session with a connection that sends to `to` and one that receives what arrives at
@@ -51,11 +48,7 @@ fn pair(send_to: Loopback) -> Pair {
             // The test may have ended: a send to a dropped receiver is the end. A message
             // that cannot be read is no message, and the test then waits in vain for it.
             if let Ok((stamp, ump)) = received {
-                let _ = tx.send(Received {
-                    stamp,
-                    ump,
-                    arrived: Instant::now(),
-                });
+                let _ = tx.send(Received { stamp, ump });
             }
         })
         .expect("a connection to the receiving loopback endpoint");
@@ -70,17 +63,28 @@ fn pair(send_to: Loopback) -> Pair {
     }
 }
 
+/// The service's clock `by` from now, in ticks.
+fn ahead(pair: &Pair, by: Duration) -> u64 {
+    let now = pair.session.now().expect("the service's clock");
+    let nanos = i64::try_from(by.as_nanos()).expect("a short time");
+    now + pair
+        .session
+        .frequency()
+        .ticks(nanos)
+        .expect("a time on the service's clock")
+}
+
 /// One message of each length a UMP has, then a run that differs in every word.
 fn messages() -> Vec<Ump> {
     let mut messages = vec![
         // A System Real Time Timing Clock: 32 bits.
-        Ump([0x10F8_0000, 0, 0, 0]),
+        Ump::masked([0x10F8_0000, 0, 0, 0]),
         // A MIDI 2.0 Note On: 64 bits.
-        Ump([0x4090_3C00, 0x8000_0000, 0, 0]),
+        Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]),
         // A Flex Data Set Tempo: 128 bits.
-        Ump([0xD010_0000, 0x02FA_F080, 0, 0]),
+        Ump::masked([0xD010_0000, 0x02FA_F080, 0, 0]),
     ];
-    messages.extend((0..32).map(|i| Ump([0x4091_0000 | (i << 8), 0xC000_0000 | i, 0, 0])));
+    messages.extend((0..32).map(|i| Ump::masked([0x4091_0000 | (i << 8), 0xC000_0000 | i, 0, 0])));
     messages
 }
 
@@ -113,10 +117,10 @@ fn every_word_arrives_unchanged_and_in_order(send_to: Loopback) {
 fn a_timestamp_is_no_earlier_than_the_send(send_to: Loopback) {
     let pair = pair(send_to);
     let sent = messages();
-    let stamps: Vec<Instant> = sent
+    let stamps: Vec<u64> = sent
         .iter()
         .map(|ump| {
-            let at = Instant::now();
+            let at = pair.session.now().expect("the service's clock");
             pair.sender
                 .send(Some(at), ump)
                 .expect("the service takes the message");
@@ -126,10 +130,10 @@ fn a_timestamp_is_no_earlier_than_the_send(send_to: Loopback) {
     let arrived = receive_all(&pair, sent.len());
     for ((ump, sent_at), got) in sent.iter().zip(&stamps).zip(&arrived) {
         assert_eq!(&got.ump, ump);
-        let at = got
-            .stamp
-            .expect("a timestamp of the service's clock is an Instant");
-        assert!(at >= *sent_at, "{ump:?} arrived stamped before it was sent");
+        assert!(
+            got.stamp >= *sent_at,
+            "{ump:?} arrived stamped before it was sent"
+        );
     }
 }
 
@@ -146,13 +150,13 @@ fn every_word_sent_to_b_arrives_at_a_unchanged_and_in_order() {
     every_word_arrives_unchanged_and_in_order(Loopback::B);
 }
 
-/// **A message sent at an `Instant` arrives stamped no earlier than it**, from A to B.
+/// **A message sent at a timestamp arrives stamped no earlier than it**, from A to B.
 #[test]
 fn a_message_sent_to_a_arrives_stamped_no_earlier_than_its_send() {
     a_timestamp_is_no_earlier_than_the_send(Loopback::A);
 }
 
-/// **A message sent at an `Instant` arrives stamped no earlier than it**, from B to A.
+/// **A message sent at a timestamp arrives stamped no earlier than it**, from B to A.
 #[test]
 fn a_message_sent_to_b_arrives_stamped_no_earlier_than_its_send() {
     a_timestamp_is_no_earlier_than_the_send(Loopback::B);
@@ -162,15 +166,15 @@ fn a_message_sent_to_b_arrives_stamped_no_earlier_than_its_send() {
 /// until, never a speed asserted.
 const AHEAD: Duration = Duration::from_millis(250);
 
-/// **A message sent at a future `Instant` is taken and arrives unchanged**. The service holds
+/// **A message sent at a future timestamp is taken and arrives unchanged**. The service holds
 /// it until then; that the hold is no shorter is not pinned here, because the handler reads no
 /// service clock and the stamp is the timestamp the sender gave, so no assertion on the
 /// receive side could fail on an early delivery.
 #[test]
 fn a_message_sent_ahead_arrives_unchanged() {
     let pair = pair(Loopback::A);
-    let ump = Ump([0x4090_3C00, 0x8000_0000, 0, 0]);
-    let at = Instant::now() + AHEAD;
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let at = ahead(&pair, AHEAD);
     pair.sender
         .send(Some(at), &ump)
         .expect("the service takes the message");
@@ -178,22 +182,24 @@ fn a_message_sent_ahead_arrives_unchanged() {
     assert_eq!(got.ump, ump);
 }
 
-/// **A message sent at an `Instant` that has passed is sent at once**: the service takes it
-/// and delivers it, stamped with the time it was sent at and no later than it arrived.
+/// **A message sent at a timestamp that has passed is sent at once**: the service takes it
+/// and delivers it, stamped with the time it was sent at and no later than the clock read after it arrived.
 #[test]
 fn a_message_sent_at_a_past_instant_arrives() {
-    let past = Instant::now();
     let pair = pair(Loopback::A);
-    let ump = Ump([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let past = pair.session.now().expect("the service's clock");
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
     pair.sender
         .send(Some(past), &ump)
         .expect("the service takes the message");
     let [got] = receive_all(&pair, 1).try_into().ok().expect("one message");
     assert_eq!(got.ump, ump);
-    let stamp = got
-        .stamp
-        .expect("a timestamp of the service's clock is an Instant");
-    assert!(stamp >= past && stamp <= got.arrived, "{past:?} {stamp:?}");
+    let after = pair.session.now().expect("the service's clock");
+    assert!(
+        got.stamp >= past && got.stamp <= after,
+        "{past} {} {after}",
+        got.stamp
+    );
 }
 
 /// **A send more than 20 s ahead is refused as too far ahead**: the service schedules no
@@ -202,8 +208,8 @@ fn a_message_sent_at_a_past_instant_arrives() {
 #[test]
 fn a_send_far_ahead_is_refused_as_too_far_ahead() {
     let pair = pair(Loopback::A);
-    let ump = Ump([0x4090_3C00, 0x8000_0000, 0, 0]);
-    let at = Instant::now() + Duration::from_secs(60);
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let at = ahead(&pair, Duration::from_secs(60));
     assert_eq!(pair.sender.send(Some(at), &ump), Err(Error::TooFarAhead));
 }
 
@@ -211,7 +217,7 @@ fn a_send_far_ahead_is_refused_as_too_far_ahead() {
 #[test]
 fn a_closed_connection_refuses_a_send() {
     let pair = pair(Loopback::A);
-    let ump = Ump([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
     pair.sender
         .send(None, &ump)
         .expect("an open connection sends");

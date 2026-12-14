@@ -1,9 +1,10 @@
 //! A connection to one endpoint: sends and receives UMP words.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
 
-use tutti_platform::Instant;
+use tutti_rt_lock::Mutex;
+use tutti_rt_panic::Fuse;
 use tutti_ump::Ump;
 use windows_core::{HSTRING, Ref};
 
@@ -31,6 +32,8 @@ pub struct Connection {
     /// The token of the registered message handler, `None` for a connection that receives
     /// into none.
     token: Option<i64>,
+    /// Contains a panic of the message handler: the first one ends the delivery.
+    fuse: Arc<Fuse>,
     closed: AtomicBool,
 }
 
@@ -44,11 +47,12 @@ impl Connection {
         on_message: F,
     ) -> Result<Self, Error>
     where
-        F: FnMut(Result<(Option<Instant>, Ump), Error>) + Send + 'static,
+        F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
     {
         let (connection, id) = create(session, endpoint_id)?;
-        match register(&connection, clock, on_message) {
-            Ok(token) => Self::open(session, clock, connection, id, Some(token)),
+        let fuse = Arc::new(Fuse::new());
+        match register(&connection, &fuse, on_message) {
+            Ok(token) => Self::open(session, clock, connection, id, Some((token, fuse))),
             Err(e) => {
                 // The registration's error is the one to report.
                 disconnect(session, id);
@@ -74,8 +78,12 @@ impl Connection {
         clock: Clock,
         connection: MidiEndpointConnection,
         id: windows_core::GUID,
-        token: Option<i64>,
+        registered: Option<(i64, Arc<Fuse>)>,
     ) -> Result<Self, Error> {
+        let (token, fuse) = match registered {
+            Some((token, fuse)) => (Some(token), fuse),
+            None => (None, Arc::new(Fuse::new())),
+        };
         // From here a drop closes it, so a failed open undoes the registration.
         let this = Self {
             session: session.clone(),
@@ -83,6 +91,7 @@ impl Connection {
             clock,
             id,
             token,
+            fuse,
             closed: AtomicBool::new(false),
         };
         // A failure returns with `this` dropped, which undoes the registration.
@@ -93,20 +102,26 @@ impl Connection {
         }
     }
 
-    /// Sends `ump` at `at`, or now for `None`. The service holds a message with a time
-    /// ahead of its clock until then.
+    /// Whether the message handler panicked. The panic was contained, and the handler is
+    /// not called again.
+    #[must_use]
+    pub fn panicked(&self) -> bool {
+        self.fuse.is_blown()
+    }
+
+    /// Sends `ump` at the timestamp `at`, in ticks of the service's clock, or now for
+    /// `None`. The service holds a message with a time ahead of its clock until then.
     ///
     /// # Errors
     ///
-    /// `Error::Closed` for a closed connection, `Error::Timestamp` for an `at` that is not
-    /// a timestamp, `Error::TooFarAhead` for one more than 20 s ahead, which the service
+    /// `Error::Closed` for a closed connection, `Error::TooFarAhead` for one more than 20 s ahead, which the service
     /// refuses, `Error::BufferFull` when the service cannot take the message now and
     /// `Error::MessageRefused` for any other refusal.
-    pub fn send(&self, at: Option<Instant>, ump: &Ump) -> Result<(), Error> {
+    pub fn send(&self, at: Option<u64>, ump: &Ump) -> Result<(), Error> {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
-        let timestamp = self.clock.timestamp(at)?;
+        let timestamp = self.clock.timestamp(at);
         let words = ump.words();
         // `Ump::words` is one to four words, so both counts fit. Only the word count saturates,
         // to a count the service refuses; the array length is the slice's own, so the service
@@ -180,24 +195,29 @@ fn create(
 /// Registers `on_message` as the connection's message handler, and returns its token.
 fn register<F>(
     connection: &MidiEndpointConnection,
-    clock: Clock,
+    fuse: &Arc<Fuse>,
     on_message: F,
 ) -> Result<i64, Error>
 where
-    F: FnMut(Result<(Option<Instant>, Ump), Error>) + Send + 'static,
+    F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
 {
     let handler = Mutex::new(on_message);
+    let fuse = Arc::clone(fuse);
     let received =
         TypedEventHandler::<IMidiMessageReceivedEventSource, MidiMessageReceivedEventArgs>::new(
             move |_, args: Ref<MidiMessageReceivedEventArgs>| {
-                if let Some(args) = args.as_ref() {
-                    deliver(&handler, clock, args);
-                } else {
-                    let mut handler = handler.lock().unwrap_or_else(PoisonError::into_inner);
-                    (*handler)(Err(Error::Refused {
-                        call: "message arguments",
-                    }));
-                }
+                // A panic of the handler ends the delivery and is read off the fuse
+                // (`Connection::panicked`); it never unwinds into the service.
+                let _ = fuse.run(|| {
+                    if let Some(args) = args.as_ref() {
+                        deliver(&handler, args);
+                    } else {
+                        let mut handler = handler.lock();
+                        (*handler)(Err(Error::Refused {
+                            call: "message arguments",
+                        }));
+                    }
+                });
                 Ok(())
             },
         );
@@ -224,21 +244,17 @@ impl Drop for Connection {
 
 /// Hands the handler one received message, or why there is none: a failed read, or a word
 /// count that is not a whole message (the service sends whole messages).
-fn deliver<F: FnMut(Result<(Option<Instant>, Ump), Error>)>(
+fn deliver<F: FnMut(Result<(u64, Ump), Error>)>(
     handler: &Mutex<F>,
-    clock: Clock,
     args: &MidiMessageReceivedEventArgs,
 ) {
-    let received = read(clock, args);
-    let mut handler = handler.lock().unwrap_or_else(PoisonError::into_inner);
+    let received = read(args);
+    let mut handler = handler.lock();
     (*handler)(received);
 }
 
 /// The message `args` carries, with its time.
-fn read(
-    clock: Clock,
-    args: &MidiMessageReceivedEventArgs,
-) -> Result<(Option<Instant>, Ump), Error> {
+fn read(args: &MidiMessageReceivedEventArgs) -> Result<(u64, Ump), Error> {
     let mut words = [0u32; 4];
     let count = call!(
         "FillWordArray",
@@ -247,8 +263,8 @@ fn read(
     )?;
     let ump = words
         .get(..usize::from(count))
-        .and_then(Ump::from_words)
+        .and_then(|words| Ump::from_words(words).ok())
         .ok_or(Error::NotAMessage { words: count })?;
     let ticks = call!("Timestamp", *args, Timestamp() -> u64)?;
-    Ok((clock.instant(ticks), ump))
+    Ok((ticks, ump))
 }

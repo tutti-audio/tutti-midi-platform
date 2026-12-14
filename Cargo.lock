@@ -451,6 +451,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-midi-services"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tutti-rt-lock",
+ "tutti-rt-panic",
+ "tutti-ump",
+ "windows-collections",
+ "windows-core",
+ "windows-sys",
+]
+
+[[package]]
 name = "tutti-midi-set"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=a7da9bd7801dde487cb2a9afba4db6bb58e5e605#a7da9bd7801dde487cb2a9afba4db6bb58e5e605"
@@ -590,18 +603,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "tutti-midi-services"
-version = "0.1.0"
-dependencies = [
- "thiserror",
- "tutti-rt-lock",
- "tutti-rt-panic",
- "tutti-ump",
- "windows-collections",
- "windows-core",
 ]
 
 [[package]]

@@ -21,6 +21,10 @@ tutti-ump = { workspace = true }
 tutti-rt-lock = { workspace = true }
 tutti-rt-panic = { workspace = true }
 
+# The service-clock oracle reads `QueryPerformanceCounter` itself.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Performance"] }
+
 # The OS-free checks read `tutti-ump`'s fields on every target the tests run on.
 [dev-dependencies]
 tutti-ump = { workspace = true }

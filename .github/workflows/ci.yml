@@ -67,8 +67,12 @@ jobs:
       - run: cargo test -p tutti-winmm -p tutti-midi-services --doc --locked
 
   # The suites that open the diagnostic loopback endpoints (`services-tests`) and the built-in
-  # synth (`synth-tests`) need the MIDI service and an audio endpoint, which a hosted runner may
-  # not have: they are reported here, and no branch rule requires them.
+  # synth (`synth-tests`) need the MIDI service and an audio endpoint. A hosted runner has
+  # neither: the Windows MIDI Services service is not installed there, so the first call fails
+  # with `ApiMissing` (`REGDB_E_CLASSNOTREG`) and the job fails on the runner, not on the code.
+  # It stays non-required (`continue-on-error`, absent from `result`'s `needs`) and is run on a
+  # machine with the service, where it also checks that the service's clock is
+  # `QueryPerformanceCounter`.
   windows-os:
     runs-on: windows-latest
     continue-on-error: true

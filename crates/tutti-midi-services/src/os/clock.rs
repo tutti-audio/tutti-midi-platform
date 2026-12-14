@@ -47,16 +47,43 @@ impl Clock {
 #[cfg(all(test, feature = "services-tests"))]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
 
-    /// **The service's clock runs forward at its reported frequency**: two readings of `Now`
-    /// never decrease, and the frequency is nonzero.
+    fn qpc() -> u64 {
+        let mut count = 0;
+        // SAFETY: `count` is a live `i64` the call writes; it cannot fail on Windows XP or later.
+        assert_ne!(unsafe { QueryPerformanceCounter(&mut count) }, 0);
+        u64::try_from(count).expect("a count is not negative")
+    }
+
+    fn qpc_frequency() -> u64 {
+        let mut frequency = 0;
+        // SAFETY: `frequency` is a live `i64` the call writes; it cannot fail on Windows XP or later.
+        assert_ne!(unsafe { QueryPerformanceFrequency(&mut frequency) }, 0);
+        u64::try_from(frequency).expect("a frequency is not negative")
+    }
+
+    /// **The service's clock is `QueryPerformanceCounter`**: its frequency is
+    /// `QueryPerformanceFrequency`, and two readings of `Now` taken between two
+    /// `QueryPerformanceCounter` reads lie between them and do not decrease, compared in
+    /// nanoseconds through the clock's frequency.
     #[test]
-    fn the_services_clock_does_not_run_backwards() {
+    fn the_services_clock_is_the_performance_counter() {
         let clock = Clock::new().expect("the API's clock");
+        assert_eq!(clock.frequency.get(), qpc_frequency());
         let service = statics::<MidiClock, IMidiClockStatics>().expect("the clock's statics");
+        let before = qpc();
         let first = call!("Now", service, Now() -> u64).expect("a reading");
         let second = call!("Now", service, Now() -> u64).expect("a reading");
-        assert!(first <= second, "{first} {second}");
-        assert!(clock.frequency.get() > 0);
+        let after = qpc();
+        let nanos = |ticks| clock.frequency.nanos(ticks).expect("a reading is in range");
+        let (before, first, second, after) =
+            (nanos(before), nanos(first), nanos(second), nanos(after));
+        assert!(
+            before <= first && first <= second && second <= after,
+            "{before} {first} {second} {after}"
+        );
     }
 }

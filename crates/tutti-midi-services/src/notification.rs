@@ -1,4 +1,5 @@
-//! The service's endpoint device watcher: endpoints appearing, disappearing and changing.
+//! The service's endpoint device watcher (`MidiEndpointDeviceWatcher`) and the notifications it
+//! reports: endpoints appearing, disappearing and changing.
 
 use std::sync::Arc;
 
@@ -6,7 +7,6 @@ use tutti_rt_lock::Mutex;
 use tutti_rt_panic::Fuse;
 use windows_core::{IInspectable, Ref, Type};
 
-use crate::Error;
 use crate::call::{call, statics};
 use crate::ports::{Endpoint, LoopbackIds};
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
@@ -16,10 +16,11 @@ use crate::sys::Windows::Devices::Midi2::Enumeration::{
     MidiEndpointDeviceWatcher,
 };
 use crate::sys::Windows::Foundation::TypedEventHandler;
+use crate::{Error, Operation};
 
-/// A change to the endpoints the service lists.
+/// A device-change notification of the endpoints the service lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Change {
+pub enum Notification {
     /// An endpoint appeared. The watcher also reports each endpoint present when it starts
     /// this way.
     Added(Endpoint),
@@ -29,11 +30,13 @@ pub enum Change {
     Updated(Endpoint),
 }
 
-/// A running watch over the service's endpoint list.
+/// A running `MidiEndpointDeviceWatcher` over the service's endpoint list. The type has the
+/// service's own word because the service's watcher is one object with its handlers, not a
+/// stream of `Notification`s.
 ///
 /// Dropping it removes its handlers and stops it. A handler call already running finishes.
 #[derive(Debug)]
-pub struct Watcher {
+pub struct EndpointDeviceWatcher {
     watcher: MidiEndpointDeviceWatcher,
     /// The tokens of the registered handlers, in the order they were registered, so a drop
     /// removes exactly those that were.
@@ -58,7 +61,7 @@ enum Token {
     Stopped(i64),
 }
 
-impl Watcher {
+impl EndpointDeviceWatcher {
     /// Starts watching the standard endpoints and the diagnostic loopback pair. `on_change`
     /// receives each change on a thread of the service, one at a time; a panic out of it is
     /// contained at the handler's `extern` boundary and ends the delivery
@@ -75,16 +78,16 @@ impl Watcher {
     ///
     /// # Errors
     ///
-    /// `Error::ApiMissing` when the API is not present, `Error::Call` when a call fails and
+    /// `Error::ApiMissing` when the API is not present, `Error::Os` when a call fails and
     /// `Error::Refused` when the service creates no watcher.
     pub fn start<F>(on_change: F) -> Result<Self, Error>
     where
-        F: FnMut(Result<Change, Error>) + Send + 'static,
+        F: FnMut(Result<Notification, Error>) + Send + 'static,
     {
         let loopbacks = LoopbackIds::read()?;
         let statics = statics::<MidiEndpointDeviceWatcher, IMidiEndpointDeviceWatcherStatics>()?;
         let watcher = call!(
-            "MidiEndpointDeviceWatcher.Create",
+            Operation::MidiEndpointDeviceWatcherCreate,
             statics,
             Create2(
                 MidiEndpointDeviceInformationFilters::AllStandardEndpoints
@@ -92,7 +95,7 @@ impl Watcher {
             ) -> Option<MidiEndpointDeviceWatcher>
         )?
         .ok_or(Error::Refused {
-            call: "MidiEndpointDeviceWatcher.Create",
+            operation: Operation::MidiEndpointDeviceWatcherCreate,
         })?;
         let fuse = Arc::new(Fuse::new());
         let sink = Arc::new(Sink {
@@ -106,14 +109,14 @@ impl Watcher {
             fuse,
         };
         this.register(&sink, &loopbacks)?;
-        call!("Start", this.watcher, Start())?;
+        call!(Operation::Start, this.watcher, Start())?;
         Ok(this)
     }
 
     /// Registers the four handlers, each recording its token as it succeeds.
     fn register<F>(&mut self, sink: &Arc<Sink<F>>, loopbacks: &LoopbackIds) -> Result<(), Error>
     where
-        F: FnMut(Result<Change, Error>) + Send + 'static,
+        F: FnMut(Result<Notification, Error>) + Send + 'static,
     {
         let call_error = crate::error::call;
         let added = {
@@ -124,15 +127,18 @@ impl Watcher {
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationAddedEventArgs>| {
                     deliver_event(&sink, args, |args| {
-                        call!("AddedDevice", *args, AddedDevice() -> Option<MidiEndpointDeviceInformation>)
-                            .and_then(|device| device.ok_or(Error::Refused { call: "AddedDevice" }))
+                        call!(Operation::AddedDevice, *args, AddedDevice() -> Option<MidiEndpointDeviceInformation>)
+                            .and_then(|device| device.ok_or(Error::Refused { operation: Operation::AddedDevice }))
                             .and_then(|device| loopbacks.describe(&device))
-                            .map(Change::Added)
+                            .map(Notification::Added)
                     })
                 },
             )
         };
-        let token = self.watcher.Added(&added).map_err(call_error("Added"))?;
+        let token = self
+            .watcher
+            .Added(&added)
+            .map_err(call_error(Operation::Added))?;
         self.tokens.push(Token::Added(token));
         let removed = {
             let sink = Arc::clone(sink);
@@ -144,12 +150,12 @@ impl Watcher {
                     deliver_event(&sink, args, |args| {
                         // Only the id is read: what else a departed device still answers
                         // is not defined.
-                        call!("RemovedDevice", *args, RemovedDevice() -> Option<MidiEndpointDeviceInformation>)
-                            .and_then(|device| device.ok_or(Error::Refused { call: "RemovedDevice" }))
+                        call!(Operation::RemovedDevice, *args, RemovedDevice() -> Option<MidiEndpointDeviceInformation>)
+                            .and_then(|device| device.ok_or(Error::Refused { operation: Operation::RemovedDevice }))
                             .and_then(|device| {
-                                call!("EndpointDeviceId", device, EndpointDeviceId() -> windows_core::HSTRING)
+                                call!(Operation::EndpointDeviceId, device, EndpointDeviceId() -> windows_core::HSTRING)
                             })
-                            .map(|id| Change::Removed(id.to_string()))
+                            .map(|id| Notification::Removed(id.to_string()))
                     })
                 },
             )
@@ -157,7 +163,7 @@ impl Watcher {
         let token = self
             .watcher
             .Removed(&removed)
-            .map_err(call_error("Removed"))?;
+            .map_err(call_error(Operation::Removed))?;
         self.tokens.push(Token::Removed(token));
         let updated = {
             let (sink, loopbacks) = (Arc::clone(sink), loopbacks.clone());
@@ -167,10 +173,10 @@ impl Watcher {
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationUpdatedEventArgs>| {
                     deliver_event(&sink, args, |args| {
-                        call!("UpdatedDevice", *args, UpdatedDevice() -> Option<MidiEndpointDeviceInformation>)
-                            .and_then(|device| device.ok_or(Error::Refused { call: "UpdatedDevice" }))
+                        call!(Operation::UpdatedDevice, *args, UpdatedDevice() -> Option<MidiEndpointDeviceInformation>)
+                            .and_then(|device| device.ok_or(Error::Refused { operation: Operation::UpdatedDevice }))
                             .and_then(|device| loopbacks.describe(&device))
-                            .map(Change::Updated)
+                            .map(Notification::Updated)
                     })
                 },
             )
@@ -178,7 +184,7 @@ impl Watcher {
         let token = self
             .watcher
             .Updated(&updated)
-            .map_err(call_error("Updated"))?;
+            .map_err(call_error(Operation::Updated))?;
         self.tokens.push(Token::Updated(token));
         let stopped = {
             let sink = Arc::clone(sink);
@@ -190,15 +196,18 @@ impl Watcher {
         let token = self
             .watcher
             .Stopped(&stopped)
-            .map_err(call_error("Stopped"))?;
+            .map_err(call_error(Operation::Stopped))?;
         self.tokens.push(Token::Stopped(token));
         Ok(())
     }
 }
 
 /// Hands the handler one change, or why there is none.
-fn deliver<F: FnMut(Result<Change, Error>)>(sink: &Sink<F>, change: Result<Change, Error>) {
-    // A panic of the handler is read off the fuse (`Watcher::panicked`).
+fn deliver<F: FnMut(Result<Notification, Error>)>(
+    sink: &Sink<F>,
+    change: Result<Notification, Error>,
+) {
+    // A panic of the handler is read off the fuse (`EndpointDeviceWatcher::panicked`).
     let _ = sink.fuse.run(|| {
         let mut handler = sink.handler.lock();
         (*handler)(change);
@@ -210,15 +219,15 @@ fn deliver<F: FnMut(Result<Change, Error>)>(sink: &Sink<F>, change: Result<Chang
 fn deliver_event<F, A>(
     sink: &Sink<F>,
     args: Ref<A>,
-    read: impl FnOnce(&A) -> Result<Change, Error>,
+    read: impl FnOnce(&A) -> Result<Notification, Error>,
 ) -> windows_core::Result<()>
 where
-    F: FnMut(Result<Change, Error>),
+    F: FnMut(Result<Notification, Error>),
     A: Type<A>,
 {
     let change = args.as_ref().map_or(
         Err(Error::Refused {
-            call: "event arguments",
+            operation: Operation::EventArguments,
         }),
         read,
     );
@@ -226,7 +235,7 @@ where
     Ok(())
 }
 
-impl Watcher {
+impl EndpointDeviceWatcher {
     /// Whether the change handler panicked. The panic was contained, and the handler is not
     /// called again.
     #[must_use]
@@ -235,7 +244,7 @@ impl Watcher {
     }
 }
 
-impl Drop for Watcher {
+impl Drop for EndpointDeviceWatcher {
     fn drop(&mut self) {
         // Failures are dropped on purpose, as in `Connection::close`: a drop has nothing left
         // to undo and must neither panic nor report. The handlers go first, so the stop's own
@@ -248,6 +257,6 @@ impl Drop for Watcher {
                 Token::Stopped(t) => self.watcher.RemoveStopped(t),
             };
         }
-        let _ = call!("Stop", self.watcher, Stop());
+        let _ = call!(Operation::Stop, self.watcher, Stop());
     }
 }

@@ -1,14 +1,14 @@
 //! The error every call here returns.
 
-use windows_sys::Win32::Media::Audio::{MIDIERR_STILLPLAYING, midiOutGetErrorTextW};
-use windows_sys::Win32::Media::{
-    MMSYSERR_ALLOCATED, MMSYSERR_BADDEVICEID, MMSYSERR_INVALHANDLE, MMSYSERR_NODRIVER,
-    MMSYSERR_NOERROR, MMSYSERR_NOMEM,
-};
+use windows_sys::Win32::Media::Audio::midiOutGetErrorTextW;
+use windows_sys::Win32::Media::MMSYSERR_NOERROR;
 
-/// The winmm call that failed or did not return.
+/// The winmm or Win32 function that failed, named as the OS names it.
+///
+/// A `midi*` function's code is an `MMRESULT` (the `MMSYSERR_*` and `MIDIERR_*`
+/// space); the others' is `GetLastError`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MmOperation {
+pub enum Operation {
     /// `midiInOpen`.
     MidiInOpen,
     /// `midiInPrepareHeader`.
@@ -31,11 +31,18 @@ pub enum MmOperation {
     MidiOutUnprepareHeader,
     /// `midiOutGetDevCaps`.
     MidiOutGetDevCaps,
+    /// `CreateEventW`.
+    CreateEvent,
+    /// `SetEvent`.
+    SetEvent,
+    /// `WaitForSingleObject`.
+    WaitForSingleObject,
 }
 
-impl std::fmt::Display for MmOperation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl Operation {
+    /// The function's name.
+    const fn name(self) -> &'static str {
+        match self {
             Self::MidiInOpen => "midiInOpen",
             Self::MidiInPrepareHeader => "midiInPrepareHeader",
             Self::MidiInAddBuffer => "midiInAddBuffer",
@@ -47,154 +54,53 @@ impl std::fmt::Display for MmOperation {
             Self::MidiOutPrepareHeader => "midiOutPrepareHeader",
             Self::MidiOutUnprepareHeader => "midiOutUnprepareHeader",
             Self::MidiOutGetDevCaps => "midiOutGetDevCaps",
-        })
-    }
-}
-
-/// Which way a port goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Direction {
-    /// A port that sends MIDI to this process.
-    Input,
-    /// A port this process sends MIDI to.
-    Output,
-}
-
-impl std::fmt::Display for Direction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Input => "input",
-            Self::Output => "output",
-        })
-    }
-}
-
-/// The Win32 or standard-library call that failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum OsOperation {
-    /// `CreateEventW`.
-    CreateEvent,
-    /// `SetEvent`.
-    SetEvent,
-    /// `WaitForSingleObject`.
-    WaitForSingleObject,
-    /// Starting the input's worker thread.
-    SpawnInputWorker,
-}
-
-impl std::fmt::Display for OsOperation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
             Self::CreateEvent => "CreateEventW",
             Self::SetEvent => "SetEvent",
             Self::WaitForSingleObject => "WaitForSingleObject",
-            Self::SpawnInputWorker => "spawn the input worker",
-        })
-    }
-}
-
-/// An `MMRESULT` a winmm call returned: the `MMSYSERR_*` and `MIDIERR_*` code
-/// space, which is not the Win32 `GetLastError` space. Its text is winmm's own
-/// for the code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
-pub enum MmResult {
-    /// `MMSYSERR_ALLOCATED`: another application holds the port.
-    #[error("{}", text(MMSYSERR_ALLOCATED))]
-    Allocated,
-    /// `MMSYSERR_BADDEVICEID`: the port is gone, or never was.
-    #[error("{}", text(MMSYSERR_BADDEVICEID))]
-    BadDeviceId,
-    /// `MIDIERR_STILLPLAYING`: a buffer is still queued with the driver.
-    #[error("{}", text(MIDIERR_STILLPLAYING))]
-    StillPlaying,
-    /// `MMSYSERR_NODRIVER`: the port's driver is gone.
-    #[error("{}", text(MMSYSERR_NODRIVER))]
-    NoDriver,
-    /// `MMSYSERR_NOMEM`: the driver could not allocate.
-    #[error("{}", text(MMSYSERR_NOMEM))]
-    NoMem,
-    /// `MMSYSERR_INVALHANDLE`: the handle names no open port.
-    #[error("{}", text(MMSYSERR_INVALHANDLE))]
-    InvalHandle,
-    /// A code with no named variant.
-    #[error("{}", text(*.0))]
-    Other(u32),
-}
-
-impl MmResult {
-    /// The `MMRESULT` this stands for; never `MMSYSERR_NOERROR`.
-    #[must_use]
-    pub const fn code(self) -> u32 {
-        match self {
-            Self::Allocated => MMSYSERR_ALLOCATED,
-            Self::BadDeviceId => MMSYSERR_BADDEVICEID,
-            Self::StillPlaying => MIDIERR_STILLPLAYING,
-            Self::NoDriver => MMSYSERR_NODRIVER,
-            Self::NoMem => MMSYSERR_NOMEM,
-            Self::InvalHandle => MMSYSERR_INVALHANDLE,
-            Self::Other(code) => code,
         }
     }
 
-    /// The variant for `code`, which is nonzero: a success is not an
-    /// `MmResult`, and `check` alone calls this, after it has ruled success out.
-    const fn from_code(code: u32) -> Self {
-        match code {
-            MMSYSERR_ALLOCATED => Self::Allocated,
-            MMSYSERR_BADDEVICEID => Self::BadDeviceId,
-            MIDIERR_STILLPLAYING => Self::StillPlaying,
-            MMSYSERR_NODRIVER => Self::NoDriver,
-            MMSYSERR_NOMEM => Self::NoMem,
-            MMSYSERR_INVALHANDLE => Self::InvalHandle,
-            other => Self::Other(other),
-        }
+    /// Whether the function's code is an `MMRESULT`, not a `GetLastError` code.
+    const fn returns_mmresult(self) -> bool {
+        !matches!(
+            self,
+            Self::CreateEvent | Self::SetEvent | Self::WaitForSingleObject
+        )
     }
 }
 
-/// How long winmm's error text may be, in UTF-16 units (`MAXERRORLENGTH`).
-const TEXT_UNITS: usize = 256;
-
-/// winmm's text for `code`, or the code when it has none.
-fn text(code: u32) -> String {
-    let mut buffer = [0u16; TEXT_UNITS];
-    // SAFETY: `buffer` is a live array of `TEXT_UNITS` units, which is the
-    // length passed; the call writes a NUL-terminated string into it.
-    let result = unsafe { midiOutGetErrorTextW(code, buffer.as_mut_ptr(), TEXT_UNITS as u32) };
-    if result != MMSYSERR_NOERROR {
-        return format!("code {code}");
+impl std::fmt::Display for Operation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
     }
-    let end = buffer.iter().position(|&c| c == 0).unwrap_or(TEXT_UNITS);
-    String::from_utf16_lossy(&buffer[..end])
 }
 
-/// What winmm did not do: a call that failed, or a message too long to send.
+/// What winmm did not do.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A winmm call returned a failure.
-    #[error("winmm error: {operation} failed")]
-    Call {
-        /// The call that failed.
-        operation: MmOperation,
-        /// The `MMRESULT` it returned.
-        source: MmResult,
-    },
-    /// A Win32 or standard-library call failed; `source` is its
-    /// `GetLastError` or the operating system's error.
-    #[error("winmm error: {operation} failed")]
+    /// A winmm or Win32 function failed. `code` is what the OS returned, cast
+    /// to `i32` as std does for a Windows error: an `MMRESULT` for a `midi*`
+    /// function, `GetLastError`'s value for the others. Its text is winmm's
+    /// own for an `MMRESULT` and the system's for a Win32 code.
+    #[error("winmm error: {operation} failed: {}", text(*operation, *code))]
     Os {
-        /// The call that failed.
-        operation: OsOperation,
-        /// What the operating system said.
-        source: std::io::Error,
+        /// The function that failed.
+        operation: Operation,
+        /// The code it returned.
+        code: i32,
     },
     /// The device at a listed port's position is no longer the one listed (or
     /// the driver reports none there): the list shifted between the listing
-    /// and the open.
-    #[error("winmm error: the {direction} port changed since it was listed")]
+    /// and the open. The binding checks this itself, before and after the
+    /// open, because winmm opens by position.
+    #[error("winmm error: the port changed since it was listed ({operation})")]
     PortMoved {
-        /// Which list shifted.
-        direction: Direction,
+        /// The open that found it: `midiInOpen` or `midiOutOpen`.
+        operation: Operation,
     },
+    /// The input's worker thread did not start.
+    #[error("winmm error: the input's worker thread did not start")]
+    Thread(#[source] std::io::Error),
     /// A System Exclusive message longer than a buffer winmm takes.
     #[error("winmm error: a message of {len} bytes is too long to send")]
     TooLong {
@@ -206,22 +112,67 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// The OS's code, as `std::io::Error::raw_os_error` gives it: an
+    /// `MMRESULT` or a `GetLastError` value cast to `i32` (see
+    /// [`Error::Os`]), and for a thread that did not start the code std read.
+    /// `None` for a failure the binding found itself.
+    #[must_use]
+    pub fn raw_os_error(&self) -> Option<i32> {
+        match self {
+            Self::Os { code, .. } => Some(*code),
+            Self::Thread(source) => source.raw_os_error(),
+            Self::PortMoved { .. } | Self::TooLong { .. } => None,
+        }
+    }
+
+    /// The function that failed, for [`Error::Os`].
+    #[must_use]
+    pub fn operation(&self) -> Option<Operation> {
+        match self {
+            Self::Os { operation, .. } | Self::PortMoved { operation } => Some(*operation),
+            Self::Thread(_) | Self::TooLong { .. } => None,
+        }
+    }
+}
+
+/// How long winmm's error text may be, in UTF-16 units (`MAXERRORLENGTH`).
+const TEXT_UNITS: usize = 256;
+
+/// The OS's text for `code` as `operation` returns it, or the code when it has
+/// none.
+fn text(operation: Operation, code: i32) -> String {
+    if !operation.returns_mmresult() {
+        return std::io::Error::from_raw_os_error(code).to_string();
+    }
+    let mut buffer = [0u16; TEXT_UNITS];
+    // SAFETY: `buffer` is a live array of `TEXT_UNITS` units, which is the
+    // length passed; the call writes a NUL-terminated string into it.
+    let result =
+        unsafe { midiOutGetErrorTextW(code as u32, buffer.as_mut_ptr(), TEXT_UNITS as u32) };
+    if result != MMSYSERR_NOERROR {
+        return format!("code {code}");
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(TEXT_UNITS);
+    String::from_utf16_lossy(&buffer[..end])
+}
+
 /// `Ok` for `MMSYSERR_NOERROR`, the failure of `operation` otherwise.
-pub(crate) fn check(operation: MmOperation, code: u32) -> Result<(), Error> {
+pub(crate) fn check(operation: Operation, code: u32) -> Result<(), Error> {
     if code == MMSYSERR_NOERROR {
         Ok(())
     } else {
-        Err(Error::Call {
+        Err(Error::Os {
             operation,
-            source: MmResult::from_code(code),
+            code: code as i32,
         })
     }
 }
 
 /// The calling thread's `GetLastError` as the failure of `operation`.
-pub(crate) fn last_os(operation: OsOperation) -> Error {
+pub(crate) fn last_os(operation: Operation) -> Error {
     Error::Os {
         operation,
-        source: std::io::Error::last_os_error(),
+        code: std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
     }
 }

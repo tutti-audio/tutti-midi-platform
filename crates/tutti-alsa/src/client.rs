@@ -4,7 +4,7 @@
 use std::ffi::CString;
 use std::os::raw::c_uint;
 
-use crate::error::{Error, Operation, Result, check};
+use crate::error::{Error, Operation, check};
 use crate::ports::ClientId;
 use crate::sys;
 
@@ -16,7 +16,7 @@ pub(crate) const EAGAIN: i32 = -11;
 /// # Errors
 ///
 /// [`Error::NulInName`] when `name` has a NUL, which a C string cannot hold.
-pub(crate) fn c_name(name: &str) -> Result<CString> {
+pub(crate) fn c_name(name: &str) -> Result<CString, Error> {
     CString::new(name).map_err(|source| Error::NulInName { source })
 }
 
@@ -80,7 +80,7 @@ impl Client {
     /// # Errors
     ///
     /// The step that failed, with alsa-lib's code.
-    pub fn open(name: &str, version: UmpVersion) -> Result<Self> {
+    pub fn open(name: &str, version: UmpVersion) -> Result<Self, Error> {
         let client = Self::open_plain(name)?;
         client.set_ump_version(version)?;
         // SAFETY: `client.seq` is open.
@@ -96,14 +96,14 @@ impl Client {
     /// # Errors
     ///
     /// `snd_seq_set_client_midi_version`'s code.
-    pub fn set_ump_version(&self, version: UmpVersion) -> Result<()> {
+    pub fn set_ump_version(&self, version: UmpVersion) -> Result<(), Error> {
         // SAFETY: `self.seq` is open.
         let rc = unsafe { sys::snd_seq_set_client_midi_version(self.seq, version.raw()) };
         check(rc, Operation::SetClientMidiVersion).map(drop)
     }
 
     /// `snd_seq_open` and the name: a client that is not yet a UMP client.
-    pub(crate) fn open_plain(name: &str) -> Result<Self> {
+    pub(crate) fn open_plain(name: &str) -> Result<Self, Error> {
         // `"hw"`, not `"default"`. The sequencer is a kernel device, and `hw`
         // addresses it directly; `default` routes through a config-file plugin
         // that, on at least Ubuntu, **cannot be opened non-blocking**: it
@@ -156,7 +156,7 @@ impl Client {
     /// # Errors
     ///
     /// The code of the descriptor query that failed.
-    pub fn poll_descriptors(&self) -> Result<Vec<libc::pollfd>> {
+    pub fn poll_descriptors(&self) -> Result<Vec<libc::pollfd>, Error> {
         let events = libc::POLLIN;
         // SAFETY: `self` is open.
         let rc = unsafe { sys::snd_seq_poll_descriptors_count(self.raw(), events) };
@@ -190,7 +190,7 @@ impl Client {
     /// # Errors
     ///
     /// [`Error::NulInName`] when `name` has a NUL.
-    pub fn rename(&self, name: &str) -> Result<()> {
+    pub fn rename(&self, name: &str) -> Result<(), Error> {
         let cname = c_name(name)?;
         // SAFETY: `self.seq` is open; `cname` outlives the call.
         unsafe { sys::snd_seq_set_client_name(self.seq, cname.as_ptr()) };

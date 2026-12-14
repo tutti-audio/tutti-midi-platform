@@ -99,7 +99,7 @@ impl Pair {
     fn next_legacy(&self) -> LegacyEvent {
         loop {
             match self.legacy.read_legacy_event().expect("a read") {
-                Read::Event(LegacyEvent::Announce(_) | LegacyEvent::Notice) => {}
+                Read::Event(LegacyEvent::Notification(_) | LegacyEvent::Other) => {}
                 Read::Event(event) => return event,
                 Read::Empty => assert!(
                     wait_input(&self.legacy),

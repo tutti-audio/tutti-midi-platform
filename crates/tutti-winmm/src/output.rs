@@ -24,7 +24,7 @@ fn word(bytes: Bytes) -> u32 {
 }
 
 #[cfg(windows)]
-pub use call::MidiOut;
+pub use call::Output;
 
 #[cfg(windows)]
 mod call {
@@ -43,14 +43,14 @@ mod call {
     use tutti_midi1::{MidiChannel, channel_voice, system};
 
     use super::{pack_channel_voice, pack_system};
-    use crate::error::{Error, MmOperation, MmResult, OsOperation, check, last_os};
+    use crate::error::{Error, Operation, check, last_os};
     use crate::ports::OutputPort;
 
-    /// An open output. Dropping it silences the port (which returns a queued SysEx
+    /// An open MIDI output: winmm's `HMIDIOUT`, from `midiOutOpen`. Dropping it silences the port (which returns a queued SysEx
     /// message), frees the message and closes the port, except when the driver does
     /// not give a header back (see [`long`](Self::long)): the port is then silenced
     /// and left open.
-    pub struct MidiOut {
+    pub struct Output {
         handle: HMIDIOUT,
         /// The auto-reset event the driver sets when it finishes a buffer
         /// (`CALLBACK_EVENT`): [`AsRawHandle`] hands it to a caller that waits for a SysEx message. Closed after the port,
@@ -90,16 +90,16 @@ mod call {
         }
     }
 
-    impl std::fmt::Debug for MidiOut {
+    impl std::fmt::Debug for Output {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("MidiOut").finish_non_exhaustive()
+            f.debug_struct("Output").finish_non_exhaustive()
         }
     }
 
     // SAFETY: a winmm handle names a driver object, and the event is a kernel
-    // object; neither is tied to the thread that made it. `MidiOut` is used from one
+    // object; neither is tied to the thread that made it. `Output` is used from one
     // thread at a time (it is not `Sync`).
-    unsafe impl Send for MidiOut {}
+    unsafe impl Send for Output {}
 
     /// An output opened but not yet known to be the listed device: dropping it
     /// closes the port and sends it nothing.
@@ -110,8 +110,8 @@ mod call {
 
     impl Unconfirmed {
         /// The open output, once the device behind it is confirmed.
-        fn confirm(self) -> MidiOut {
-            let out = MidiOut {
+        fn confirm(self) -> Output {
+            let out = Output {
                 handle: self.handle,
                 done: self.done,
                 pending: None,
@@ -136,7 +136,7 @@ mod call {
         }
     }
 
-    impl MidiOut {
+    impl Output {
         /// Opens `port`.
         ///
         /// winmm refuses a handle in the device interface query, so the open
@@ -150,16 +150,16 @@ mod call {
         /// # Errors
         ///
         /// [`Error::PortMoved`] when the device at the position is not the one
-        /// listed (checked before and after the open); otherwise `midiOutOpen`'s: [`MmResult::Allocated`](crate::MmResult::Allocated) when
+        /// listed (checked before and after the open); otherwise `midiOutOpen`'s: `MMSYSERR_ALLOCATED` when
         /// another application holds the port,
-        /// [`MmResult::BadDeviceId`](crate::MmResult::BadDeviceId) when it is gone.
+        /// `MMSYSERR_BADDEVICEID` when it is gone.
         pub fn open(port: &OutputPort) -> Result<Self, Error> {
             port.verify()?;
             // SAFETY: null security attributes and name; an auto-reset event that
             // starts unsignalled.
             let done = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
             if done.is_null() {
-                return Err(last_os(OsOperation::CreateEvent));
+                return Err(last_os(Operation::CreateEvent));
             }
             let mut handle: HMIDIOUT = std::ptr::null_mut();
             // SAFETY: `handle` is a live out-pointer; `done` is an open event, which
@@ -174,7 +174,7 @@ mod call {
                     CALLBACK_EVENT,
                 )
             };
-            if let Err(e) = check(MmOperation::MidiOutOpen, code) {
+            if let Err(e) = check(Operation::MidiOutOpen, code) {
                 // SAFETY: the open failed, so no port holds `done`; closed once.
                 unsafe { CloseHandle(done) };
                 return Err(e);
@@ -211,7 +211,7 @@ mod call {
         fn short(&mut self, packed: u32) -> Result<(), Error> {
             // SAFETY: `handle` is the open output.
             let code = unsafe { midiOutShortMsg(self.handle, packed) };
-            check(MmOperation::MidiOutShortMsg, code)
+            check(Operation::MidiOutShortMsg, code)
         }
 
         /// Queues a whole System Exclusive message of `payload`, framed by `0xF0`
@@ -224,7 +224,7 @@ mod call {
         /// # Errors
         ///
         /// [`Error::TooLong`] for a message past `u32::MAX` bytes, with nothing
-        /// sent; `MIDIERR_STILLPLAYING` ([`MmResult::StillPlaying`](crate::MmResult::StillPlaying))
+        /// sent; `MIDIERR_STILLPLAYING` (`Error::Os` with that code)
         /// from the unprepare of the previous message when the driver has not
         /// returned it yet, with nothing sent; otherwise the failing call.
         ///
@@ -239,9 +239,9 @@ mod call {
                 source,
             })?;
             if !self.long_returned()? {
-                return Err(Error::Call {
-                    operation: MmOperation::MidiOutUnprepareHeader,
-                    source: MmResult::StillPlaying,
+                return Err(Error::Os {
+                    operation: Operation::MidiOutUnprepareHeader,
+                    code: MIDIERR_STILLPLAYING as i32,
                 });
             }
             // The bytes and the header are raw allocations while the driver may own
@@ -256,13 +256,13 @@ mod call {
             // SAFETY: `header` is a live header whose `lpData` is a live buffer of
             // `dwBufferLength` bytes, both allocated above and not freed before the
             // driver is done with them.
-            let prepared = check(MmOperation::MidiOutPrepareHeader, unsafe {
+            let prepared = check(Operation::MidiOutPrepareHeader, unsafe {
                 midiOutPrepareHeader(self.handle, header, HEADER_SIZE)
             });
             let sent = prepared.and_then(|()| {
                 // SAFETY: the header is prepared and stays allocated until it is
                 // unprepared.
-                check(MmOperation::MidiOutLongMsg, unsafe {
+                check(Operation::MidiOutLongMsg, unsafe {
                     midiOutLongMsg(self.handle, header, HEADER_SIZE)
                 })
             });
@@ -315,22 +315,22 @@ mod call {
                     // never freed.
                     self.pending = None;
                     self.leaked = true;
-                    check(MmOperation::MidiOutUnprepareHeader, other).map(|()| false)
+                    check(Operation::MidiOutUnprepareHeader, other).map(|()| false)
                 }
             }
         }
     }
 
-    impl AsRawHandle for MidiOut {
+    impl AsRawHandle for Output {
         /// The auto-reset event the driver sets as it finishes each buffer, for a
-        /// caller that waits for [`long_returned`](MidiOut::long_returned). The
+        /// caller that waits for [`long_returned`](Output::long_returned). The
         /// output owns it: it is valid until the output is dropped.
         fn as_raw_handle(&self) -> RawHandle {
             self.done
         }
     }
 
-    impl Drop for MidiOut {
+    impl Drop for Output {
         fn drop(&mut self) {
             // SAFETY: `handle` is the open output, reset (all notes off); the reset
             // returns every buffer the driver holds.

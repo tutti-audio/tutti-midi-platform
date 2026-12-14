@@ -2,14 +2,14 @@
 //! changes.
 
 use crate::client::Client;
-use crate::error::Result;
+use crate::error::Error;
 use crate::ports::{Address, ClientId, PortId};
 use crate::sys;
 
 /// An announcement from the system announce port, with the client (and port)
 /// it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Announced {
+pub enum Notification {
     /// A client opened: its number.
     ClientStart(ClientId),
     /// A client closed: its number.
@@ -24,7 +24,7 @@ pub enum Announced {
     PortChange(Address),
 }
 
-impl Announced {
+impl Notification {
     /// What an event of type `kind` announces, if it says a client or port
     /// started, exited or changed. The event's data begins with `address`, the
     /// client (and port) it is about; one that is no address is no announcement.
@@ -50,7 +50,7 @@ impl Client {
     /// # Errors
     ///
     /// `snd_seq_connect_from`'s code.
-    pub fn connect_from_announce(&self, port: PortId) -> Result<()> {
+    pub fn connect_from_announce(&self, port: PortId) -> Result<(), Error> {
         self.connect_from(port, Address::ANNOUNCE)
     }
 }

@@ -3,12 +3,12 @@
 use tutti_ump::Ump;
 use windows_core::HSTRING;
 
-use crate::Error;
 use crate::call::{abi, call, statics};
 use crate::clock::{Clock, Frequency};
 use crate::input::Connection;
 use crate::sys::Windows::Devices::Midi2::{IMidiApiStatics, MidiApi};
 use crate::sys::Windows::Devices::Midi2::{IMidiSessionStatics, MidiSession};
+use crate::{Error, Operation};
 
 /// Starts the MIDI service if it is stopped and answers whether it is running.
 ///
@@ -18,7 +18,7 @@ use crate::sys::Windows::Devices::Midi2::{IMidiSessionStatics, MidiSession};
 /// service is disabled or the PC is in its Legacy API mode.
 pub fn ensure_service_available() -> Result<(), Error> {
     let api = statics::<MidiApi, IMidiApiStatics>()?;
-    if call!("EnsureServiceAvailable", api, EnsureServiceAvailable() -> bool)? {
+    if call!(Operation::EnsureServiceAvailable, api, EnsureServiceAvailable() -> bool)? {
         Ok(())
     } else {
         Err(Error::ServiceUnavailable)
@@ -40,7 +40,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// `Error::ApiMissing` when the API is not present, `Error::Call` when a read fails,
+    /// `Error::ApiMissing` when the API is not present, `Error::Os` when a read fails,
     /// `Error::Refused` when the service creates no session (it is not running) and
     /// `Error::Timestamp` for a clock that reports no frequency.
     pub fn create(name: &str) -> Result<Self, Error> {
@@ -48,9 +48,9 @@ impl Session {
         let statics = statics::<MidiSession, IMidiSessionStatics>()?;
         let name = HSTRING::from(name);
         let session =
-            call!("MidiSession.Create", statics, Create(abi(&name)) -> Option<MidiSession>)?
+            call!(Operation::MidiSessionCreate, statics, Create(abi(&name)) -> Option<MidiSession>)?
                 .ok_or(Error::Refused {
-                    call: "MidiSession.Create",
+                    operation: Operation::MidiSessionCreate,
                 })?;
         Ok(Self {
             session,
@@ -71,7 +71,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// `Error::ApiMissing` when the API is not present, `Error::Call` when the read fails.
+    /// `Error::ApiMissing` when the API is not present, `Error::Os` when the read fails.
     pub fn now(&self) -> Result<u64, Error> {
         self.clock.now()
     }
@@ -80,7 +80,7 @@ impl Session {
     /// `on_message` receives each message the endpoint sends: its timestamp, in ticks of the
     /// service's clock (see [`frequency`](Self::frequency)), and the message. A
     /// message the service delivered that cannot be read is the `Err` it receives in its
-    /// place (`Error::Call` for a failed read, `Error::NotAMessage` for a word count that is
+    /// place (`Error::Os` for a failed read, `Error::NotAMessage` for a word count that is
     /// not a whole message), so a caller counts each drop. It runs on a thread of the
     /// service, one message at a time; a panic out of it is contained at the handler's
     /// `extern` boundary and ends the delivery ([`Connection::panicked`]). `on_message` is dropped on
@@ -90,7 +90,7 @@ impl Session {
     /// # Errors
     ///
     /// `Error::Refused` when the service creates no connection (no such endpoint) or does
-    /// not open it, and `Error::Call` when the handler's registration fails.
+    /// not open it, and `Error::Os` when the handler's registration fails.
     pub fn connect<F>(&self, endpoint_id: &str, on_message: F) -> Result<Connection, Error>
     where
         F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
@@ -112,12 +112,12 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// `Error::Call` when the close fails; the session is closed as far as it can be.
+    /// `Error::Os` when the close fails; the session is closed as far as it can be.
     pub fn close(mut self) -> Result<(), Error> {
         self.closed = true;
         self.session
             .Close()
-            .map_err(crate::error::call("MidiSession.Close"))
+            .map_err(crate::error::call(Operation::MidiSessionClose))
     }
 }
 

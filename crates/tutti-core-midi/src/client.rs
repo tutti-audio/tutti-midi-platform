@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 mod coremidi {
     use crate::Notification;
-    use crate::error::{Error, Operation, OsStatus};
+    use crate::error::{Error, Operation};
     use core_foundation::base::TCFType;
     use core_foundation::runloop::CFRunLoop;
     use core_foundation::string::CFString;
@@ -30,7 +30,7 @@ mod coremidi {
     /// reference into CoreMIDI, whose objects are internally synchronised, and a shared
     /// reference to a count.
     #[derive(Clone, Copy, Debug)]
-    pub struct SharedClient {
+    pub struct Client {
         reference: MIDIClientRef,
         context: &'static Context,
     }
@@ -41,7 +41,7 @@ mod coremidi {
         }
     }
 
-    impl SharedClient {
+    impl Client {
         /// Creates a client named `name` with one `MIDIClientCreate` call, delivering each
         /// notification it receives to `on_notification`.
         ///
@@ -52,7 +52,7 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::Call`] with `MIDIClientCreate`'s status when it fails. CoreMIDI
+        /// [`Error::Os`] with `MIDIClientCreate`'s status when it fails. CoreMIDI
         /// fails it while the MIDI server is exiting; this call makes no second attempt.
         pub fn new<F>(name: &str, on_notification: F) -> Result<Self, Error>
         where
@@ -70,11 +70,11 @@ mod coremidi {
                     let context = unsafe { &*context };
                     Ok(Self { reference, context })
                 }
-                Err(status) => {
+                Err(error) => {
                     // SAFETY: no client was made, so CoreMIDI holds no reference to the
                     // context, which `Box::into_raw` made and nothing else freed.
                     drop(unsafe { Box::from_raw(context) });
-                    Err(Error::call(Operation::CreateClient, status))
+                    Err(error)
                 }
             }
         }
@@ -96,11 +96,11 @@ mod coremidi {
     /// One `MIDIClientCreate` call.
     ///
     /// A reference CoreMIDI wrote is a client that exists, whatever status came with
-    /// it ([`OsStatus::made`]): the caller then keeps `context` alive and never frees it.
-    fn create(name: &CFString, context: *mut Context) -> Result<MIDIClientRef, OsStatus> {
+    /// it ([`Error::made`]): the caller then keeps `context` alive and never frees it.
+    fn create(name: &CFString, context: *mut Context) -> Result<MIDIClientRef, Error> {
         let mut client: MIDIClientRef = 0;
         // SAFETY: `name` outlives the call and `client` is a valid out-pointer.
-        // `context` is a `Box<Context>` leaked by `SharedClient::new`, which `notify`
+        // `context` is a `Box<Context>` leaked by `Client::new`, which `notify`
         // reads as one. The caller frees it only when no client was made (`client == 0`
         // after this call), so `context` is live whenever CoreMIDI can call `notify`.
         let status = unsafe {
@@ -111,7 +111,7 @@ mod coremidi {
                 &mut client,
             )
         };
-        OsStatus::made(status, client)
+        Error::made(Operation::MIDIClientCreate, status, client)
     }
 
     /// The `MIDINotifyProc` of the client: reads the message and calls the closure
@@ -120,10 +120,10 @@ mod coremidi {
     /// # Safety
     ///
     /// CoreMIDI calls it with a `message` valid for the call and the `context` that
-    /// [`SharedClient::new`] made.
+    /// [`Client::new`] made.
     unsafe extern "C" fn notify(message: *const MIDINotification, context: *mut c_void) {
         // SAFETY: `message` is valid for the call (CoreMIDI's contract), and `context`
-        // is the leaked `Context` of `SharedClient::new`, never freed once a client
+        // is the leaked `Context` of `Client::new`, never freed once a client
         // holds it.
         let (message, context) = unsafe { (&*message, &*context.cast::<Context>()) };
         let notification = Notification::from_message_id(message.messageID);
@@ -134,11 +134,11 @@ mod coremidi {
 
     /// The client of a test process: made once, whichever test needs it first.
     #[cfg(test)]
-    pub(crate) fn test_client() -> SharedClient {
+    pub(crate) fn test_client() -> Client {
         use std::sync::OnceLock;
-        static CLIENT: OnceLock<Result<SharedClient, Error>> = OnceLock::new();
+        static CLIENT: OnceLock<Result<Client, Error>> = OnceLock::new();
         *CLIENT
-            .get_or_init(|| SharedClient::new("tutti-core-midi-test", |_| {}))
+            .get_or_init(|| Client::new("tutti-core-midi-test", |_| {}))
             .as_ref()
             .expect("CoreMIDI client")
     }
@@ -147,7 +147,7 @@ mod coremidi {
     /// notifications arrive.
     ///
     /// CoreMIDI sends a client's notifications to the run loop of the thread that
-    /// created the process's first client ([`SharedClient::new`](crate::SharedClient::new)),
+    /// created the process's first client ([`Client::new`](crate::Client::new)),
     /// and only while that thread runs the loop. The call returns when the loop is
     /// stopped, which nothing here does, and at once when the loop has no source or
     /// timer: a thread that did not create the process's first client has none.

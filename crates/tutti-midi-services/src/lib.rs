@@ -10,23 +10,23 @@
 //!
 //! The OS API is `Windows.Devices.Midi2` (Windows MIDI Services). Its units are UMP words
 //! and `QueryPerformanceCounter` ticks. The service calls back on its own threads: the
-//! message handler of a `Connection` and the change handler of a `Watcher` each run one call
+//! message handler of a `Connection` and the change handler of an `EndpointDeviceWatcher` each run one call
 //! at a time on a thread of the service. The crate starts no thread.
 //!
 //! Off Windows only the OS-free parts build, for their tests: the timestamp arithmetic
-//! (`clock.rs`) and the reading of an endpoint's declared numbers (`endpoint_info.rs`).
+//! (`clock.rs`) and the reading of an endpoint's Endpoint Info and Function Block Info numbers (`endpoint_info.rs`).
 //!
 //! ## What is here
 //!
 //! | | |
 //! |---|---|
 //! | `ensure_service_available` | starts the MIDI service if it is stopped and answers whether it is running: `Error::ServiceUnavailable` when it is not, `Error::ApiMissing` when the API itself is not present |
-//! | `endpoints`, `Endpoint`, `Loopback` | the endpoints the service lists now with their device id and name, which of the two diagnostic loopback endpoints (A, B) one is, and what each declares |
-//! | `Declared`, `Block` | what an endpoint declares: its Endpoint Info, its Function Blocks and the protocol the service and the endpoint agreed on, read as `tutti-ump`'s fields; a number outside a field's table is kept as the reserved raw |
+//! | `endpoints`, `Endpoint`, `Loopback` | the endpoints the service lists now with their device id and name, which of the two diagnostic loopback endpoints (A, B) one is, and what each declares (`Endpoint::info`) |
+//! | `EndpointInfo`, `FunctionBlockInfo` | what an endpoint declares, as its Endpoint Info Notification and Function Block Info Notifications (M2-104) report it: its Endpoint Info, its Function Blocks and the protocol the service and the endpoint agreed on, read as `tutti-ump`'s fields; a number outside a field's table is kept as the reserved raw |
 //! | `Session` | the app's session with the service, closed by `close` or by dropping it |
-//! | `Connection` | an open connection to an endpoint, made by `Session::connect` (or `Session::connect_send_only`, which registers no handler): `send` a `Ump` now or at a timestamp in ticks, and a callback that receives each `Ump` with its timestamp, or the `Error` that kept a message from being read, on the service's thread; `close`, or dropping it, removes the handler and disconnects it, and a closed connection refuses a send with `Error::Closed` |
-//! | `Watcher`, `Change` | the service's endpoint list followed: each endpoint added, removed or updated, on the service's thread, and the watcher stopping on its own as an `Error`; dropping it removes its handlers and stops it |
-//! | `Error` | the named causes: the API missing, the service unavailable, a call that failed or was refused, a closed connection, a full buffer, a time that is not a timestamp or is further ahead than the service schedules, a message that is not whole, a watcher that stopped |
+//! | `Connection` | the service's `MidiEndpointConnection`, one object that both receives and sends, so one type: an open connection to an endpoint, made by `Session::connect` (or `Session::connect_send_only`, which registers no handler): `send` a `Ump` now or at a timestamp in ticks, and a callback that receives each `Ump` with its timestamp, or the `Error` that kept a message from being read, on the service's thread; `close`, or dropping it, removes the handler and disconnects it, and a closed connection refuses a send with `Error::Closed` |
+//! | `EndpointDeviceWatcher`, `Notification` | the service's `MidiEndpointDeviceWatcher` and the device changes it reports: each endpoint added, removed or updated, on the service's thread, and the watcher stopping on its own as an `Error`; dropping it removes its handlers and stops it |
+//! | `Error`, `Operation` | the named causes, with `Error::raw_os_error` giving the `HRESULT`: the API missing, the service unavailable, a call (an `Operation`, named by the WinRT member) that failed or was refused, a closed connection, a full buffer, a time that is not a timestamp or is further ahead than the service schedules, a message that is not whole, a watcher that stopped |
 //!
 //! The bindings in `sys.rs` are generated from the API's metadata by
 //! `regenerate-bindings.sh`. Each `unsafe` block here carries one `// SAFETY:`
@@ -81,12 +81,12 @@ pub use client::{Session, ensure_service_available};
 #[cfg(windows)]
 pub use clock::Frequency;
 #[cfg(windows)]
-pub use endpoint_info::{Block, Declared};
+pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 #[cfg(windows)]
-pub use error::Error;
+pub use error::{Error, Operation};
 #[cfg(windows)]
 pub use input::Connection;
 #[cfg(windows)]
-pub use notification::{Change, Watcher};
+pub use notification::{EndpointDeviceWatcher, Notification};
 #[cfg(windows)]
 pub use ports::{Endpoint, Loopback, endpoints};

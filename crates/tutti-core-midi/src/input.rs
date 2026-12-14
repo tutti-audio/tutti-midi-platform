@@ -2,9 +2,9 @@
 
 #[cfg(target_os = "macos")]
 mod coremidi {
-    use crate::client::SharedClient;
+    use crate::client::Client;
     use crate::clock::Timebase;
-    use crate::error::{Error, Operation, OsStatus};
+    use crate::error::{Error, Operation};
     use crate::ports::{Endpoint, Source};
     use crate::virtual_endpoint::protocol_id;
     use block2::RcBlock;
@@ -24,9 +24,10 @@ mod coremidi {
     use tutti_ump::stream::Protocol;
     use tutti_ump::{Ump, packets as split_stream};
 
-    /// A CoreMIDI input port connected to one source, in the UMP protocol it was
+    /// A CoreMIDI input port (`MIDIPortRef` made by `MIDIInputPortCreateWithProtocol`)
+    /// connected to one source, in the UMP protocol it was
     /// created with. Every UMP message the source sends is handed to the callback given
-    /// at creation, on CoreMIDI's delivery thread, as an [`UmpDestination`](crate::UmpDestination)
+    /// at creation, on CoreMIDI's delivery thread, as a [`VirtualDestination`](crate::VirtualDestination)
     /// hands it: one call per message of each packet, in order, with its packet's time
     /// since the host clock's origin, or `None` for a packet sent with no time. Each
     /// delivered list first makes a state with `new_list`, which every message of the
@@ -41,38 +42,38 @@ mod coremidi {
     /// port's block is never freed, so a call CoreMIDI still has in flight after the
     /// drop finds no callback: each port keeps a few dozen bytes for the life of the
     /// process.
-    pub struct InputPort {
+    pub struct Input {
         port: MIDIPortRef,
         // Dropped after `port` is disposed (see `Drop`).
         receiver: Receiver,
     }
 
-    impl fmt::Debug for InputPort {
+    impl fmt::Debug for Input {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("InputPort")
+            f.debug_struct("Input")
                 .field("port", &self.port)
                 .finish_non_exhaustive()
         }
     }
 
-    impl InputPort {
+    impl Input {
         /// Creates a port named `name` on `client` that receives UMP in `protocol` and
         /// connects it to `source`; `new_list` makes the state of each delivered list
         /// and `on_ump` gets it with each message of the list.
         ///
         /// # Errors
         ///
-        /// [`Error::Call`]
+        /// [`Error::Os`]
         /// when CoreMIDI refuses the port or the connection (the source went away).
         ///
         /// Only a source connects; a destination is another type:
         ///
         /// ```compile_fail,E0308
-        /// use tutti_core_midi::{Destination, Endpoint, InputPort, SharedClient};
+        /// use tutti_core_midi::{Destination, Endpoint, Input, Client};
         /// use tutti_ump::stream::Protocol;
         ///
-        /// fn connect_to_a_destination(client: SharedClient, destination: &Endpoint<Destination>) {
-        ///     let _ = InputPort::connect(
+        /// fn connect_to_a_destination(client: Client, destination: &Endpoint<Destination>) {
+        ///     let _ = Input::connect(
         ///         client,
         ///         "in",
         ///         Protocol::Midi2,
@@ -83,7 +84,7 @@ mod coremidi {
         /// }
         /// ```
         pub fn connect<S, N, F>(
-            client: SharedClient,
+            client: Client,
             name: &str,
             protocol: Protocol,
             source: &Endpoint<Source>,
@@ -120,8 +121,7 @@ mod coremidi {
                     receiver.block(),
                 )
             };
-            OsStatus::check(status)
-                .map_err(|status| Error::call(Operation::CreateInputPort, status))?;
+            Error::check(Operation::MIDIInputPortCreateWithProtocol, status)?;
             // From here a failure drops the port, which disposes it.
             let port = Self { port, receiver };
             // SAFETY: `port.port` is the live port created above and `source.reference()`
@@ -129,8 +129,7 @@ mod coremidi {
             // error status. The reference constant is null: the block never reads it.
             let status =
                 unsafe { MIDIPortConnectSource(port.port, source.reference(), ptr::null_mut()) };
-            OsStatus::check(status)
-                .map_err(|status| Error::call(Operation::ConnectSource, status))?;
+            Error::check(Operation::MIDIPortConnectSource, status)?;
             Ok(port)
         }
 
@@ -148,7 +147,7 @@ mod coremidi {
         }
     }
 
-    impl Drop for InputPort {
+    impl Drop for Input {
         fn drop(&mut self) {
             // SAFETY: the port is ours, created in `connect` and disposed once, which
             // also disconnects it. The receiver, dropped after this, then empties the

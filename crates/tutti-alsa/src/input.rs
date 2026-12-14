@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use crate::client::{Client, EAGAIN};
-use crate::error::{Operation, Result, check};
-use crate::notification::Announced;
+use crate::error::{Error, Operation, check};
+use crate::notification::Notification;
 use crate::sys;
 use tutti_ump::Ump;
 
@@ -30,10 +30,10 @@ pub enum Event {
         stamp: Option<Duration>,
     },
     /// What the system announce port says.
-    Announce(Announced),
+    Notification(Notification),
     /// Any other event: the sequencer's own notice (a port subscribed to, an
     /// Endpoint changed). Its words are not a message and are not given.
-    Notice,
+    Other,
 }
 
 impl Event {
@@ -51,11 +51,11 @@ impl Event {
                 };
             }
         }
-        Announced::of(
+        Notification::of(
             ev.type_,
             [ev.ump[0].to_ne_bytes()[0], ev.ump[0].to_ne_bytes()[1]],
         )
-        .map_or(Self::Notice, Self::Announce)
+        .map_or(Self::Other, Self::Notification)
     }
 }
 
@@ -67,7 +67,7 @@ impl Client {
     ///
     /// `snd_seq_ump_event_input`'s code for anything but an empty queue, an
     /// overrun among them.
-    pub fn read_event(&self) -> Result<Read> {
+    pub fn read_event(&self) -> Result<Read, Error> {
         loop {
             let mut ev: *mut sys::snd_seq_ump_event_t = std::ptr::null_mut();
             // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
@@ -109,27 +109,27 @@ mod tests {
     fn an_announcement_names_its_client_and_port() {
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_START, 130, 9),
-            Event::Announce(Announced::ClientStart(ClientId::of(130)))
+            Event::Notification(Notification::ClientStart(ClientId::of(130)))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_START, 130, 9),
-            Event::Announce(Announced::PortStart(Address::of(130, 9)))
+            Event::Notification(Notification::PortStart(Address::of(130, 9)))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_EXIT, 4, 1),
-            Event::Announce(Announced::PortExit(Address::of(4, 1)))
+            Event::Notification(Notification::PortExit(Address::of(4, 1)))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_CHANGE, 4, 0),
-            Event::Announce(Announced::ClientChange(ClientId::of(4)))
+            Event::Notification(Notification::ClientChange(ClientId::of(4)))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_EXIT, 4, 0),
-            Event::Announce(Announced::ClientExit(ClientId::of(4)))
+            Event::Notification(Notification::ClientExit(ClientId::of(4)))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_CHANGE, 4, 2),
-            Event::Announce(Announced::PortChange(Address::of(4, 2)))
+            Event::Notification(Notification::PortChange(Address::of(4, 2)))
         );
     }
 
@@ -137,20 +137,17 @@ mod tests {
     /// holds, and a notice carries no words to read as music.
     #[test]
     fn another_event_is_a_notice_never_a_message() {
-        assert_eq!(event(sys::SND_SEQ_EVENT_NOTEON, 130, 9), Event::Notice);
-        assert_eq!(event(66, 130, 9), Event::Notice);
+        assert_eq!(event(sys::SND_SEQ_EVENT_NOTEON, 130, 9), Event::Other);
+        assert_eq!(event(66, 130, 9), Event::Other);
         // An announcement whose bytes are no client or port says nothing.
-        assert_eq!(
-            event(sys::SND_SEQ_EVENT_PORT_START, 255, 255),
-            Event::Notice
-        );
-        assert_eq!(event(sys::SND_SEQ_EVENT_PORT_START, 5, 254), Event::Notice);
+        assert_eq!(event(sys::SND_SEQ_EVENT_PORT_START, 255, 255), Event::Other);
+        assert_eq!(event(sys::SND_SEQ_EVENT_PORT_START, 5, 254), Event::Other);
         for kind in [
             sys::SND_SEQ_EVENT_CLIENT_START,
             sys::SND_SEQ_EVENT_CLIENT_EXIT,
             sys::SND_SEQ_EVENT_CLIENT_CHANGE,
         ] {
-            assert_eq!(event(kind, 192, 0), Event::Notice, "{kind}");
+            assert_eq!(event(kind, 192, 0), Event::Other, "{kind}");
         }
     }
 

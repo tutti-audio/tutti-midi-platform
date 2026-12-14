@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 use crate::client::{Client, c_name};
-use crate::endpoint_info::UmpEndpoint;
+use crate::endpoint_info::EndpointInfo;
 use crate::error::{Error, Operation, check};
 use crate::sys;
 
@@ -296,7 +296,7 @@ pub struct PortEntry {
     /// The client's UMP Endpoint, when the sequencer has one: a genuine UMP
     /// endpoint rather than a legacy client reached through the kernel's
     /// converter. The same record, shared, for every port of a client.
-    pub ump: Option<Arc<UmpEndpoint>>,
+    pub ump: Option<Arc<EndpointInfo>>,
 }
 
 /// What [`Client::list_ports`] found.
@@ -332,7 +332,7 @@ fn owned(ptr: *const c_char) -> Option<String> {
 pub(crate) struct PortRecord(NonNull<sys::snd_seq_port_info_t>);
 
 impl PortRecord {
-    pub(crate) fn new() -> crate::error::Result<Self> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_port_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_seq_port_info_malloc(&mut ptr) };
@@ -358,7 +358,7 @@ impl Drop for PortRecord {
 pub(crate) struct ClientRecord(NonNull<sys::snd_seq_client_info_t>);
 
 impl ClientRecord {
-    pub(crate) fn new() -> crate::error::Result<Self> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_client_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_seq_client_info_malloc(&mut ptr) };
@@ -425,7 +425,7 @@ impl Client {
                 sys::snd_seq_port_info_set_client(pinfo.as_ptr(), client);
                 sys::snd_seq_port_info_set_port(pinfo.as_ptr(), -1);
             }
-            let mut ump: Option<Option<Arc<UmpEndpoint>>> = None;
+            let mut ump: Option<Option<Arc<EndpointInfo>>> = None;
             loop {
                 // SAFETY: `seq` is open and `pinfo` is a live record.
                 let rc = unsafe { sys::snd_seq_query_next_port(seq, pinfo.as_ptr()) };
@@ -451,7 +451,7 @@ impl Client {
                 let name = owned(unsafe { sys::snd_seq_port_info_get_name(pinfo.as_ptr()) })
                     .unwrap_or_else(|| format!("Port {port}"));
                 if ump.is_none() {
-                    match self.ump_endpoint(address.client()) {
+                    match self.endpoint_info(address.client()) {
                         Ok(endpoint) => ump = Some(endpoint.map(Arc::new)),
                         // Not knowing a port's Endpoint is not a legacy port: the
                         // client's ports are left out and the look is short.
@@ -479,12 +479,7 @@ impl Client {
     ///
     /// `snd_seq_create_simple_port`'s code, or [`Error::Number`] for a number
     /// that is no port.
-    pub fn open_port(
-        &self,
-        name: &str,
-        caps: PortCaps,
-        kind: PortKind,
-    ) -> crate::error::Result<PortId> {
+    pub fn open_port(&self, name: &str, caps: PortCaps, kind: PortKind) -> Result<PortId, Error> {
         let cname = c_name(name)?;
         // SAFETY: `self.raw()` is open; `cname` outlives the call.
         let rc = unsafe {
@@ -499,7 +494,7 @@ impl Client {
     /// # Errors
     ///
     /// `snd_seq_connect_from`'s code: the address is not one that exists.
-    pub fn connect_from(&self, port: PortId, source: Address) -> crate::error::Result<()> {
+    pub fn connect_from(&self, port: PortId, source: Address) -> Result<(), Error> {
         // SAFETY: `self.raw()` is open; the arguments are plain integers the
         // sequencer validates.
         let rc = unsafe {
@@ -518,7 +513,7 @@ impl Client {
     /// # Errors
     ///
     /// `snd_seq_connect_to`'s code: the address is not one that exists.
-    pub fn connect_to(&self, port: PortId, dest: Address) -> crate::error::Result<()> {
+    pub fn connect_to(&self, port: PortId, dest: Address) -> Result<(), Error> {
         // SAFETY: `self.raw()` is open; the arguments are plain integers the
         // sequencer validates.
         let rc = unsafe {
@@ -538,7 +533,7 @@ impl Client {
         &self,
         port: PortId,
         edit: impl FnOnce(*mut sys::snd_seq_port_info_t),
-    ) -> crate::error::Result<()> {
+    ) -> Result<(), Error> {
         let info = PortRecord::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record.
         let rc =
@@ -557,7 +552,7 @@ impl Client {
     /// # Errors
     ///
     /// The code of the call that failed.
-    pub fn set_port_caps(&self, port: PortId, caps: PortCaps) -> crate::error::Result<()> {
+    pub fn set_port_caps(&self, port: PortId, caps: PortCaps) -> Result<(), Error> {
         self.edit_port(port, |info| {
             // SAFETY: `info` is a live record, filled from this client's port.
             unsafe { sys::snd_seq_port_info_set_capability(info, caps.bits()) };

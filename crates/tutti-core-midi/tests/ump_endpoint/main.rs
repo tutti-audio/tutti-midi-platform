@@ -1,6 +1,6 @@
-//! `UmpEndpoint` publishes the Function Blocks it is created with.
+//! `VirtualEndpoint` publishes the Function Blocks it is created with.
 //!
-//! An `UmpEndpoint` is a main-thread object (Apple documents every use of a
+//! An `VirtualEndpoint` is a main-thread object (Apple documents every use of a
 //! `MIDIUMPMutableEndpoint` as main-thread only), so this target sets
 //! `harness = false` and owns `main`, which is the process's main thread; the
 //! default harness would run each case on a worker thread. nextest runs each case
@@ -8,7 +8,7 @@
 //! the manager's list is the one it first took, so nothing reads it before the
 //! endpoint exists, and the process has one CoreMIDI client.
 //!
-//! Each case that reads CoreMIDI's own listing of UMP Endpoints (`ump_endpoints`)
+//! Each case that reads CoreMIDI's own listing of UMP Endpoints (`endpoints`)
 //! reads it as another app would. The class exists from macOS 15: a case creates
 //! the endpoint on 15 or later and asserts the refusal by name before it.
 

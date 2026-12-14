@@ -119,25 +119,20 @@ impl std::fmt::Display for Operation {
 /// What alsa-lib did not do: a call that returned a negative code, an id that
 /// is not an address, or a record it said it made and did not.
 ///
-/// alsa-lib reports failure as a negated code. Nearly all are `errno` values,
-/// which `source` carries and prints; the few that are alsa-lib's own
-/// (`SND_ERROR_*`, from 500000: `snd_seq_open` answers
-/// `SND_ERROR_INCOMPATIBLE_VERSION` (500000) for a kernel with another sequencer
-/// protocol) are not `errno`s and have no OS text, so [`errno`](Self::errno)
-/// hands back the raw code either way and `source` prints those as an unknown
-/// OS error.
-///
-/// `Display` names the call alone; the OS error is the
-/// [`source`](std::error::Error::source), so print the chain to show both.
+/// alsa-lib reports failure as a negated code. Nearly all are negated `errno`
+/// values; the few that are alsa-lib's own (`SND_ERROR_*`, from 500000:
+/// `snd_seq_open` answers `SND_ERROR_INCOMPATIBLE_VERSION` (-500000) for a kernel
+/// with another sequencer protocol) are not `errno`s and have no OS text.
+/// [`raw_os_error`](Self::raw_os_error) hands back the code either way.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// An alsa-lib call returned a negative code.
-    #[error("ALSA {operation} failed")]
+    #[error("ALSA {operation} failed: {}", std::io::Error::from_raw_os_error(.code.saturating_neg()))]
     Call {
         /// The alsa-lib function that failed.
         operation: Operation,
-        /// The code, as the OS error it names.
-        source: std::io::Error,
+        /// The code it returned: a negative errno, or one of alsa-lib's own.
+        code: i32,
     },
     /// A client, port or queue id from alsa-lib that is no address byte, which
     /// is what a sequencer address holds.
@@ -206,17 +201,14 @@ pub enum Error {
     NoQueueTime,
 }
 
-/// What this crate's calls return.
-pub type Result<T> = std::result::Result<T, Error>;
-
 impl Error {
-    /// The code a failed call returned, made positive: an `errno` or, for a few
-    /// alsa-lib failures, one of alsa-lib's own codes. `None` for a failure
-    /// that came from no call.
+    /// The code a failed call returned, as alsa-lib gives it: a negative `errno`
+    /// or, for a few failures, one of alsa-lib's own negative codes. `None` for
+    /// a failure that came from no call.
     #[must_use]
-    pub fn errno(&self) -> Option<i32> {
+    pub fn raw_os_error(&self) -> Option<i32> {
         match self {
-            Self::Call { source, .. } => source.raw_os_error(),
+            Self::Call { code, .. } => Some(*code),
             _ => None,
         }
     }
@@ -225,7 +217,7 @@ impl Error {
     /// to a destination with no room, or a read with nothing queued.
     #[must_use]
     pub fn would_block(&self) -> bool {
-        self.errno() == Some(-crate::client::EAGAIN)
+        self.raw_os_error() == Some(crate::client::EAGAIN)
     }
 }
 
@@ -234,17 +226,14 @@ impl Error {
 /// # Errors
 ///
 /// [`Error::Address`] when `id` does not fit a byte.
-pub(crate) fn address_byte(what: &'static str, id: i32) -> Result<u8> {
+pub(crate) fn address_byte(what: &'static str, id: i32) -> Result<u8, Error> {
     u8::try_from(id).map_err(|source| Error::Address { what, id, source })
 }
 
 /// A return code as a result: failure is negative, anything else is the value.
-pub(crate) fn check(code: i32, operation: Operation) -> Result<i32> {
+pub(crate) fn check(code: i32, operation: Operation) -> Result<i32, Error> {
     if code < 0 {
-        Err(Error::Call {
-            operation,
-            source: std::io::Error::from_raw_os_error(code.saturating_neg()),
-        })
+        Err(Error::Call { operation, code })
     } else {
         Ok(code)
     }
@@ -264,10 +253,12 @@ mod tests {
         let failed = check(-2, Operation::Open).unwrap_err();
         assert!(matches!(
             &failed,
-            Error::Call { operation: Operation::Open, source }
-                if source.kind() == std::io::ErrorKind::NotFound
+            Error::Call {
+                operation: Operation::Open,
+                code: -2
+            }
         ));
-        assert_eq!(failed.errno(), Some(2));
+        assert_eq!(failed.raw_os_error(), Some(-2));
         assert_eq!(check(0, Operation::Open).unwrap(), 0);
         assert_eq!(check(7, Operation::Open).unwrap(), 7);
     }
@@ -284,18 +275,20 @@ mod tests {
         assert_eq!(
             check(-SND_ERROR_INCOMPATIBLE_VERSION, Operation::Open)
                 .unwrap_err()
-                .errno(),
-            Some(SND_ERROR_INCOMPATIBLE_VERSION)
+                .raw_os_error(),
+            Some(-SND_ERROR_INCOMPATIBLE_VERSION)
         );
     }
 
     #[test]
-    fn a_call_error_names_the_function_and_its_source_is_the_os_error() {
-        use std::error::Error as _;
+    fn a_call_error_names_the_function_and_the_os_text() {
         let failed = check(-2, Operation::CreateSimplePort).unwrap_err();
-        assert_eq!(failed.to_string(), "ALSA snd_seq_create_simple_port failed");
-        let source = failed.source().expect("the OS error is the source");
-        assert!(source.to_string().contains("No such file"));
+        let text = failed.to_string();
+        assert!(
+            text.starts_with("ALSA snd_seq_create_simple_port failed: "),
+            "{text}"
+        );
+        assert!(text.contains("No such file"), "{text}");
     }
 
     #[test]

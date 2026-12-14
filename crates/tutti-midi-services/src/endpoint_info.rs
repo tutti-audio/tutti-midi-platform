@@ -7,12 +7,13 @@
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::{Info, UserInterfaceHint};
 use tutti_ump::reserved::MaybeReserved;
-use tutti_ump::stream::{EndpointInfo, Protocol, UmpVersion};
+use tutti_ump::stream::{self, Protocol, UmpVersion};
 use tutti_ump::sysex8::MaxStreams;
 
-/// One Function Block an endpoint declares: its fields and its name.
+/// One Function Block an endpoint declares, as its Function Block Info Notification
+/// (M2-104 §7.1.8) reports it: its fields and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Block {
+pub struct FunctionBlockInfo {
     /// The block's fields, its number included.
     pub info: Info,
     /// Its name, if it has one.
@@ -21,7 +22,7 @@ pub struct Block {
 
 /// One Function Block as the service's properties give it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PlatformBlock {
+pub(crate) struct PlatformFunctionBlockInfo {
     pub(crate) number: u8,
     /// Empty for a block with no name.
     pub(crate) name: String,
@@ -38,7 +39,7 @@ pub(crate) struct PlatformBlock {
 
 /// The endpoint's declared info as the service's properties give it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlatformInfo {
+pub(crate) struct PlatformEndpointInfo {
     pub(crate) midi1: bool,
     pub(crate) midi2: bool,
     pub(crate) rx_jr: bool,
@@ -49,17 +50,18 @@ pub(crate) struct PlatformInfo {
     pub(crate) version_minor: u8,
 }
 
-/// What the service declares of an endpoint: its Endpoint Info and its Function Blocks.
+/// What the service declares of an endpoint: its Endpoint Info Notification (M2-104 §7.1.2),
+/// its Function Block Info Notifications and the protocol agreed.
 ///
 /// An endpoint whose discovery has not completed declares what the service defaulted from
 /// its transport, and no blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Declared {
+pub struct EndpointInfo {
     /// The protocols it supports, its JR Timestamp capabilities, its UMP version and how
     /// many Function Blocks it declares.
-    pub info: EndpointInfo,
+    pub info: stream::EndpointInfo,
     /// The Function Blocks it declares, in the service's order.
-    pub blocks: Vec<Block>,
+    pub blocks: Vec<FunctionBlockInfo>,
     /// The protocol the service and the endpoint agreed on, filled in by MIDI 2.0 protocol
     /// negotiation. `None` when they have agreed on none (yet), which is neither MIDI 1.0 nor
     /// MIDI 2.0.
@@ -68,8 +70,8 @@ pub struct Declared {
 
 /// The Endpoint Info Notification `info` reads as. A count of Function Blocks above 32
 /// saturates to the most the field holds, as a count read from ALSA does.
-pub(crate) fn endpoint_info(info: &PlatformInfo) -> EndpointInfo {
-    EndpointInfo {
+pub(crate) fn endpoint_info(info: &PlatformEndpointInfo) -> stream::EndpointInfo {
+    stream::EndpointInfo {
         version: UmpVersion {
             major: info.version_major,
             minor: info.version_minor,
@@ -105,7 +107,7 @@ fn byte(value: i32) -> u8 {
 
 /// The Function Block `block` reads as, its name `None` when empty. The UI hint is the two
 /// bits the wire carries, so the bits above them are not part of it.
-pub(crate) fn function_block(block: &PlatformBlock) -> Block {
+pub(crate) fn function_block(block: &PlatformFunctionBlockInfo) -> FunctionBlockInfo {
     let user_interface_hint = match block.ui_hint.cast_unsigned() & 0x3 {
         0 => UserInterfaceHint::Unknown,
         1 => UserInterfaceHint::Receiver,
@@ -114,7 +116,7 @@ pub(crate) fn function_block(block: &PlatformBlock) -> Block {
     };
     // `0` is no MIDI 1.0 port and no MIDI-CI version; any other number is the field's
     // value, or its reserved raw.
-    Block {
+    FunctionBlockInfo {
         info: Info {
             active: block.active,
             number: MaybeReserved::from_raw(block.number),
@@ -147,8 +149,8 @@ mod tests {
     /// `MidiFunctionBlockUIHint`: the UI hint field's sender.
     const UI_HINT_SENDER: i32 = 2;
 
-    fn info() -> PlatformInfo {
-        PlatformInfo {
+    fn info() -> PlatformEndpointInfo {
+        PlatformEndpointInfo {
             midi1: false,
             midi2: false,
             rx_jr: false,
@@ -160,8 +162,8 @@ mod tests {
         }
     }
 
-    fn block() -> PlatformBlock {
-        PlatformBlock {
+    fn block() -> PlatformFunctionBlockInfo {
+        PlatformFunctionBlockInfo {
             number: 0,
             name: String::new(),
             active: true,
@@ -179,7 +181,7 @@ mod tests {
     /// Notification's flag of the same name, and the version and count are its bytes.
     #[test]
     fn each_endpoint_info_flag_is_the_notifications_flag_of_its_name() {
-        let read = endpoint_info(&PlatformInfo {
+        let read = endpoint_info(&PlatformEndpointInfo {
             midi1: true,
             midi2: false,
             rx_jr: true,
@@ -191,7 +193,7 @@ mod tests {
         });
         assert_eq!(
             read,
-            EndpointInfo {
+            stream::EndpointInfo {
                 version: UmpVersion { major: 1, minor: 1 },
                 static_function_blocks: true,
                 number_of_function_blocks: MaybeReserved::Value(Count::new(3).unwrap()),
@@ -200,7 +202,7 @@ mod tests {
                 tx_jr: false,
             }
         );
-        let other = endpoint_info(&PlatformInfo {
+        let other = endpoint_info(&PlatformEndpointInfo {
             midi2: true,
             tx_jr: true,
             ..info()
@@ -214,7 +216,7 @@ mod tests {
     /// Spec: m2-104/6.1.1#2
     #[test]
     fn a_block_count_above_32_saturates_to_32() {
-        let read = endpoint_info(&PlatformInfo {
+        let read = endpoint_info(&PlatformEndpointInfo {
             block_count: 40,
             ..info()
         });
@@ -246,7 +248,7 @@ mod tests {
     /// Spec: m2-104/6.1.1#3
     #[test]
     fn a_blocks_numbers_read_as_the_specs_values() {
-        let read = function_block(&PlatformBlock {
+        let read = function_block(&PlatformFunctionBlockInfo {
             number: 9,
             name: "Keys".into(),
             active: false,
@@ -269,7 +271,7 @@ mod tests {
         assert_eq!(read.info.number.value().map(|id| id.get()), Some(9));
         assert_eq!(read.info.first_group.value().map(|g| g.get()), Some(5));
         assert_eq!(read.info.max_sysex8_streams, MaxStreams::new(7));
-        let nameless = function_block(&PlatformBlock {
+        let nameless = function_block(&PlatformFunctionBlockInfo {
             direction: DIRECTION_INPUT,
             midi1: MIDI1_UNRESTRICTED,
             ..block()
@@ -287,7 +289,7 @@ mod tests {
     #[test]
     fn a_reserved_direction_is_kept_as_read() {
         for direction in [0, -1, 300] {
-            let read = function_block(&PlatformBlock {
+            let read = function_block(&PlatformFunctionBlockInfo {
                 direction,
                 ..block()
             });
@@ -303,7 +305,7 @@ mod tests {
     #[test]
     fn a_ui_hint_is_its_low_two_bits() {
         let read = |ui_hint| {
-            function_block(&PlatformBlock { ui_hint, ..block() })
+            function_block(&PlatformFunctionBlockInfo { ui_hint, ..block() })
                 .info
                 .user_interface_hint
         };

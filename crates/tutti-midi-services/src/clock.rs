@@ -6,11 +6,11 @@
 //! time since that clock's origin. Pairing it with another clock is the caller's.
 
 #[cfg(windows)]
-use crate::Error;
-#[cfg(windows)]
 use crate::call::{call, statics};
 #[cfg(windows)]
 use crate::sys::Windows::Devices::Midi2::{IMidiClockStatics, MidiClock};
+#[cfg(windows)]
+use crate::{Error, Operation};
 use std::num::NonZeroU64;
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
@@ -63,13 +63,13 @@ pub(crate) struct Clock {
 #[cfg(windows)]
 impl Clock {
     /// Reads the clock's frequency from the service's API: `Error::ApiMissing` when the API is
-    /// not present, `Error::Call` when a read fails and `Error::Timestamp` for a clock that
+    /// not present, `Error::Os` when a read fails and `Error::Timestamp` for a clock that
     /// reports no frequency.
     pub(crate) fn new() -> Result<Self, Error> {
         let clock = statics::<MidiClock, IMidiClockStatics>()?;
-        let frequency = call!("TimestampFrequency", clock, TimestampFrequency() -> u64)?;
+        let frequency = call!(Operation::TimestampFrequency, clock, TimestampFrequency() -> u64)?;
         let immediate = call!(
-            "TimestampConstantSendImmediately",
+            Operation::TimestampConstantSendImmediately,
             clock,
             TimestampConstantSendImmediately() -> u64
         )?;
@@ -82,7 +82,7 @@ impl Clock {
     /// The service's clock now, in ticks.
     pub(crate) fn now(&self) -> Result<u64, Error> {
         let clock = statics::<MidiClock, IMidiClockStatics>()?;
-        call!("Now", clock, Now() -> u64)
+        call!(Operation::Now, clock, Now() -> u64)
     }
 
     /// The timestamp that sends at `at` ticks, or now for `None`.
@@ -199,8 +199,8 @@ mod service_tests {
         assert_eq!(clock.frequency.get(), qpc_frequency());
         let service = statics::<MidiClock, IMidiClockStatics>().expect("the clock's statics");
         let before = qpc();
-        let first = call!("Now", service, Now() -> u64).expect("a reading");
-        let second = call!("Now", service, Now() -> u64).expect("a reading");
+        let first = call!(Operation::Now, service, Now() -> u64).expect("a reading");
+        let second = call!(Operation::Now, service, Now() -> u64).expect("a reading");
         let after = qpc();
         let nanos = |ticks| clock.frequency.nanos(ticks).expect("a reading is in range");
         let (before, first, second, after) =

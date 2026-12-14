@@ -3,7 +3,7 @@ use std::os::windows::io::AsRawHandle;
 use tutti_midi1::Message;
 use tutti_midi1::U7;
 use tutti_midi1::data_format::parse_exact;
-use tutti_winmm::{MidiOut, Output, OutputPort, ports};
+use tutti_winmm::{Output, OutputPort, ports};
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 /// Part of the name the Windows built-in synth is listed under.
@@ -30,7 +30,7 @@ fn synth() -> OutputPort {
 fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
     let port = synth();
     for round in 0..2 {
-        let mut out = MidiOut::open(&port)
+        let mut out = Output::open(&port)
             .unwrap_or_else(|e| panic!("the synth opens in round {round}: {e:?}"));
         let Some(Message::ChannelVoice(channel, note_on)) = parse_exact(&[0x90, 0x3C, 0x64]) else {
             panic!("a Note On");

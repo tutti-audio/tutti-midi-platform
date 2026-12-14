@@ -35,16 +35,17 @@
 //!
 //! | | |
 //! |---|---|
-//! | `UmpSource` | a native-UMP virtual source in the MIDI 1.0 or MIDI 2.0 protocol (a `tutti_ump::stream::Protocol`): it disposes its endpoint on drop, and sends a UMP message as an event list. |
-//! | `UmpDestination` | a native-UMP virtual destination: it hands its callback each UMP message of each packet with its time as an `Option<Duration>` since the host clock's origin, and counts a truncated tail it drops |
-//! | `UmpEndpoint`, `UmpSender` | a virtual UMP Endpoint that declares Function Blocks (macOS 15's `MIDIUMPMutableEndpoint`), made on a `SharedClient` (the proof that the process has connected to the MIDI server). `UmpEndpoint::new` takes the main thread's marker and makes each CoreMIDI call once, in order: register the blocks as static, enable, read back; a failure returns the call's error with the endpoint taken down, and a refusal with `kMIDINotPermitted`, which CoreMIDI has been seen to give while other processes create endpoints, is `Error::NotPermitted` for the caller to repeat. It sends on its source through an `UmpSender`, hands its callback what is written to its destination as `UmpDestination` does, and disables the endpoint on drop. A block CoreMIDI cannot carry (a MIDI-CI version, a number that is not its position) is `Error::Block`; a registration macOS 15.8.2 reports as failed without an error is accepted once the endpoint holds the registered blocks; before macOS 15 the creation is `Error::UmpEndpointUnsupported`. |
-//! | `ump_endpoints` | the UMP Endpoints and Function Blocks CoreMIDI reports (macOS 15's `MIDIUMPEndpoint`, Objective-C classes bound through `objc2-core-midi`), as `tutti-ump` values; `UmpEndpointsError::Unsupported` before macOS 15, where the classes do not exist, and `Exception` for an Objective-C exception CoreMIDI raises (as seen when no MIDI server is reachable) |
-//! | `UniqueId`, `OsStatus` | CoreMIDI's `kMIDIPropertyUniqueID` and the `OSStatus` of a failed call |
-//! | `SharedClient` | a CoreMIDI client: `SharedClient::new` makes one `MIDIClientCreate` call (a failure is `Error::Call` with the status; CoreMIDI fails it while its server exits, and nothing here tries again) and delivers each `Notification` to its closure, on the run loop of the thread that created the process's first client. `panicked()` counts the closure's contained panics. The client is never disposed. The virtual endpoints and ports are created on it |
+//! | `VirtualSource` | CoreMIDI's "virtual source" (`MIDISourceCreateWithProtocol`): a native-UMP source in the MIDI 1.0 or MIDI 2.0 protocol (a `tutti_ump::stream::Protocol`): it disposes its endpoint on drop, and sends a UMP message as an event list. |
+//! | `VirtualDestination` | CoreMIDI's "virtual destination" (`MIDIDestinationCreateWithProtocol`), a type of its own because it receives where the source sends: a native-UMP destination: it hands its callback each UMP message of each packet with its time as an `Option<Duration>` since the host clock's origin, and counts a truncated tail it drops |
+//! | `VirtualEndpoint`, `UmpSender` | the UMP Endpoint a process creates, with a source, a destination and Function Blocks (M2-104): a virtual UMP Endpoint that declares Function Blocks (macOS 15's `MIDIUMPMutableEndpoint`), made on a `Client` (the proof that the process has connected to the MIDI server). `VirtualEndpoint::new` takes the main thread's marker and makes each CoreMIDI call once, in order: register the blocks as static, enable, read back; a failure returns the call's error with the endpoint taken down, and a refusal with `kMIDINotPermitted`, which CoreMIDI has been seen to give while other processes create endpoints, arrives as `Error::Objc` with `raw_os_error()` -10844 for the caller to repeat. It sends on its source through an `UmpSender`, hands its callback what is written to its destination as `VirtualDestination` does, and disables the endpoint on drop. A block CoreMIDI cannot carry (a MIDI-CI version, a number that is not its position) is `Error::Block`; a registration macOS 15.8.2 reports as failed without an error is accepted once the endpoint holds the registered blocks; before macOS 15 the creation is `Error::UmpEndpointUnsupported`. |
+//! | `endpoints` | the UMP Endpoints and Function Blocks CoreMIDI reports (macOS 15's `MIDIUMPEndpoint`, Objective-C classes bound through `objc2-core-midi`), as `tutti-ump` values; as `EndpointInfo` (M2-104's Endpoint Info Notification and the notifications that go with it) and `FunctionBlockInfo` (its Function Block Info Notification); `Error::UmpEndpointUnsupported` before macOS 15, where the classes do not exist, and `Error::Exception` for an Objective-C exception CoreMIDI raises (as seen when no MIDI server is reachable) |
+//! | `Error`, `Operation` | the failure of a CoreMIDI call: `Error::Os` (an `OSStatus`) or `Error::Objc` (an `NSError`) with the `Operation`, the CoreMIDI function by its own name, and `raw_os_error()`, the `OSStatus` when the failure carries one; a named variant only for a failure this crate finds itself (`EventListFull`, `EndpointGone`, `UmpEndpointUnsupported`, `Block`, `BlockNumber`, `BlockReadBack`, `WrongObjectType`, `ObjectChanged`, `NoObject`) or an Objective-C `Exception`, which has no code |
+//! | `UniqueId` | CoreMIDI's `kMIDIPropertyUniqueID` |
+//! | `Client` | a CoreMIDI client: `Client::new` makes one `MIDIClientCreate` call (a failure is `Error::Os` with the status; CoreMIDI fails it while its server exits, and nothing here tries again) and delivers each `Notification` to its closure, on the run loop of the thread that created the process's first client. `panicked()` counts the closure's contained panics. The client is never disposed. The virtual endpoints and ports are created on it |
 //! | `Notification`, `changes_devices` | a client notification by its `messageID`, and whether it changes the device list |
-//! | `sources`, `destinations`, `find_source`, `find_destination`, `Endpoint`, `Source`, `Destination`, `EndpointKind` | the sources (`Endpoint<Source>`) and destinations (`Endpoint<Destination>`) CoreMIDI lists now, each owning its object reference privately with its `UniqueId` read from that same object, its name and its protocol; `find_*` takes one by `UniqueId` and checks the object's type and id (`FindError`), so a list that shifted fails and never yields another device |
-//! | `InputPort` | a native-UMP input port connected to an `Endpoint<Source>` on the `SharedClient`: it makes a state for each delivered list and hands its callback that state with each UMP message of each packet with its time as an `Option<Duration>` since the host clock's origin, as `UmpDestination` does, counts a truncated tail it drops, and disconnects on drop |
-//! | `OutputPort` | an output port on the `SharedClient` that sends a list of `(Option<Duration>, Ump)` to an `Endpoint<Destination>` in one event list in a `tutti_ump::Protocol`; `None` is delivery now, a time is held until then, and a packet that does not fit the list is `Error::EventListFull` |
+//! | `sources`, `destinations`, `find_source`, `find_destination`, `Endpoint`, `Source`, `Destination`, `EndpointKind` | the sources (`Endpoint<Source>`) and destinations (`Endpoint<Destination>`) CoreMIDI lists now, each owning its object reference privately with its `UniqueId` read from that same object, its name and its protocol; `find_*` takes one by `UniqueId` and checks the object's type and id (`Error::WrongObjectType`, `Error::ObjectChanged`), so a list that shifted fails and never yields another device |
+//! | `Input` | a CoreMIDI input port (`MIDIPortRef` from `MIDIInputPortCreateWithProtocol`): a native-UMP input port connected to an `Endpoint<Source>` on the `Client`: it makes a state for each delivered list and hands its callback that state with each UMP message of each packet with its time as an `Option<Duration>` since the host clock's origin, as `VirtualDestination` does, counts a truncated tail it drops, and disconnects on drop |
+//! | `Output` | a CoreMIDI output port (`MIDIPortRef` from `MIDIOutputPortCreate`): an output port on the `Client` that sends a list of `(Option<Duration>, Ump)` to an `Endpoint<Destination>` in one event list in a `tutti_ump::Protocol`; `None` is delivery now, a time is held until then, and a packet that does not fit the list is `Error::EventListFull` |
 //! | `run_notifications` | runs the calling thread's run loop (`CFRunLoopRun`), which is where the client created on that thread receives its notifications; it returns at once when the loop has no source |
 //! | `Timebase`, `host_ticks` | the Mach host clock CoreMIDI timestamps its packets with, and the ratio from its ticks to nanoseconds |
 //!
@@ -93,25 +94,25 @@ mod ports;
 mod virtual_endpoint;
 
 #[cfg(target_os = "macos")]
-pub use client::{SharedClient, run_notifications};
+pub use client::{Client, run_notifications};
 #[cfg(target_os = "macos")]
 pub use clock::{Timebase, host_ticks};
 #[cfg(target_os = "macos")]
-pub use endpoint_info::{UmpBlockInfo, UmpEndpointInfo, UmpEndpointsError, ump_endpoints};
+pub use endpoint_info::{EndpointInfo, FunctionBlockInfo, endpoints};
 #[cfg(target_os = "macos")]
-pub use error::{Error, ObjcException, Operation, OsStatus};
+pub use error::{Error, Operation};
 #[cfg(target_os = "macos")]
-pub use input::InputPort;
+pub use input::Input;
 #[cfg(target_os = "macos")]
 pub use notification::Notification;
 #[cfg(target_os = "macos")]
-pub use output::OutputPort;
+pub use output::Output;
 #[cfg(target_os = "macos")]
 pub use ports::{
-    Destination, Endpoint, EndpointKind, FindError, Source, UniqueId, destinations,
-    find_destination, find_source, sources,
+    Destination, Endpoint, EndpointKind, Source, UniqueId, destinations, find_destination,
+    find_source, sources,
 };
 #[cfg(target_os = "macos")]
 pub use virtual_endpoint::{
-    BlockField, BlockRefusal, UmpDestination, UmpEndpoint, UmpSender, UmpSource,
+    BlockField, BlockRefusal, UmpSender, VirtualDestination, VirtualEndpoint, VirtualSource,
 };

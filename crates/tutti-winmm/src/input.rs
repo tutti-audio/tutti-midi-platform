@@ -49,7 +49,7 @@ pub(crate) fn unpack(packed: u32) -> Option<Short> {
 }
 
 #[cfg(windows)]
-pub use call::{Event, MidiIn};
+pub use call::{Event, Input};
 
 #[cfg(windows)]
 mod call {
@@ -73,7 +73,7 @@ mod call {
 
     use super::{Short, unpack};
     use crate::clock::Stamps;
-    use crate::error::{Error, MmOperation, OsOperation, check, last_os};
+    use crate::error::{Error, Operation, check, last_os};
     use crate::lifetime::{Outcome, Owner, Poll, Registry, Slot};
     use crate::ports::InputPort;
     use std::sync::Arc;
@@ -194,10 +194,11 @@ mod call {
     /// The inputs that are open, by the id their callback is given.
     static REGISTRY: Registry<Shared> = Registry::new();
 
-    /// An open input, started. Dropping it returns winmm's buffers and closes the
+    /// An open MIDI input, started: winmm's `HMIDIIN`, from `midiInOpen` and
+    /// `midiInStart`. Dropping it returns winmm's buffers and closes the
     /// port.
     ///
-    /// A `MidiIn` exists only once its port is open, and the port is closed in
+    /// A `Input` exists only once its port is open, and the port is closed in
     /// `Drop` and nowhere else, so every path out of `open` after the port opened
     /// closes it exactly once.
     ///
@@ -206,36 +207,36 @@ mod call {
     /// buffers and the handler) for the life of the process: the driver may still
     /// hold the headers. That costs one state per unplug of an open port.
     ///
-    /// Dropping a `MidiIn` on the handler's own thread (inside the callback) leaks
+    /// Dropping a `Input` on the handler's own thread (inside the callback) leaks
     /// the port: the drop waits for the callbacks in flight, the handler's own is
     /// one of them, so the wait ends at its bound and the port stays open with its
     /// buffers allocated for the life of the process. Drop it from another thread.
     ///
     /// The handler is dropped with the input's state, which can be on winmm's
-    /// thread after the `MidiIn` is gone, so it must be fit to run there.
-    pub struct MidiIn {
+    /// thread after the `Input` is gone, so it must be fit to run there.
+    pub struct Input {
         /// Taken by `Drop`.
         owner: Option<Owner<'static, Shared>>,
         handle: HMIDIIN,
         worker: Option<JoinHandle<()>>,
     }
 
-    impl std::fmt::Debug for MidiIn {
+    impl std::fmt::Debug for Input {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("MidiIn").finish_non_exhaustive()
+            f.debug_struct("Input").finish_non_exhaustive()
         }
     }
 
     // SAFETY: the `HMIDIIN` is a token for a driver object; winmm takes it from any
-    // thread, and `MidiIn` uses it only in `Drop`, once. The rest of `MidiIn` is
+    // thread, and `Input` uses it only in `Drop`, once. The rest of `Input` is
     // `Send` (an `Arc` of `Sync` state and the worker's join handle).
-    unsafe impl Send for MidiIn {}
+    unsafe impl Send for Input {}
 
     fn header_size() -> u32 {
         size_of::<MIDIHDR>() as u32
     }
 
-    impl MidiIn {
+    impl Input {
         /// Opens `port` and starts it: `handler` runs on winmm's
         /// thread for each message from then on.
         ///
@@ -247,7 +248,7 @@ mod call {
         /// [`panicked`](Self::panicked) reports it.
         ///
         /// `handler` is dropped when the last reference to the input's state goes,
-        /// which can be on winmm's thread after the `MidiIn` has been dropped (a
+        /// which can be on winmm's thread after the `Input` has been dropped (a
         /// callback that was inside when the drop finished leaves last), so its
         /// destructor must be fit to run there.
         ///
@@ -263,9 +264,9 @@ mod call {
         ///
         /// [`Error::PortMoved`] when the device at the position is not the one
         /// listed (checked before and after the open); otherwise the failing call: `midiInOpen`
-        /// ([`MmResult::Allocated`](crate::MmResult::Allocated) when another
+        /// (`MMSYSERR_ALLOCATED` when another
         /// application holds the port exclusively,
-        /// [`MmResult::BadDeviceId`](crate::MmResult::BadDeviceId) when it is
+        /// `MMSYSERR_BADDEVICEID` when it is
         /// gone), a buffer's preparation, `midiInStart`, or the worker's or its
         /// wake event's creation.
         pub fn open(
@@ -308,7 +309,7 @@ mod call {
                 )
             };
             // A failed open leaves nothing registered: the owner's drop removes it.
-            check(MmOperation::MidiInOpen, code)?;
+            check(Operation::MidiInOpen, code)?;
             // Until confirmed the open is a registration and a port: a refusal
             // unregisters and only closes, as nothing was queued or started, so no
             // reset is sent.
@@ -334,10 +335,7 @@ mod call {
                 std::thread::Builder::new()
                     .name("tutti-winmm-in".to_owned())
                     .spawn(move || requeue(&shared, wait))
-                    .map_err(|source| Error::Os {
-                        operation: OsOperation::SpawnInputWorker,
-                        source,
-                    })?
+                    .map_err(Error::Thread)?
             };
             input.worker = Some(worker);
             for buffer in &shared.buffers {
@@ -346,14 +344,14 @@ mod call {
                 // keep allocated, unmoved, until the port is closed.
                 let code =
                     unsafe { midiInPrepareHeader(input.handle, buffer.header(), header_size()) };
-                check(MmOperation::MidiInPrepareHeader, code)?;
+                check(Operation::MidiInPrepareHeader, code)?;
                 // SAFETY: the header was prepared just above.
                 let code = unsafe { midiInAddBuffer(input.handle, buffer.header(), header_size()) };
-                check(MmOperation::MidiInAddBuffer, code)?;
+                check(Operation::MidiInAddBuffer, code)?;
             }
             // SAFETY: `handle` is the open input.
             let code = unsafe { midiInStart(input.handle) };
-            check(MmOperation::MidiInStart, code)?;
+            check(Operation::MidiInStart, code)?;
             Ok(input)
         }
 
@@ -377,7 +375,7 @@ mod call {
         }
     }
 
-    impl Drop for MidiIn {
+    impl Drop for Input {
         /// Stops the worker and callbacks, returns the buffers and closes the
         /// port; leaks the buffers if winmm may still hold them.
         fn drop(&mut self) {
@@ -431,7 +429,7 @@ mod call {
         }
     }
 
-    impl MidiIn {
+    impl Input {
         /// Resets and closes the port, once no callback is inside.
         fn teardown(&self, closed: &Slot<Shared>) -> bool {
             // `Closed::teardown` skips this closure after a driver `MIM_CLOSE`: the
@@ -502,7 +500,7 @@ mod call {
     }
 
     /// winmm's `MIDIINPROC`: runs on the driver's thread. `instance` is the id
-    /// `MidiIn::open` passed; `param1` and `param2` are the message's.
+    /// `Input::open` passed; `param1` and `param2` are the message's.
     extern "system" fn callback(
         _handle: HMIDIIN,
         message: u32,
@@ -530,7 +528,7 @@ mod call {
     fn deliver<'a>(shared: &Slot<Shared>, millis: u32, event: &dyn Fn(Duration) -> Event<'a>) {
         let mut sink = shared.handler.lock();
         let at = sink.stamps.since_start(millis);
-        // A panic of the handler is read off the fuse (`MidiIn::panicked`); the buffer
+        // A panic of the handler is read off the fuse (`Input::panicked`); the buffer
         // still goes back to the worker.
         let _ = shared.fuse.run(|| (sink.handler)(event(at)));
     }
@@ -634,7 +632,7 @@ mod call {
         // starts unsignalled.
         let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
         if event.is_null() {
-            return Err(last_os(OsOperation::CreateEvent));
+            return Err(last_os(Operation::CreateEvent));
         }
         let event = Arc::new(WakeEvent { event });
         Ok((
@@ -655,7 +653,7 @@ mod call {
         fn wake(&self) -> Result<(), Error> {
             // SAFETY: `event` is the open event.
             if unsafe { SetEvent(self.event.event) } == 0 {
-                return Err(last_os(OsOperation::SetEvent));
+                return Err(last_os(Operation::SetEvent));
             }
             Ok(())
         }
@@ -675,7 +673,7 @@ mod call {
             if result == WAIT_OBJECT_0 {
                 Ok(())
             } else {
-                Err(last_os(OsOperation::WaitForSingleObject))
+                Err(last_os(Operation::WaitForSingleObject))
             }
         }
     }

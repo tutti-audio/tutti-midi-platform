@@ -4,8 +4,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
 use tutti_core_midi::{
-    BlockRefusal, Error, InputPort, OutputPort, SharedClient, UmpEndpoint, UmpEndpointInfo,
-    find_destination, find_source, ump_endpoints,
+    BlockRefusal, Client, EndpointInfo, Error, Input, Output, VirtualEndpoint, endpoints,
+    find_destination, find_source,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -60,13 +60,13 @@ fn attempts<T>(
 }
 
 /// The process's client, made once: an endpoint is created on it.
-fn client() -> SharedClient {
-    static CLIENT: std::sync::OnceLock<SharedClient> = std::sync::OnceLock::new();
+fn client() -> Client {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
     *CLIENT.get_or_init(|| {
         attempts(
             SERVER_WAIT,
-            |error| matches!(error, Error::Call { status, .. } if status.get() == -304),
-            || SharedClient::new("tutti-core-midi-test", |_| {}),
+            |error| error.raw_os_error() == Some(-304),
+            || Client::new("tutti-core-midi-test", |_| {}),
         )
         .expect("CoreMIDI client")
     })
@@ -79,12 +79,12 @@ fn create(
     instance: &ProductInstanceId,
     blocks: &[(Info, Option<&str>)],
     on_ump: impl FnMut(Option<Duration>, Ump) + Send + Clone + 'static,
-) -> Result<UmpEndpoint, Error> {
+) -> Result<VirtualEndpoint, Error> {
     attempts(
         Duration::from_secs(2),
-        |error| matches!(error, Error::NotPermitted(_)),
+        |error| error.raw_os_error() == Some(-10844),
         || {
-            UmpEndpoint::new(
+            VirtualEndpoint::new(
                 main_thread(),
                 client(),
                 name,
@@ -151,7 +151,7 @@ fn jr() -> Ump {
 /// case never meets an endpoint of another case or of another test run.
 fn endpoint(
     on_ump: impl FnMut(Option<Duration>, Ump) + Send + Clone + 'static,
-) -> Option<(UmpEndpoint, String)> {
+) -> Option<(VirtualEndpoint, String)> {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     let id = crate::support::unique_name("tutti-core-midi");
     let created = create(
@@ -171,8 +171,8 @@ fn endpoint(
 /// The listed endpoint whose Product Instance Id is `id`. Finding it is the
 /// check that CoreMIDI lists the id as it was given: an empty or cut id is not
 /// found.
-fn listed(id: &str) -> UmpEndpointInfo {
-    ump_endpoints()
+fn listed(id: &str) -> EndpointInfo {
+    endpoints()
         .expect("CoreMIDI lists the endpoints")
         .into_iter()
         .find(|e| e.instance.as_deref() == Some(id))
@@ -318,7 +318,7 @@ pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {
     )
     .expect("the destination is listed");
     let client = client();
-    let out = OutputPort::new(client, "tutti-core-midi-test-out").expect("an output port");
+    let out = Output::new(client, "tutti-core-midi-test-out").expect("an output port");
     out.send(&destination, Protocol::Midi2, &[(None, jr())])
         .expect("the destination accepts the list");
     while rx
@@ -344,7 +344,7 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
     .expect("the source is listed");
     let client = client();
     let (tx, rx) = mpsc::channel();
-    let _port = InputPort::connect(
+    let _port = Input::connect(
         client,
         "tutti-core-midi-test-in",
         Protocol::Midi2,

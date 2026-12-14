@@ -5,7 +5,7 @@ use std::ptr::NonNull;
 use std::time::Duration;
 
 use crate::client::Client;
-use crate::error::{Error, Operation, Result, address_byte, check};
+use crate::error::{Error, Operation, address_byte, check};
 use crate::ports::PortId;
 use crate::sys;
 
@@ -26,7 +26,7 @@ impl QueueClock {
     ///
     /// `snd_seq_get_queue_status`'s code, or [`Error::NoQueueTime`] when the
     /// sequencer will not say.
-    pub fn now(&mut self, client: &Client) -> Result<Duration> {
+    pub fn now(&mut self, client: &Client) -> Result<Duration, Error> {
         // SAFETY: `client.raw()` is open and `status` is a live record.
         let rc = unsafe {
             sys::snd_seq_get_queue_status(client.raw(), i32::from(self.queue), self.status.as_ptr())
@@ -50,7 +50,7 @@ impl Client {
     /// # Errors
     ///
     /// The code of the call that failed.
-    pub fn start_queue(&self) -> Result<QueueClock> {
+    pub fn start_queue(&self) -> Result<QueueClock, Error> {
         // SAFETY: `self.raw()` is open.
         let rc = unsafe { sys::snd_seq_alloc_queue(self.raw()) };
         let queue = address_byte("queue", check(rc, Operation::AllocQueue)?)?;
@@ -84,7 +84,7 @@ impl Client {
     /// # Errors
     ///
     /// The code of the call that failed.
-    pub fn stamp_port(&self, port: PortId) -> Result<QueueClock> {
+    pub fn stamp_port(&self, port: PortId) -> Result<QueueClock, Error> {
         let clock = self.start_queue()?;
         let queue = clock.queue;
         self.edit_port(port, |info| {
@@ -113,7 +113,7 @@ impl std::fmt::Debug for StatusRecord {
 }
 
 impl StatusRecord {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_queue_status_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_seq_queue_status_malloc(&mut ptr) };

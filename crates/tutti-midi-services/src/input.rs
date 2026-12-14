@@ -9,7 +9,6 @@ use tutti_rt_panic::Fuse;
 use tutti_ump::Ump;
 use windows_core::{HSTRING, Ref};
 
-use crate::Error;
 use crate::call::{abi, call};
 use crate::clock::Clock;
 use crate::sys::Windows::Devices::Midi2::IMidiEndpointConnectionSource;
@@ -18,8 +17,12 @@ use crate::sys::Windows::Devices::Midi2::{
     MidiSendMessageResults, MidiSession,
 };
 use crate::sys::Windows::Foundation::TypedEventHandler;
+use crate::{Error, Operation};
 
-/// An open connection to an endpoint.
+/// An open connection to an endpoint: the service's `MidiEndpointConnection`.
+///
+/// One connection both receives (through the handler `Session::connect` registers) and sends, so it
+/// is one type with the service's word for it, not an input and an output.
 ///
 /// Dropping it closes it: its message handler is removed and the session disconnects it.
 /// A handler call already running finishes, and the handler is released after it.
@@ -97,10 +100,12 @@ impl Connection {
             closed: AtomicBool::new(false),
         };
         // A failure returns with `this` dropped, which undoes the registration.
-        if call!("Open", this.connection, Open() -> bool)? {
+        if call!(Operation::Open, this.connection, Open() -> bool)? {
             Ok(this)
         } else {
-            Err(Error::Refused { call: "Open" })
+            Err(Error::Refused {
+                operation: Operation::Open,
+            })
         }
     }
 
@@ -131,7 +136,7 @@ impl Connection {
         let count = u8::try_from(words.len()).unwrap_or(u8::MAX);
         let len = u32::try_from(words.len()).unwrap_or(0);
         let result = call!(
-            "SendSingleMessageWordArray",
+            Operation::SendSingleMessageWordArray,
             self.connection,
             SendSingleMessageWordArray(
                 timestamp,
@@ -178,19 +183,19 @@ fn create(
 ) -> Result<(MidiEndpointConnection, windows_core::GUID), Error> {
     let endpoint_id = HSTRING::from(endpoint_id);
     let connection = call!(
-        "CreateEndpointConnection",
+        Operation::CreateEndpointConnection,
         *session,
         CreateEndpointConnection(abi(&endpoint_id)) -> Option<MidiEndpointConnection>
     )?
     .ok_or(Error::Refused {
-        call: "CreateEndpointConnection",
+        operation: Operation::CreateEndpointConnection,
     })?;
     // The id is read once, so that closing never has a call to fail. A failure here leaves
     // the connection the session made registered with it until the session closes: with no
     // id there is nothing to disconnect it by.
-    let source: IMidiEndpointConnectionSource =
-        windows_core::Interface::cast(&connection).map_err(crate::error::call("QueryInterface"))?;
-    let id = call!("ConnectionId", source, ConnectionId() -> windows_core::GUID)?;
+    let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(&connection)
+        .map_err(crate::error::call(Operation::QueryInterface))?;
+    let id = call!(Operation::ConnectionId, source, ConnectionId() -> windows_core::GUID)?;
     Ok((connection, id))
 }
 
@@ -216,7 +221,7 @@ where
                     } else {
                         let mut handler = handler.lock();
                         (*handler)(Err(Error::Refused {
-                            call: "message arguments",
+                            operation: Operation::MessageArguments,
                         }));
                     }
                 });
@@ -225,14 +230,14 @@ where
         );
     connection
         .MessageReceived(&received)
-        .map_err(crate::error::call("MessageReceived"))
+        .map_err(crate::error::call(Operation::MessageReceived))
 }
 
 /// Has the session disconnect the connection `id`. A failure is dropped: it runs on paths
 /// that are already ending, where there is nothing left to undo.
 fn disconnect(session: &MidiSession, id: windows_core::GUID) {
     let _ = call!(
-        "DisconnectEndpointConnection",
+        Operation::DisconnectEndpointConnection,
         *session,
         DisconnectEndpointConnection(id)
     );
@@ -259,7 +264,7 @@ fn deliver<F: FnMut(Result<(u64, Ump), Error>)>(
 fn read(args: &MidiMessageReceivedEventArgs) -> Result<(u64, Ump), Error> {
     let mut words = [0u32; 4];
     let count = call!(
-        "FillWordArray",
+        Operation::FillWordArray,
         *args,
         FillWordArray(0, 4, words.as_mut_ptr()) -> u8
     )?;
@@ -267,6 +272,6 @@ fn read(args: &MidiMessageReceivedEventArgs) -> Result<(u64, Ump), Error> {
         .get(..usize::from(count))
         .and_then(|words| Ump::from_words(words).ok())
         .ok_or(Error::NotAMessage { words: count })?;
-    let ticks = call!("Timestamp", *args, Timestamp() -> u64)?;
+    let ticks = call!(Operation::Timestamp, *args, Timestamp() -> u64)?;
     Ok((ticks, ump))
 }

@@ -1,5 +1,6 @@
 //! The sources and destinations CoreMIDI lists, and `kMIDIPropertyUniqueID`.
 
+use crate::error::Error;
 use std::fmt;
 
 /// A CoreMIDI object's `kMIDIPropertyUniqueID`: an `SInt32` that persists across
@@ -33,27 +34,6 @@ pub(crate) const OBJECT_TYPE_SOURCE: i32 = 2;
 /// `MIDIServices.h`.
 pub(crate) const OBJECT_TYPE_DESTINATION: i32 = 3;
 
-/// An endpoint was not taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum FindError {
-    /// No endpoint has this unique id: it was removed, or never existed.
-    #[error("no CoreMIDI endpoint has unique id {0}")]
-    Missing(UniqueId),
-    /// The unique id names an object that is not a source (or destination) as asked.
-    #[error("CoreMIDI object {0} is not the kind of endpoint asked for")]
-    WrongKind(UniqueId),
-    /// The object taken reads a different unique id than the one asked for (or
-    /// none): the list changed between the listing and the take.
-    #[error("the CoreMIDI object taken for unique id {wanted} reads {found:?}")]
-    Changed {
-        /// The id asked for.
-        wanted: UniqueId,
-        /// The id the object reads now.
-        found: Option<UniqueId>,
-    },
-}
-
 /// Checks an object CoreMIDI returned for `wanted`: it has the `MIDIObjectType`
 /// `expected` and reads `wanted` as its unique id.
 pub(crate) fn confirm(
@@ -61,12 +41,12 @@ pub(crate) fn confirm(
     expected: i32,
     object_type: i32,
     found: Option<UniqueId>,
-) -> Result<(), FindError> {
+) -> Result<(), Error> {
     if object_type != expected {
-        return Err(FindError::WrongKind(wanted));
+        return Err(Error::WrongObjectType(wanted));
     }
     if found != Some(wanted) {
-        return Err(FindError::Changed { wanted, found });
+        return Err(Error::ObjectChanged { wanted, found });
     }
     Ok(())
 }
@@ -94,14 +74,14 @@ mod find_tests {
         let other = UniqueId::new(-77);
         assert_eq!(
             confirm(WANTED, OBJECT_TYPE_SOURCE, 2, Some(other)),
-            Err(FindError::Changed {
+            Err(Error::ObjectChanged {
                 wanted: WANTED,
                 found: Some(other)
             })
         );
         assert_eq!(
             confirm(WANTED, OBJECT_TYPE_DESTINATION, 3, None),
-            Err(FindError::Changed {
+            Err(Error::ObjectChanged {
                 wanted: WANTED,
                 found: None
             })
@@ -114,13 +94,13 @@ mod find_tests {
         for object_type in [-1, 0, 1, 3, 16, 17, 18, 19] {
             assert_eq!(
                 confirm(WANTED, OBJECT_TYPE_SOURCE, object_type, Some(WANTED)),
-                Err(FindError::WrongKind(WANTED)),
+                Err(Error::WrongObjectType(WANTED)),
                 "type {object_type}"
             );
         }
         assert_eq!(
             confirm(WANTED, OBJECT_TYPE_DESTINATION, 2, Some(WANTED)),
-            Err(FindError::WrongKind(WANTED))
+            Err(Error::WrongObjectType(WANTED))
         );
     }
 }
@@ -129,6 +109,7 @@ mod find_tests {
 mod coremidi {
     use super::*;
     use crate::UniqueId;
+    use crate::error::Operation;
     use core_foundation::base::TCFType;
     use core_foundation::string::{CFString, CFStringRef};
     use coremidi_sys::{
@@ -174,12 +155,12 @@ mod coremidi {
     pub trait EndpointKind: sealed::Sealed {}
 
     /// The marker of a source: what a device sends from, which an
-    /// [`InputPort`](crate::InputPort) connects to.
+    /// [`Input`](crate::Input) connects to.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Source;
 
     /// The marker of a destination: what a device receives at, which an
-    /// [`OutputPort`](crate::OutputPort) sends to.
+    /// [`Output`](crate::Output) sends to.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Destination;
 
@@ -201,8 +182,8 @@ mod coremidi {
     /// that returns `None`, or the value of another object if CoreMIDI reuses the
     /// reference.
     ///
-    /// A source is what [`InputPort::connect`](crate::InputPort::connect) takes and a
-    /// destination is what [`OutputPort::send`](crate::OutputPort::send) takes; the
+    /// A source is what [`Input::connect`](crate::Input::connect) takes and a
+    /// destination is what [`Output::send`](crate::Output::send) takes; the
     /// other kind does not compile.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Endpoint<K: EndpointKind> {
@@ -311,9 +292,10 @@ mod coremidi {
     ///
     /// # Errors
     ///
-    /// [`FindError::Missing`] when no object has the id, [`FindError::WrongKind`] when
-    /// it is not a source, and [`FindError::Changed`] when the object reads another id.
-    pub fn find_source(id: UniqueId) -> Result<Endpoint<Source>, FindError> {
+    /// [`Error::Os`] from `MIDIObjectFindByUniqueID` when no object has the id
+    /// (`kMIDIObjectNotFound`, -10842), [`Error::WrongObjectType`] when it is not a
+    /// source, and [`Error::ObjectChanged`] when the object reads another id.
+    pub fn find_source(id: UniqueId) -> Result<Endpoint<Source>, Error> {
         find(id)
     }
 
@@ -322,18 +304,19 @@ mod coremidi {
     /// # Errors
     ///
     /// As [`find_source`], for a destination.
-    pub fn find_destination(id: UniqueId) -> Result<Endpoint<Destination>, FindError> {
+    pub fn find_destination(id: UniqueId) -> Result<Endpoint<Destination>, Error> {
         find(id)
     }
 
-    fn find<K: EndpointKind>(id: UniqueId) -> Result<Endpoint<K>, FindError> {
+    fn find<K: EndpointKind>(id: UniqueId) -> Result<Endpoint<K>, Error> {
         let mut object: MIDIObjectRef = 0;
         let mut object_type: MIDIObjectType = 0;
         // SAFETY: `object` and `object_type` are valid out-pointers; an id no object
-        // has returns an error status, which is `Missing`.
+        // has returns an error status.
         let status = unsafe { MIDIObjectFindByUniqueID(id.get(), &mut object, &mut object_type) };
-        if status != 0 || object == 0 {
-            return Err(FindError::Missing(id));
+        Error::check(Operation::MIDIObjectFindByUniqueID, status)?;
+        if object == 0 {
+            return Err(Error::NoObject(Operation::MIDIObjectFindByUniqueID));
         }
         confirm(id, K::OBJECT_TYPE, object_type, UniqueId::of(object))?;
         Ok(Endpoint {
@@ -348,8 +331,8 @@ mod coremidi {
         use super::*;
 
         /// The null reference has no id, so no endpoint is made of it (a listing never
-        /// yields it), and a take that finds no object (`find` gives `Missing`) never
-        /// reaches the id check.
+        /// yields it), and a take that finds no object (`find` fails) never reaches
+        /// the id check.
         #[test]
         fn the_null_reference_has_no_endpoint() {
             assert_eq!(Endpoint::<Source>::of(0), None);
@@ -357,7 +340,8 @@ mod coremidi {
             assert_eq!(UniqueId::of(0), None);
         }
 
-        /// An id no endpoint has is `Missing`, never another device.
+        /// An id no endpoint has fails `MIDIObjectFindByUniqueID` with
+        /// `kMIDIObjectNotFound` (-10842), never yields another device.
         #[test]
         fn an_id_no_endpoint_has_is_missing() {
             let taken: Vec<_> = sources()
@@ -369,8 +353,12 @@ mod coremidi {
                 .map(UniqueId::new)
                 .find(|id| !taken.contains(id))
                 .expect("an unused id");
-            assert_eq!(find_source(id), Err(FindError::Missing(id)));
-            assert_eq!(find_destination(id), Err(FindError::Missing(id)));
+            let missing = Error::Os {
+                operation: Operation::MIDIObjectFindByUniqueID,
+                code: -10842,
+            };
+            assert_eq!(find_source(id), Err(missing.clone()));
+            assert_eq!(find_destination(id), Err(missing));
         }
 
         /// Every endpoint listed is taken again by its id as the same endpoint, and
@@ -381,14 +369,14 @@ mod coremidi {
                 assert_eq!(find_source(source.id()), Ok(source));
                 assert_eq!(
                     find_destination(source.id()),
-                    Err(FindError::WrongKind(source.id()))
+                    Err(Error::WrongObjectType(source.id()))
                 );
             }
             for destination in destinations() {
                 assert_eq!(find_destination(destination.id()), Ok(destination));
                 assert_eq!(
                     find_source(destination.id()),
-                    Err(FindError::WrongKind(destination.id()))
+                    Err(Error::WrongObjectType(destination.id()))
                 );
             }
         }

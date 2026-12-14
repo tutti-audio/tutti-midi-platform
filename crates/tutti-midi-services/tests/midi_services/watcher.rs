@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::mpsc::channel;
 
 use crate::deadline::Wait;
-use tutti_midi_services::{Change, Watcher, endpoints, ensure_service_available};
+use tutti_midi_services::{
+    EndpointDeviceWatcher, Notification, endpoints, ensure_service_available,
+};
 
 /// **A started watcher reports every endpoint the service lists as added**, so the listing
 /// and the watcher agree on the loopback pair's ids and names.
@@ -19,7 +21,7 @@ fn a_started_watcher_reports_each_listed_endpoint_as_added() {
         .collect();
     assert_eq!(waiting.len(), 2, "both loopback endpoints in {listed:?}");
     let (tx, changes) = channel();
-    let _watcher = Watcher::start(move |change| {
+    let _watcher = EndpointDeviceWatcher::start(move |change| {
         // The test may have ended: a send to a dropped receiver is the end.
         let _ = tx.send(change);
     })
@@ -30,7 +32,7 @@ fn a_started_watcher_reports_each_listed_endpoint_as_added() {
             .recv(&changes)
             .unwrap_or_else(|e| panic!("{waiting:?} never added: {e}"))
             .expect("a change that can be read");
-        if let Change::Added(endpoint) = change {
+        if let Notification::Added(endpoint) = change {
             let listed = listed
                 .iter()
                 .find(|e| e.id.eq_ignore_ascii_case(&endpoint.id));

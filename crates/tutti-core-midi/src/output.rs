@@ -2,9 +2,9 @@
 
 #[cfg(target_os = "macos")]
 mod coremidi {
-    use crate::client::SharedClient;
+    use crate::client::Client;
     use crate::clock::Timebase;
-    use crate::error::{Error, Operation, OsStatus};
+    use crate::error::{Error, Operation};
     use crate::ports::{Destination, Endpoint};
     use crate::virtual_endpoint::protocol_id;
     use core_foundation::base::TCFType;
@@ -19,29 +19,27 @@ mod coremidi {
     use tutti_ump::Ump;
     use tutti_ump::stream::Protocol;
 
-    /// A CoreMIDI output port. Owns its port, which is disposed on drop.
+    /// A CoreMIDI output port (`MIDIPortRef` made by `MIDIOutputPortCreate`). Owns its port, which is disposed on drop.
     ///
     /// `Send` and `Sync` without an `unsafe impl`: the port is an opaque `u32`
     /// reference into CoreMIDI, whose objects are internally synchronised.
-    pub struct OutputPort {
+    pub struct Output {
         port: MIDIPortRef,
     }
 
-    impl fmt::Debug for OutputPort {
+    impl fmt::Debug for Output {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("OutputPort")
-                .field("port", &self.port)
-                .finish()
+            f.debug_struct("Output").field("port", &self.port).finish()
         }
     }
 
-    impl OutputPort {
+    impl Output {
         /// Creates a port named `name` on `client`.
         ///
         /// # Errors
         ///
-        /// [`Error::Call`] when CoreMIDI refuses the port.
-        pub fn new(client: SharedClient, name: &str) -> Result<Self, Error> {
+        /// [`Error::Os`] when CoreMIDI refuses the port.
+        pub fn new(client: Client, name: &str) -> Result<Self, Error> {
             let name = CFString::new(name);
             let mut port: MIDIPortRef = 0;
             // SAFETY: `client` is a live client, `name` outlives the call and `port` is
@@ -49,8 +47,7 @@ mod coremidi {
             let status = unsafe {
                 MIDIOutputPortCreate(client.get(), name.as_concrete_TypeRef(), &mut port)
             };
-            OsStatus::check(status)
-                .map_err(|status| Error::call(Operation::CreateOutputPort, status))?;
+            Error::check(Operation::MIDIOutputPortCreate, status)?;
             Ok(Self { port })
         }
 
@@ -66,16 +63,16 @@ mod coremidi {
         ///
         /// [`Error::EventListFull`]
         /// when a packet does not fit the list (a message is at most 4 words, so the
-        /// buffer sized for `packets` holds them all), and [`Error::Call`] when
+        /// buffer sized for `packets` holds them all), and [`Error::Os`] when
         /// CoreMIDI refuses the send (the destination went away).
         ///
         /// Only a destination receives; a source is another type:
         ///
         /// ```compile_fail,E0308
-        /// use tutti_core_midi::{Endpoint, OutputPort, Source};
+        /// use tutti_core_midi::{Endpoint, Output, Source};
         /// use tutti_ump::stream::Protocol;
         ///
-        /// fn send_to_a_source(port: &OutputPort, source: &Endpoint<Source>) {
+        /// fn send_to_a_source(port: &Output, source: &Endpoint<Source>) {
         ///     let _ = port.send(source, Protocol::Midi2, &[]);
         /// }
         /// ```
@@ -102,11 +99,11 @@ mod coremidi {
             // `list` points to an initialised event list that outlives the call.
             let status =
                 unsafe { MIDISendEventList(self.port, destination.reference(), list.as_ptr()) };
-            OsStatus::check(status).map_err(|status| Error::call(Operation::SendEventList, status))
+            Error::check(Operation::MIDISendEventList, status)
         }
     }
 
-    impl Drop for OutputPort {
+    impl Drop for Output {
         fn drop(&mut self) {
             // SAFETY: the port is ours, created in `new` and disposed once.
             unsafe {

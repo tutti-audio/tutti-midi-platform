@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::client::Client;
 use crate::clock::QueueClock;
-use crate::error::{Operation, Result, check};
+use crate::error::{Error, Operation, check};
 use crate::ports::PortId;
 use crate::sys;
 use tutti_ump::Ump;
@@ -14,7 +14,7 @@ use tutti_ump::Ump;
 pub(crate) struct PoolRecord(NonNull<sys::snd_seq_client_pool_t>);
 
 impl PoolRecord {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_client_pool_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_seq_client_pool_malloc(&mut ptr) };
@@ -44,7 +44,7 @@ impl Client {
     ///
     /// `snd_seq_ump_event_output_direct`'s code; `-EAGAIN` when the
     /// destination has no room.
-    pub fn send_to_subscribers(&self, port: PortId, ump: &Ump) -> Result<()> {
+    pub fn send_to_subscribers(&self, port: PortId, ump: &Ump) -> Result<(), Error> {
         self.send_ump_event(port, ump, None)
     }
 
@@ -64,12 +64,17 @@ impl Client {
         ump: &Ump,
         queue: &QueueClock,
         at: Duration,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         self.send_ump_event(port, ump, Some((queue.queue, at)))
     }
 
     /// The one send: direct, or scheduled on a queue of this client's.
-    fn send_ump_event(&self, port: PortId, ump: &Ump, on: Option<(u8, Duration)>) -> Result<()> {
+    fn send_ump_event(
+        &self,
+        port: PortId,
+        ump: &Ump,
+        on: Option<(u8, Duration)>,
+    ) -> Result<(), Error> {
         let operation = Operation::UmpEventOutputDirect;
         let mut ev = sys::snd_seq_ump_event_t {
             // `SND_SEQ_EVENT_NONE`. For a UMP event the type field is unused:
@@ -127,7 +132,7 @@ impl Client {
     /// # Errors
     ///
     /// `snd_seq_get_client_pool`'s code.
-    pub fn output_free(&self) -> Result<usize> {
+    pub fn output_free(&self) -> Result<usize, Error> {
         let pool = PoolRecord::new()?;
         // SAFETY: `self.raw()` is open and `pool` is a live record.
         let rc = unsafe { sys::snd_seq_get_client_pool(self.raw(), pool.as_ptr()) };

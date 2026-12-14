@@ -23,13 +23,13 @@ use tutti_ump::function_block::{
     GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, Number, UserInterfaceHint,
 };
 use tutti_ump::reserved::MaybeReserved;
-use tutti_ump::stream::{EndpointInfo, ProductInstanceId, Protocol, UmpVersion};
+use tutti_ump::stream::{self, ProductInstanceId, Protocol, UmpVersion};
 use tutti_ump::sysex8::MaxStreams;
 
 use crate::client::Client;
 #[cfg(alsa_ump_create)]
 use crate::client::c_name;
-use crate::error::{Error, Operation, Result, check};
+use crate::error::{Error, Operation, check};
 use crate::ports::ClientId;
 use crate::sys;
 
@@ -56,7 +56,7 @@ const BLOCK_IS_MIDI1: u32 = 1;
 const BLOCK_IS_LOWSPEED: u32 = 2;
 
 /// Block `id` as the number alsa-lib takes.
-pub(crate) fn block_number(id: u32) -> Result<i32> {
+pub(crate) fn block_number(id: u32) -> Result<i32, Error> {
     if id >= MAX_BLOCKS {
         return Err(Error::BlockId { id });
     }
@@ -65,7 +65,7 @@ pub(crate) fn block_number(id: u32) -> Result<i32> {
 
 #[cfg(alsa_ump_create)]
 /// A name as a C string; none is the empty name.
-pub(crate) fn c_name_of(name: Option<&str>) -> Result<CString> {
+pub(crate) fn c_name_of(name: Option<&str>) -> Result<CString, Error> {
     name.map_or_else(|| Ok(CString::default()), c_name)
 }
 
@@ -77,9 +77,11 @@ fn is_absent(rc: i32) -> bool {
     matches!(rc.checked_neg(), Some(libc::ENODEV | libc::EBADFD))
 }
 
-/// One UMP Endpoint as the sequencer records it.
+/// What the sequencer records of one UMP Endpoint, as an Endpoint Info Notification (M2-104
+/// §7.1.1) says it, with its Device Identity and Product Instance Id (§7.1.3, §7.1.5) and the
+/// [`FunctionBlockInfo`] of each of its blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UmpEndpoint {
+pub struct EndpointInfo {
     /// The protocol in use now. A record that names neither MIDI protocol, or
     /// both, is reserved, with the raw protocol bits as read.
     pub protocol: MaybeReserved<Protocol>,
@@ -88,7 +90,7 @@ pub struct UmpEndpoint {
     /// protocols and JR Timestamp directions it supports. Publishing writes the
     /// version, the static flag and the protocols and JR directions; the count is
     /// that of [`blocks`](Self::blocks).
-    pub offered: EndpointInfo,
+    pub offered: stream::EndpointInfo,
     /// The Endpoint's name, when it has one.
     pub name: Option<String>,
     /// Its Device Identity (M2-104 §7.1.3), when the record holds one: a record
@@ -100,12 +102,13 @@ pub struct UmpEndpoint {
     /// empty field is the record's "no Id", so an empty Id reads back as `None`.
     pub instance: Option<ProductInstanceId>,
     /// Its blocks, by number, as many as the sequencer answered for.
-    pub blocks: Vec<UmpBlock>,
+    pub blocks: Vec<FunctionBlockInfo>,
 }
 
-/// One Function Block (Group Terminal Block) as the sequencer records it.
+/// What the sequencer records of one Function Block (Group Terminal Block), as a Function
+/// Block Info Notification (M2-104 §7.1.7) says it, and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UmpBlock {
+pub struct FunctionBlockInfo {
     /// What the record says of the block, as a Function Block Info
     /// Notification carries it. A value the record has that the spec does not
     /// define is the field's reserved raw, as read.
@@ -192,7 +195,11 @@ pub(crate) struct BlockFields {
 #[cfg(alsa_ump_create)]
 /// A field's number, or [`Error::Reserved`] naming `what` for a reserved raw: the
 /// record holds only the numbers the spec defines.
-fn defined<T: Copy>(field: MaybeReserved<T>, what: &'static str, get: fn(T) -> u8) -> Result<u32> {
+fn defined<T: Copy>(
+    field: MaybeReserved<T>,
+    what: &'static str,
+    get: fn(T) -> u8,
+) -> Result<u32, Error> {
     match field {
         MaybeReserved::Value(value) => Ok(u32::from(get(value))),
         MaybeReserved::Reserved(_) => Err(Error::Reserved { what }),
@@ -242,7 +249,7 @@ impl BlockFields {
     ///
     /// [`Error::Reserved`] for a reserved field (the block number, direction,
     /// first Group, Group span, MIDI-CI version or MIDI 1.0 port), which the record cannot hold.
-    pub(crate) fn of(info: &Info) -> Result<Self> {
+    pub(crate) fn of(info: &Info) -> Result<Self, Error> {
         let flags = match info.midi1 {
             None => 0,
             Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted)) => BLOCK_IS_MIDI1,
@@ -285,7 +292,7 @@ fn protocol_of(bits: u32) -> MaybeReserved<Protocol> {
 /// # Errors
 ///
 /// [`Error::Reserved`] for a reserved protocol.
-pub(crate) fn protocol_bits(protocol: MaybeReserved<Protocol>) -> Result<u32> {
+pub(crate) fn protocol_bits(protocol: MaybeReserved<Protocol>) -> Result<u32, Error> {
     match protocol {
         MaybeReserved::Value(Protocol::Midi1) => Ok(PROTO_MIDI1),
         MaybeReserved::Value(Protocol::Midi2) => Ok(PROTO_MIDI2),
@@ -294,10 +301,10 @@ pub(crate) fn protocol_bits(protocol: MaybeReserved<Protocol>) -> Result<u32> {
 }
 
 /// The Endpoint Info Notification a record's numbers are.
-fn offered_of(version: u32, flags: u32, num_blocks: u32, caps: u32) -> EndpointInfo {
+fn offered_of(version: u32, flags: u32, num_blocks: u32, caps: u32) -> stream::EndpointInfo {
     // A count past the 32 blocks an Endpoint has is the most it can have.
     let count = byte(num_blocks.min(MAX_BLOCKS));
-    EndpointInfo {
+    stream::EndpointInfo {
         version: UmpVersion {
             major: byte(version >> 8),
             minor: byte(version & 0xFF),
@@ -318,7 +325,7 @@ pub(crate) fn version_word(version: UmpVersion) -> u32 {
 
 #[cfg(alsa_ump_create)]
 /// The record's flags: whether the Endpoint's blocks are static.
-pub(crate) fn endpoint_flags(offered: &EndpointInfo) -> u32 {
+pub(crate) fn endpoint_flags(offered: &stream::EndpointInfo) -> u32 {
     if offered.static_function_blocks {
         EP_STATIC_BLOCKS
     } else {
@@ -329,7 +336,7 @@ pub(crate) fn endpoint_flags(offered: &EndpointInfo) -> u32 {
 #[cfg(alsa_ump_create)]
 /// The protocols and JR Timestamp directions an Endpoint Info Notification
 /// offers, as the record's bits.
-pub(crate) fn offered_bits(offered: &EndpointInfo) -> u32 {
+pub(crate) fn offered_bits(offered: &stream::EndpointInfo) -> u32 {
     let protocols = |protocol| offered.protocols.is_some_and(|set| set.contains(protocol));
     [
         (protocols(Protocol::Midi1), PROTO_MIDI1),
@@ -374,7 +381,7 @@ fn name(ptr: *const c_char) -> Option<String> {
 pub(crate) struct BlockRecord(NonNull<sys::snd_ump_block_info_t>);
 
 impl BlockRecord {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_ump_block_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_ump_block_info_malloc(&mut ptr) };
@@ -400,7 +407,7 @@ impl Drop for BlockRecord {
 pub(crate) struct EndpointRecord(NonNull<sys::snd_ump_endpoint_info_t>);
 
 impl EndpointRecord {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_ump_endpoint_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_ump_endpoint_info_malloc(&mut ptr) };
@@ -431,7 +438,7 @@ impl Client {
     ///
     /// The code of a query that failed for any other reason than the Endpoint
     /// being absent.
-    pub fn ump_endpoint(&self, client: ClientId) -> Result<Option<UmpEndpoint>> {
+    pub fn endpoint_info(&self, client: ClientId) -> Result<Option<EndpointInfo>, Error> {
         let info = EndpointRecord::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
@@ -484,9 +491,9 @@ impl Client {
         // The UMP limit: blocks are numbered 0 to 31.
         let mut blocks = Vec::new();
         for id in 0..count.min(MAX_BLOCKS) {
-            blocks.extend(self.ump_block(client, id)?);
+            blocks.extend(self.function_block_info(client, id)?);
         }
-        Ok(Some(UmpEndpoint {
+        Ok(Some(EndpointInfo {
             protocol: protocol_of(protocol),
             offered: offered_of(version, flags, count, caps),
             name: ep_name,
@@ -500,7 +507,11 @@ impl Client {
 
     /// Block `id` of `client`'s Endpoint; `None` when the sequencer has no such
     /// block.
-    fn ump_block(&self, client: ClientId, id: u32) -> Result<Option<UmpBlock>> {
+    fn function_block_info(
+        &self,
+        client: ClientId,
+        id: u32,
+    ) -> Result<Option<FunctionBlockInfo>, Error> {
         let info = BlockRecord::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
@@ -534,7 +545,7 @@ impl Client {
                 name(sys::snd_ump_block_info_get_name(p)),
             )
         };
-        Ok(Some(UmpBlock {
+        Ok(Some(FunctionBlockInfo {
             info: fields.info(),
             name: block_name,
         }))

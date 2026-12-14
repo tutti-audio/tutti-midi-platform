@@ -1,4 +1,4 @@
-//! No case off macOS: `UmpEndpoint` is macOS 15's.
+//! No case off macOS: `VirtualEndpoint` is macOS 15's.
 
 /// Runs no case.
 pub(crate) fn cases() {}

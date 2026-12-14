@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 mod coremidi {
     use crate::UniqueId;
-    use crate::error::{ObjcException, catch};
+    use crate::error::{Error, catch};
     use objc2::rc::autoreleasepool;
     use objc2::runtime::AnyClass;
     use objc2_core_midi::{
@@ -16,12 +16,14 @@ mod coremidi {
     use tutti_ump::discovery::Protocols;
     use tutti_ump::function_block::{Info, UserInterfaceHint};
     use tutti_ump::reserved::MaybeReserved;
-    use tutti_ump::stream::{EndpointInfo, Protocol, UmpVersion};
+    use tutti_ump::stream::{Protocol, UmpVersion};
     use tutti_ump::sysex8::MaxStreams;
 
-    /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`).
+    /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`): what a
+    /// Function Block Info Notification (M2-104 §7.1.8) and a Function Block Name
+    /// Notification carry.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct UmpBlockInfo {
+    pub struct FunctionBlockInfo {
         /// What the block says of itself, as a Function Block Info Notification
         /// carries it. A value CoreMIDI reports that the spec does not define is the
         /// field's reserved raw. `MIDIUMPFunctionBlock` has no MIDI-CI version, so
@@ -31,9 +33,12 @@ mod coremidi {
         pub name: Option<String>,
     }
 
-    /// One UMP Endpoint as CoreMIDI reports it (`MIDIUMPEndpoint`).
+    /// One UMP Endpoint as CoreMIDI reports it (`MIDIUMPEndpoint`): what an Endpoint
+    /// Info Notification (M2-104), a Device Identity Notification (§7.1.3), an
+    /// Endpoint Name Notification and a Product Instance Id Notification (§7.1.5)
+    /// carry, with the unique ids of its source and destination.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct UmpEndpointInfo {
+    pub struct EndpointInfo {
         /// `MIDIProtocol`, the protocol in use: `kMIDIProtocol_1_0` is 1 and
         /// `kMIDIProtocol_2_0` is 2, anything else reserved.
         pub protocol: MaybeReserved<Protocol>,
@@ -42,7 +47,7 @@ mod coremidi {
         /// even while `protocol` is MIDI 1.0), whether its blocks are static, how
         /// many it has and its JR Timestamp capabilities. CoreMIDI reports no UMP
         /// version, so that is UMP 1.1, which macOS 15 speaks.
-        pub offered: EndpointInfo,
+        pub offered: tutti_ump::stream::EndpointInfo,
         /// The unique id of the endpoint's source (what a device sends from), when
         /// it has one.
         pub source_unique_id: Option<UniqueId>,
@@ -53,19 +58,7 @@ mod coremidi {
         /// Its Product Instance Id (`productInstanceID`), when it is not empty.
         pub instance: Option<String>,
         /// Its Function Blocks.
-        pub blocks: Vec<UmpBlockInfo>,
-    }
-
-    /// Why [`ump_endpoints`] returned no endpoints.
-    #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-    pub enum UmpEndpointsError {
-        /// The OS has no `MIDIUMPEndpointManager` (before macOS 15).
-        #[error("this macOS has no MIDIUMPEndpointManager (before macOS 15)")]
-        Unsupported,
-        /// CoreMIDI raised an Objective-C exception (as seen when no MIDI server is
-        /// reachable).
-        #[error(transparent)]
-        Exception(#[from] ObjcException),
+        pub blocks: Vec<FunctionBlockInfo>,
     }
 
     /// Every UMP Endpoint now.
@@ -77,18 +70,18 @@ mod coremidi {
     ///
     /// # Errors
     ///
-    /// [`UmpEndpointsError::Unsupported`] before macOS 15, and
-    /// [`UmpEndpointsError::Exception`] when CoreMIDI raises an Objective-C
+    /// [`Error::UmpEndpointUnsupported`] before macOS 15, and
+    /// [`Error::Exception`] when CoreMIDI raises an Objective-C
     /// exception.
     ///
-    /// It takes no [`SharedClient`](crate::SharedClient): the listing is reached
+    /// It takes no [`Client`](crate::Client): the listing is reached
     /// where no client may be started, and the exception CoreMIDI raises here with
     /// no MIDI server is one the crate's exception catch catches.
-    pub fn ump_endpoints() -> Result<Vec<UmpEndpointInfo>, UmpEndpointsError> {
+    pub fn endpoints() -> Result<Vec<EndpointInfo>, Error> {
         // `ClassType::class` panics on a missing class; the lookup by name is the
         // availability check.
         if AnyClass::get(c"MIDIUMPEndpointManager").is_none() {
-            return Err(UmpEndpointsError::Unsupported);
+            return Err(Error::UmpEndpointUnsupported);
         }
         autoreleasepool(|_| {
             catch(|| {
@@ -100,7 +93,6 @@ mod coremidi {
                 endpoints.iter().map(|e| endpoint_info(&e)).collect()
             })
         })
-        .map_err(UmpEndpointsError::Exception)
     }
 
     /// A CoreMIDI enum value as the byte the spec's field holds: one that is no
@@ -109,7 +101,7 @@ mod coremidi {
         u8::try_from(value).unwrap_or(u8::MAX)
     }
 
-    fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> UmpEndpointInfo {
+    fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> EndpointInfo {
         // SAFETY: plain getters on a live endpoint object.
         let (
             protocol,
@@ -136,10 +128,10 @@ mod coremidi {
                 endpoint.productInstanceID().to_string(),
             )
         };
-        let blocks: Vec<UmpBlockInfo> = blocks.iter().map(|b| block_info(&b)).collect();
-        UmpEndpointInfo {
+        let blocks: Vec<FunctionBlockInfo> = blocks.iter().map(|b| block_info(&b)).collect();
+        EndpointInfo {
             protocol: MaybeReserved::from_raw(byte(protocol)),
-            offered: EndpointInfo {
+            offered: tutti_ump::stream::EndpointInfo {
                 version: UmpVersion::V1_1,
                 static_function_blocks: is_static,
                 // An Endpoint has at most 32 blocks; more is as many as it can have.
@@ -196,7 +188,7 @@ mod coremidi {
         })
     }
 
-    fn block_info(block: &MIDIUMPFunctionBlock) -> UmpBlockInfo {
+    fn block_info(block: &MIDIUMPFunctionBlock) -> FunctionBlockInfo {
         // SAFETY: plain getters on a live function block object.
         let (id, active, direction, first_group, groups, midi1, ui_hint, sysex8_streams, name) = unsafe {
             (
@@ -211,7 +203,7 @@ mod coremidi {
                 block.name().to_string(),
             )
         };
-        UmpBlockInfo {
+        FunctionBlockInfo {
             info: Info {
                 active,
                 number: MaybeReserved::from_raw(id),

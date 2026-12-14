@@ -3,10 +3,10 @@
 
 use windows_core::HSTRING;
 
-use crate::Error;
 use crate::call::{call, statics};
 use crate::endpoint_info::{
-    Declared, PlatformBlock, PlatformInfo, agreed_protocol, endpoint_info, function_block,
+    EndpointInfo, PlatformEndpointInfo, PlatformFunctionBlockInfo, agreed_protocol, endpoint_info,
+    function_block,
 };
 use crate::error::call as call_error;
 use crate::sys::Windows::Devices::Midi2::Diagnostics::{IMidiDiagnosticsStatics, MidiDiagnostics};
@@ -20,6 +20,7 @@ use crate::sys::Windows::Devices::Midi2::Enumeration::{
     MidiFunctionBlockUIHint, MidiProtocol,
 };
 use crate::sys::Windows::Devices::Midi2::MidiGroup;
+use crate::{Error, Operation};
 use windows_collections::IVectorView;
 
 /// Which of the service's two cross-wired diagnostic loopback endpoints an endpoint is: what
@@ -44,7 +45,7 @@ pub struct Endpoint {
     /// What the service declares of it: its Endpoint Info, Function Blocks and agreed
     /// protocol. `None` when the service could not answer for this endpoint, for example one
     /// that left while its properties were read.
-    pub declared: Option<Declared>,
+    pub info: Option<EndpointInfo>,
 }
 
 /// The ids of the two diagnostic loopback endpoints, which tell an endpoint's `loopback`.
@@ -60,12 +61,12 @@ impl LoopbackIds {
         let diagnostics = statics::<MidiDiagnostics, IMidiDiagnosticsStatics>()?;
         Ok(Self {
             a: call!(
-                "DiagnosticsLoopbackAEndpointDeviceId",
+                Operation::DiagnosticsLoopbackAEndpointDeviceId,
                 diagnostics,
                 DiagnosticsLoopbackAEndpointDeviceId() -> HSTRING
             )?,
             b: call!(
-                "DiagnosticsLoopbackBEndpointDeviceId",
+                Operation::DiagnosticsLoopbackBEndpointDeviceId,
                 diagnostics,
                 DiagnosticsLoopbackBEndpointDeviceId() -> HSTRING
             )?,
@@ -77,9 +78,9 @@ impl LoopbackIds {
         &self,
         information: &MidiEndpointDeviceInformation,
     ) -> Result<Endpoint, Error> {
-        let id =
-            call!("EndpointDeviceId", *information, EndpointDeviceId() -> HSTRING)?.to_string();
-        let name = call!("Name", *information, Name() -> HSTRING)?.to_string();
+        let id = call!(Operation::EndpointDeviceId, *information, EndpointDeviceId() -> HSTRING)?
+            .to_string();
+        let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string();
         // Device interface paths compare without regard to case.
         let is = |loopback: &HSTRING| id.eq_ignore_ascii_case(&loopback.to_string());
         let loopback = if is(&self.a) {
@@ -91,12 +92,12 @@ impl LoopbackIds {
         };
         // One endpoint's unreadable properties leave that endpoint undescribed, not the
         // listing, a resolve or a watch failed.
-        let declared = read_declared(information).ok();
+        let info = read_endpoint_info(information).ok();
         Ok(Endpoint {
             id,
             name,
             loopback,
-            declared,
+            info,
         })
     }
 }
@@ -106,7 +107,7 @@ impl LoopbackIds {
 ///
 /// # Errors
 ///
-/// `Error::ApiMissing` when the API is not present, `Error::Call` when the list or an
+/// `Error::ApiMissing` when the API is not present, `Error::Os` when the list or an
 /// endpoint's id or name cannot be read and `Error::Refused` when the service answers with no
 /// list.
 pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
@@ -114,7 +115,7 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
     let information =
         statics::<MidiEndpointDeviceInformation, IMidiEndpointDeviceInformationStatics>()?;
     let list = call!(
-        "FindAll",
+        Operation::FindAll,
         information,
         FindAll3(
             MidiEndpointDeviceInformationSortOrder::EndpointDeviceId,
@@ -122,14 +123,16 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
                 | MidiEndpointDeviceInformationFilters::DiagnosticLoopback
         ) -> Option<IVectorView<MidiEndpointDeviceInformation>>
     )?
-    .ok_or(Error::Refused { call: "FindAll" })?;
+    .ok_or(Error::Refused {
+        operation: Operation::FindAll,
+    })?;
     // Read by index: the collection's `IntoIterator` unwraps a failed read.
-    let count = list.Size().map_err(call_error("IVectorView::Size"))?;
+    let count = list.Size().map_err(call_error(Operation::VectorViewSize))?;
     (0..count)
         .map(|index| {
             let endpoint = list
                 .GetAt(index)
-                .map_err(call_error("IVectorView::GetAt"))?;
+                .map_err(call_error(Operation::VectorViewGetAt))?;
             loopbacks.describe(&endpoint)
         })
         .collect()
@@ -139,77 +142,79 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
 ///
 /// # Errors
 ///
-/// `Error::Call` when a read fails, the block list's reads (its size and each block) and
+/// `Error::Os` when a read fails, the block list's reads (its size and each block) and
 /// the stream configuration's included, and `Error::Refused` when the service answers with
 /// no Endpoint Info, block list or block group. No stream configuration is no agreed
 /// protocol.
-fn read_declared(information: &MidiEndpointDeviceInformation) -> Result<Declared, Error> {
+fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<EndpointInfo, Error> {
     let declared = call!(
-        "GetDeclaredEndpointInfo",
+        Operation::GetDeclaredEndpointInfo,
         *information,
         GetDeclaredEndpointInfo() -> Option<MidiDeclaredEndpointInfo>
     )?
     .ok_or(Error::Refused {
-        call: "GetDeclaredEndpointInfo",
+        operation: Operation::GetDeclaredEndpointInfo,
     })?;
-    let info = PlatformInfo {
-        midi1: call!("SupportsMidi10Protocol", declared, SupportsMidi10Protocol() -> bool)?,
-        midi2: call!("SupportsMidi20Protocol", declared, SupportsMidi20Protocol() -> bool)?,
+    let info = PlatformEndpointInfo {
+        midi1: call!(Operation::SupportsMidi10Protocol, declared, SupportsMidi10Protocol() -> bool)?,
+        midi2: call!(Operation::SupportsMidi20Protocol, declared, SupportsMidi20Protocol() -> bool)?,
         rx_jr: call!(
-            "SupportsReceivingJitterReductionTimestamps",
+            Operation::SupportsReceivingJitterReductionTimestamps,
             declared,
             SupportsReceivingJitterReductionTimestamps() -> bool
         )?,
         tx_jr: call!(
-            "SupportsSendingJitterReductionTimestamps",
+            Operation::SupportsSendingJitterReductionTimestamps,
             declared,
             SupportsSendingJitterReductionTimestamps() -> bool
         )?,
-        static_blocks: call!("HasStaticFunctionBlocks", declared, HasStaticFunctionBlocks() -> bool)?,
+        static_blocks: call!(Operation::HasStaticFunctionBlocks, declared, HasStaticFunctionBlocks() -> bool)?,
         block_count: call!(
-            "DeclaredFunctionBlockCount",
+            Operation::DeclaredFunctionBlockCount,
             declared,
             DeclaredFunctionBlockCount() -> u8
         )?,
         version_major: call!(
-            "SpecificationVersionMajor",
+            Operation::SpecificationVersionMajor,
             declared,
             SpecificationVersionMajor() -> u8
         )?,
         version_minor: call!(
-            "SpecificationVersionMinor",
+            Operation::SpecificationVersionMinor,
             declared,
             SpecificationVersionMinor() -> u8
         )?,
     };
     let list = call!(
-        "GetDeclaredFunctionBlocks",
+        Operation::GetDeclaredFunctionBlocks,
         *information,
         GetDeclaredFunctionBlocks() -> Option<IVectorView<MidiFunctionBlock>>
     )?
     .ok_or(Error::Refused {
-        call: "GetDeclaredFunctionBlocks",
+        operation: Operation::GetDeclaredFunctionBlocks,
     })?;
-    let count = list.Size().map_err(call_error("IVectorView::Size"))?;
+    let count = list.Size().map_err(call_error(Operation::VectorViewSize))?;
     let blocks = (0..count)
         .map(|index| {
             let block = list
                 .GetAt(index)
-                .map_err(call_error("IVectorView::GetAt"))?;
+                .map_err(call_error(Operation::VectorViewGetAt))?;
             platform_block(&block).map(|block| function_block(&block))
         })
         .collect::<Result<_, _>>()?;
     let stream = call!(
-        "GetDeclaredStreamConfiguration",
+        Operation::GetDeclaredStreamConfiguration,
         *information,
         GetDeclaredStreamConfiguration() -> Option<MidiDeclaredStreamConfiguration>
     )?;
     // An endpoint with no stream configuration has agreed no protocol.
     let protocol = match stream {
-        Some(stream) => agreed_protocol(call!("Protocol", stream, Protocol() -> MidiProtocol)?.0),
+        Some(stream) => {
+            agreed_protocol(call!(Operation::Protocol, stream, Protocol() -> MidiProtocol)?.0)
+        }
         None => None,
     };
-    Ok(Declared {
+    Ok(EndpointInfo {
         info: endpoint_info(&info),
         blocks,
         protocol,
@@ -217,30 +222,33 @@ fn read_declared(information: &MidiEndpointDeviceInformation) -> Result<Declared
 }
 
 /// The service's numbers of `block`.
-fn platform_block(block: &MidiFunctionBlock) -> Result<PlatformBlock, Error> {
-    let first_group = call!("FirstGroup", *block, FirstGroup() -> Option<MidiGroup>)?
-        .ok_or(Error::Refused { call: "FirstGroup" })?;
-    Ok(PlatformBlock {
-        number: call!("Number", *block, Number() -> u8)?,
-        name: call!("Name", *block, Name() -> HSTRING)?.to_string(),
-        active: call!("IsActive", *block, IsActive() -> bool)?,
-        direction: call!("Direction", *block, Direction() -> MidiFunctionBlockDirection)?.0,
-        ui_hint: call!("UIHint", *block, UIHint() -> MidiFunctionBlockUIHint)?.0,
+fn platform_block(block: &MidiFunctionBlock) -> Result<PlatformFunctionBlockInfo, Error> {
+    let first_group = call!(Operation::FirstGroup, *block, FirstGroup() -> Option<MidiGroup>)?
+        .ok_or(Error::Refused {
+            operation: Operation::FirstGroup,
+        })?;
+    Ok(PlatformFunctionBlockInfo {
+        number: call!(Operation::Number, *block, Number() -> u8)?,
+        name: call!(Operation::Name, *block, Name() -> HSTRING)?.to_string(),
+        active: call!(Operation::IsActive, *block, IsActive() -> bool)?,
+        direction: call!(Operation::Direction, *block, Direction() -> MidiFunctionBlockDirection)?
+            .0,
+        ui_hint: call!(Operation::UIHint, *block, UIHint() -> MidiFunctionBlockUIHint)?.0,
         midi1: call!(
-            "RepresentsMidi10Connection",
+            Operation::RepresentsMidi10Connection,
             *block,
             RepresentsMidi10Connection() -> MidiFunctionBlockRepresentsMidi10Connection
         )?
         .0,
-        first_group: call!("Index", first_group, Index() -> u8)?,
-        groups: call!("GroupCount", *block, GroupCount() -> u8)?,
+        first_group: call!(Operation::Index, first_group, Index() -> u8)?,
+        groups: call!(Operation::GroupCount, *block, GroupCount() -> u8)?,
         ci_version: call!(
-            "MidiCIMessageVersionFormat",
+            Operation::MidiCIMessageVersionFormat,
             *block,
             MidiCIMessageVersionFormat() -> u8
         )?,
         max_sysex8_streams: call!(
-            "MaxSystemExclusive8Streams",
+            Operation::MaxSystemExclusive8Streams,
             *block,
             MaxSystemExclusive8Streams() -> u8
         )?,

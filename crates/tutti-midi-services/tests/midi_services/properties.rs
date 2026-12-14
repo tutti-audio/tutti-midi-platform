@@ -26,7 +26,7 @@ fn loopback(which: Loopback) -> Endpoint {
 fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
     for which in [Loopback::A, Loopback::B] {
         let declared = loopback(which)
-            .declared
+            .info
             .expect("the service answers for a diagnostic loopback endpoint");
         assert!(
             declared.info.protocols == Protocols::from_bits(true, true),

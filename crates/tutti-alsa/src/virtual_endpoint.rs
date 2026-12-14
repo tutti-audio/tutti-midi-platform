@@ -7,11 +7,11 @@ use tutti_ump::stream::ProductInstanceId;
 
 use crate::client::Client;
 use crate::endpoint_info::{
-    BlockFields, BlockRecord, EndpointRecord, IdentityWords, UmpEndpoint, block_number, c_name_of,
+    BlockFields, BlockRecord, EndpointInfo, EndpointRecord, IdentityWords, block_number, c_name_of,
     endpoint_flags, offered_bits, protocol_bits, version_word,
 };
 
-use crate::error::{Operation, Result, check};
+use crate::error::{Error, Operation, check};
 use crate::sys;
 
 impl Client {
@@ -24,7 +24,7 @@ impl Client {
     /// block past number 31 and [`crate::Error::Reserved`] for a reserved protocol or
     /// MIDI 1.0 port, all before anything is published; else the code of the
     /// call that failed.
-    pub fn publish_ump_endpoint(&self, endpoint: &UmpEndpoint) -> Result<()> {
+    pub fn create_virtual_endpoint(&self, endpoint: &EndpointInfo) -> Result<(), Error> {
         let info = EndpointRecord::new()?;
         let p = info.as_ptr();
         let cname = c_name_of(endpoint.name.as_deref())?;

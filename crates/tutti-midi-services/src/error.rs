@@ -3,7 +3,7 @@
 /// Why a call into Windows MIDI Services failed.
 ///
 /// A code is the `HRESULT` the call returned, as the signed 32-bit value Windows
-/// documents it as.
+/// documents it as; [`raw_os_error`](Self::raw_os_error) returns it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The API is not there: its activation failed. Until Windows has the API in the box,
@@ -20,19 +20,19 @@ pub enum Error {
     /// its Legacy API mode.
     #[error("the Windows MIDI service is not available")]
     ServiceUnavailable,
-    /// A call failed.
-    #[error("{call} failed ({code:#010x})")]
-    Call {
+    /// A call failed with an `HRESULT`.
+    #[error("{operation} failed ({code:#010x})")]
+    Os {
         /// The WinRT member that failed.
-        call: &'static str,
+        operation: Operation,
         /// Its `HRESULT`.
         code: i32,
     },
     /// A call answered with nothing or `false`, which is how the API reports a refusal.
-    #[error("{call} was refused")]
+    #[error("{operation} was refused")]
     Refused {
         /// The WinRT member that refused.
-        call: &'static str,
+        operation: Operation,
     },
     /// The connection is closed: by `close`, by its session closing, or by the service.
     #[error("the endpoint connection is closed")]
@@ -66,10 +66,147 @@ pub enum Error {
     },
 }
 
-/// The conversion of a failed call `call` to its error.
-pub(crate) fn call(call: &'static str) -> impl FnOnce(windows_core::Error) -> Error {
-    move |e| Error::Call {
-        call,
+impl Error {
+    /// The `HRESULT` the service or the runtime returned, for an error that carries one
+    /// (`ApiMissing`, `Os`); `None` for the checks the binding makes itself.
+    #[must_use]
+    pub fn raw_os_error(&self) -> Option<i32> {
+        match *self {
+            Self::ApiMissing { code } | Self::Os { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+}
+
+/// The WinRT member a call failed in or was refused by, named as the API names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Operation {
+    /// `MidiEndpointDeviceWatcher.Added (registering the handler)`.
+    Added,
+    /// `AddedDevice`.
+    AddedDevice,
+    /// `ConnectionId`.
+    ConnectionId,
+    /// `CreateEndpointConnection`.
+    CreateEndpointConnection,
+    /// `DeclaredFunctionBlockCount`.
+    DeclaredFunctionBlockCount,
+    /// `DiagnosticsLoopbackAEndpointDeviceId`.
+    DiagnosticsLoopbackAEndpointDeviceId,
+    /// `DiagnosticsLoopbackBEndpointDeviceId`.
+    DiagnosticsLoopbackBEndpointDeviceId,
+    /// `Direction`.
+    Direction,
+    /// `DisconnectEndpointConnection`.
+    DisconnectEndpointConnection,
+    /// `EndpointDeviceId`.
+    EndpointDeviceId,
+    /// `EnsureServiceAvailable`.
+    EnsureServiceAvailable,
+    /// The arguments the service called an event handler with.
+    EventArguments,
+    /// `FillWordArray`.
+    FillWordArray,
+    /// `FindAll`.
+    FindAll,
+    /// `FirstGroup`.
+    FirstGroup,
+    /// `GetDeclaredEndpointInfo`.
+    GetDeclaredEndpointInfo,
+    /// `GetDeclaredFunctionBlocks`.
+    GetDeclaredFunctionBlocks,
+    /// `GetDeclaredStreamConfiguration`.
+    GetDeclaredStreamConfiguration,
+    /// `GroupCount`.
+    GroupCount,
+    /// `HasStaticFunctionBlocks`.
+    HasStaticFunctionBlocks,
+    /// `Index`.
+    Index,
+    /// `IsActive`.
+    IsActive,
+    /// `MaxSystemExclusive8Streams`.
+    MaxSystemExclusive8Streams,
+    /// The arguments the service called the message handler with.
+    MessageArguments,
+    /// `MessageReceived`.
+    MessageReceived,
+    /// `MidiCIMessageVersionFormat`.
+    MidiCIMessageVersionFormat,
+    /// `MidiEndpointDeviceWatcher.Create`.
+    MidiEndpointDeviceWatcherCreate,
+    /// `MidiSession.Close`.
+    MidiSessionClose,
+    /// `MidiSession.Create`.
+    MidiSessionCreate,
+    /// `Name`.
+    Name,
+    /// `Now`.
+    Now,
+    /// `Number`.
+    Number,
+    /// `Open`.
+    Open,
+    /// `Protocol`.
+    Protocol,
+    /// `QueryInterface`.
+    QueryInterface,
+    /// `MidiEndpointDeviceWatcher.Removed (registering the handler)`.
+    Removed,
+    /// `RemovedDevice`.
+    RemovedDevice,
+    /// `RepresentsMidi10Connection`.
+    RepresentsMidi10Connection,
+    /// `SendSingleMessageWordArray`.
+    SendSingleMessageWordArray,
+    /// `SpecificationVersionMajor`.
+    SpecificationVersionMajor,
+    /// `SpecificationVersionMinor`.
+    SpecificationVersionMinor,
+    /// `Start`.
+    Start,
+    /// `Stop`.
+    Stop,
+    /// `MidiEndpointDeviceWatcher.Stopped (registering the handler)`.
+    Stopped,
+    /// `SupportsMidi10Protocol`.
+    SupportsMidi10Protocol,
+    /// `SupportsMidi20Protocol`.
+    SupportsMidi20Protocol,
+    /// `SupportsReceivingJitterReductionTimestamps`.
+    SupportsReceivingJitterReductionTimestamps,
+    /// `SupportsSendingJitterReductionTimestamps`.
+    SupportsSendingJitterReductionTimestamps,
+    /// `Timestamp`.
+    Timestamp,
+    /// `TimestampConstantSendImmediately`.
+    TimestampConstantSendImmediately,
+    /// `TimestampFrequency`.
+    TimestampFrequency,
+    /// `UIHint`.
+    UIHint,
+    /// `MidiEndpointDeviceWatcher.Updated (registering the handler)`.
+    Updated,
+    /// `UpdatedDevice`.
+    UpdatedDevice,
+    /// `IVectorView::GetAt`.
+    VectorViewGetAt,
+    /// `IVectorView::Size`.
+    VectorViewSize,
+}
+
+impl core::fmt::Display for Operation {
+    /// The member's name.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self, f)
+    }
+}
+
+/// The conversion of a failed call `operation` to its error.
+pub(crate) fn call(operation: Operation) -> impl FnOnce(windows_core::Error) -> Error {
+    move |e| Error::Os {
+        operation,
         code: e.code().0,
     }
 }

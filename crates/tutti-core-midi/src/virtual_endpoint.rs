@@ -589,8 +589,8 @@ mod endpoint_create_tests {
 #[cfg(target_os = "macos")]
 mod coremidi {
     use super::*;
-    use crate::client::SharedClient;
-    use crate::error::{Error, Operation, OsStatus, catch};
+    use crate::client::Client;
+    use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Receiver};
     use crate::output::{EventList, capacity};
     use block2::DynBlock;
@@ -635,7 +635,7 @@ mod coremidi {
     /// Send this timestamp to mean "now" (CoreMIDI treats 0 as immediate delivery).
     const MIDI_TIMESTAMP_NOW: MIDITimeStamp = 0;
 
-    /// A CoreMIDI virtual source that speaks the UMP protocol it was created with.
+    /// A CoreMIDI virtual source (`MIDISourceCreateWithProtocol`) that speaks the UMP protocol it was created with.
     ///
     /// It carries UMP words end to end, so JR Timestamps and other MIDI-2-only
     /// messages survive to the wire. Owns its endpoint, which is disposed on drop.
@@ -644,19 +644,19 @@ mod coremidi {
     /// handle into CoreMIDI, whose objects are internally synchronised.
     #[derive(Debug)]
     #[must_use = "dropping it removes the virtual source"]
-    pub struct UmpSource {
+    pub struct VirtualSource {
         source: MIDIEndpointRef,
         protocol: MIDIProtocolID,
     }
 
-    impl UmpSource {
+    impl VirtualSource {
         /// Creates a virtual source named `name` carrying `protocol` on `client`,
         /// visible to other apps as a UMP-capable MIDI source.
         ///
         /// # Errors
         ///
-        /// [`Error::Call`] when CoreMIDI refuses the endpoint.
-        pub fn new(client: SharedClient, name: &str, protocol: Protocol) -> Result<Self, Error> {
+        /// [`Error::Os`] when CoreMIDI refuses the endpoint.
+        pub fn new(client: Client, name: &str, protocol: Protocol) -> Result<Self, Error> {
             let protocol = protocol_id(protocol);
             let source_name = CFString::new(name);
             let client = client.get();
@@ -672,8 +672,7 @@ mod coremidi {
                     &mut source,
                 )
             };
-            OsStatus::check(status)
-                .map_err(|status| Error::call(Operation::CreateSource, status))?;
+            Error::check(Operation::MIDISourceCreateWithProtocol, status)?;
             Ok(Self { source, protocol })
         }
 
@@ -685,7 +684,7 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::Call`] when `MIDIReceivedEventList` returns a non-zero status, and
+        /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status, and
         /// [`Error::EventListFull`] when the message does not fit an event list (a
         /// message is at most 4 words, so it always does).
         pub fn send(&self, ump: &Ump) -> Result<(), Error> {
@@ -710,10 +709,10 @@ mod coremidi {
         // copies.
         let status = unsafe { MIDIReceivedEventList(endpoint, list.as_ptr()) };
 
-        OsStatus::check(status).map_err(|status| Error::call(Operation::ReceivedEventList, status))
+        Error::check(Operation::MIDIReceivedEventList, status)
     }
 
-    impl Drop for UmpSource {
+    impl Drop for VirtualSource {
         fn drop(&mut self) {
             // SAFETY: the endpoint was created in `new` and is disposed exactly once,
             // here. Its client is process-wide and outlives it.
@@ -743,7 +742,7 @@ mod coremidi {
         /// 2-word MIDI 2.0 note and a 4-word SysEx8 each fit the event list.
         #[test]
         fn a_message_of_each_length_is_sent() {
-            let source = UmpSource::new(test_client(), "tutti-core-midi-test", Protocol::Midi2)
+            let source = VirtualSource::new(test_client(), "tutti-core-midi-test", Protocol::Midi2)
                 .expect("CoreMIDI");
             assert_eq!(source.send(&Ump::masked([0x0020_1234, 0, 0, 0])), Ok(()));
             assert_eq!(
@@ -784,29 +783,29 @@ mod coremidi {
     ///
     /// Dropping a destination from inside its own callback deadlocks, since the
     /// callback holds that lock.
-    pub struct UmpDestination {
+    pub struct VirtualDestination {
         endpoint: MIDIEndpointRef,
         // Dropped after `endpoint` is disposed (see `Drop`).
         receiver: Receiver,
     }
 
-    impl fmt::Debug for UmpDestination {
+    impl fmt::Debug for VirtualDestination {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("UmpDestination")
+            f.debug_struct("VirtualDestination")
                 .field("endpoint", &self.endpoint)
                 .finish_non_exhaustive()
         }
     }
 
-    impl UmpDestination {
+    impl VirtualDestination {
         /// Publishes a virtual destination named `name` carrying `protocol` on
         /// `client`; `on_ump` gets each message sent to it.
         ///
         /// # Errors
         ///
-        /// [`Error::Call`] when the endpoint cannot be created.
+        /// [`Error::Os`] when the endpoint cannot be created.
         pub fn new<F>(
-            client: SharedClient,
+            client: Client,
             name: &str,
             protocol: Protocol,
             on_ump: F,
@@ -832,8 +831,7 @@ mod coremidi {
                     receiver.block(),
                 )
             };
-            OsStatus::check(status)
-                .map_err(|status| Error::call(Operation::CreateDestination, status))?;
+            Error::check(Operation::MIDIDestinationCreateWithProtocol, status)?;
             Ok(Self { endpoint, receiver })
         }
 
@@ -851,7 +849,7 @@ mod coremidi {
         }
     }
 
-    impl Drop for UmpDestination {
+    impl Drop for VirtualDestination {
         fn drop(&mut self) {
             // SAFETY: the endpoint is ours, created above and disposed once. The
             // receiver, dropped after this, then empties the callback.
@@ -867,7 +865,8 @@ mod coremidi {
         u16::from(bytes[0].get()) | (u16::from(bytes[1].get()) << 7)
     }
 
-    /// A CoreMIDI virtual UMP Endpoint that declares its Function Blocks.
+    /// A CoreMIDI virtual UMP Endpoint (`MIDIUMPMutableEndpoint`) that declares its
+    /// Function Blocks.
     ///
     /// [`new`](Self::new) makes it: it registers the blocks as static, enables the
     /// endpoint and reads the blocks back, each CoreMIDI call once, in that order.
@@ -875,7 +874,7 @@ mod coremidi {
     /// Other apps see one UMP Endpoint with the blocks it was created with, a source
     /// they read from and a destination they write to. Its [`sender`](Self::sender)
     /// publishes on the source, and `on_ump` receives what is written to the
-    /// destination, as [`UmpDestination`](crate::UmpDestination)'s callback does (the
+    /// destination, as [`VirtualDestination`](crate::VirtualDestination)'s callback does (the
     /// same receive block and drop order). Dropping it disables the
     /// endpoint, which removes it from other apps, and then releases it.
     ///
@@ -883,10 +882,10 @@ mod coremidi {
     ///
     /// ```compile_fail,E0277
     /// fn send<T: Send>() {}
-    /// send::<tutti_core_midi::UmpEndpoint>();
+    /// send::<tutti_core_midi::VirtualEndpoint>();
     /// ```
     #[must_use = "dropping it removes the endpoint"]
-    pub struct UmpEndpoint {
+    pub struct VirtualEndpoint {
         // `None` only while `Drop` releases it.
         endpoint: Option<Retained<MIDIUMPMutableEndpoint>>,
         sender: UmpSender,
@@ -897,16 +896,16 @@ mod coremidi {
         _receiver: Receiver,
     }
 
-    impl core::fmt::Debug for UmpEndpoint {
+    impl core::fmt::Debug for VirtualEndpoint {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            f.debug_struct("UmpEndpoint")
+            f.debug_struct("VirtualEndpoint")
                 .field("source", &self.sender.source)
                 .field("blocks", &self.blocks)
                 .finish_non_exhaustive()
         }
     }
 
-    /// What may leave the main thread of an [`UmpEndpoint`]: a send on its source and
+    /// What may leave the main thread of an [`VirtualEndpoint`]: a send on its source and
     /// its callback's counters.
     ///
     /// ```
@@ -935,7 +934,7 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped, and [`Error::Call`]
+        /// [`Error::EndpointGone`] once the endpoint is dropped, and [`Error::Os`]
         /// when `MIDIReceivedEventList` returns a non-zero status.
         pub fn send(&self, ump: &Ump) -> Result<(), Error> {
             let live = self.live.read();
@@ -966,7 +965,7 @@ mod coremidi {
         function_blocks: Retained<NSArray<MIDIUMPMutableFunctionBlock>>,
     }
 
-    impl UmpEndpoint {
+    impl VirtualEndpoint {
         /// Creates the endpoint `name` on `client`, carrying `protocol`, identified as
         /// `device` (the Device Identity, M2-104 §7.1.3) with Product Instance Id
         /// `instance` (§7.1.5, `None` for none), registers `blocks` as its static
@@ -999,9 +998,10 @@ mod coremidi {
         /// [`Error::Block`] for a block CoreMIDI cannot carry (checked before the class
         /// lookup, so it is the same on every macOS), [`Error::UmpEndpointUnsupported`]
         /// before macOS 15, [`Error::Exception`] when CoreMIDI raises an Objective-C
-        /// exception, [`Error::NotPermitted`] (the registration and the enable) or
-        /// [`Error::Objc`] when it refuses a call, [`Error::NoObject`] when it refuses to
-        /// make the endpoint or the registration reports failure without an error,
+        /// exception, [`Error::Objc`] when it refuses a call (the registration and the
+        /// enable, with the `NSError` code `kMIDINotPermitted`, -10844, in the refusal
+        /// CoreMIDI gives while other processes create endpoints), [`Error::NoObject`]
+        /// when it refuses to make the endpoint or the registration reports failure without an error,
         /// [`Error::BlockNumber`] for a number the spec cannot hold, and
         /// [`Error::BlockReadBack`] when CoreMIDI lists blocks other than the
         /// registered ones.
@@ -1011,7 +1011,7 @@ mod coremidi {
         )]
         pub fn new<F>(
             main: MainThreadMarker,
-            _client: SharedClient,
+            _client: Client,
             name: &str,
             protocol: Protocol,
             device: &IdentityReply,
@@ -1039,7 +1039,6 @@ mod coremidi {
             let (endpoint, function_blocks) = autoreleasepool(|_| {
                 catch(|| allocate(name, protocol, device, instance, &blocks, &receiver))
             })
-            .map_err(Error::from)
             .and_then(|inner| inner)?;
             // Taken down on an error return, since the endpoint may be enabled by then.
             let mut held = TakeDown::new(
@@ -1111,8 +1110,8 @@ mod coremidi {
         // SAFETY: every initialiser is sent to a freshly allocated object with valid
         // arguments, the strings and `info` live across their calls, and the callback
         // block is the receiver's, which CoreMIDI copies before `init` returns. The
-        // block outlives the endpoint: the receiver outlives it (`UmpEndpoint::new`
-        // and `UmpEndpoint` take the endpoint down first), and `Receiver::new` also
+        // block outlives the endpoint: the receiver outlives it (`VirtualEndpoint::new`
+        // and `VirtualEndpoint` take the endpoint down first), and `Receiver::new` also
         // leaks one reference to the block.
         let endpoint = unsafe {
         let info = MIDI2DeviceInfo::initWithManufacturerID_family_modelNumber_revisionLevel(
@@ -1135,7 +1134,7 @@ mod coremidi {
             receiver.block().cast::<DynBlock<_>>(),
         )
     }
-    .ok_or(Error::NoObject(Operation::CreateUmpEndpoint))?;
+    .ok_or(Error::NoObject(Operation::MIDIUMPMutableEndpointInit))?;
         Ok((endpoint, function_blocks))
     }
 
@@ -1153,7 +1152,6 @@ mod coremidi {
                 read_back(&live.endpoint, blocks)
             })
         })
-        .map_err(Error::from)
         .and_then(|inner| inner)
     }
 
@@ -1220,7 +1218,7 @@ mod coremidi {
         function_blocks: &NSArray<MIDIUMPMutableFunctionBlock>,
         count: usize,
     ) -> Result<(), Error> {
-        let operation = Operation::RegisterFunctionBlocks;
+        let operation = Operation::MIDIUMPMutableEndpointRegisterFunctionBlocks;
         // SAFETY: plain messages to the live endpoint with an array of live blocks.
         let result =
             unsafe { endpoint.registerFunctionBlocks_markAsStatic_error(function_blocks, true) }
@@ -1246,7 +1244,7 @@ mod coremidi {
     fn enable(endpoint: &MIDIUMPMutableEndpoint) -> Result<(), Error> {
         // SAFETY: a plain message to the live endpoint.
         unsafe { endpoint.setEnabled_error(true) }
-            .map_err(|e| objc(Operation::EnableUmpEndpoint, &e))
+            .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetEnabled, &e))
     }
 
     /// The Objective-C Function Block for `block`.
@@ -1268,7 +1266,7 @@ mod coremidi {
             block.enabled,
         )
     }
-    .ok_or(Error::NoObject(Operation::CreateFunctionBlock))
+    .ok_or(Error::NoObject(Operation::MIDIUMPMutableFunctionBlockInit))
     }
 
     /// `operation` failed with `error`. Called inside [`catch`].
@@ -1306,7 +1304,7 @@ mod coremidi {
         let _ = autoreleasepool(|_| catch(|| drop(endpoint)));
     }
 
-    impl Drop for UmpEndpoint {
+    impl Drop for VirtualEndpoint {
         fn drop(&mut self) {
             // Waits for a send in flight, then sends are refused by name: nothing
             // reaches CoreMIDI once this releases the lock.
@@ -1352,7 +1350,7 @@ mod coremidi {
             assert_eq!(MIDIUMPFunctionBlockUIHint::SenderReceiver.0, UI_HINT_BOTH);
         }
 
-        const OP: Operation = Operation::RegisterFunctionBlocks;
+        const OP: Operation = Operation::MIDIUMPMutableEndpointRegisterFunctionBlocks;
 
         fn classified(code: isize, domain: &str) -> RegisterFailure<Error> {
             classify(OP, code, domain.into(), "d".into())
@@ -1368,10 +1366,10 @@ mod coremidi {
 
         #[test]
         fn a_real_ns_error_is_refused_even_with_the_missing_error_domain_or_code() {
-            assert_eq!(
+            assert!(matches!(
                 classified(-10844, "NSOSStatusErrorDomain"),
-                RegisterFailure::Refused(Error::NotPermitted(OP))
-            );
+                RegisterFailure::Refused(Error::Objc { code: -10844, .. })
+            ));
             assert!(matches!(
                 classified(-10843, "NSOSStatusErrorDomain"),
                 RegisterFailure::Refused(Error::Objc { code: -10843, .. })

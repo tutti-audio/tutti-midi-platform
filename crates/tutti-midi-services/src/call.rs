@@ -24,14 +24,14 @@ pub(crate) fn abi(name: &windows_core::HSTRING) -> *mut core::ffi::c_void {
 /// Calls the member `$method` of the interface `$interface` (any interface or class whose
 /// vtable has it: a class's is its default interface's) with `$arg`s, and returns what it
 /// writes through its last parameter as a `$out`, or the `HRESULT` it failed with as an
-/// `Error::Call` named `$name`. Without `-> $out` the member writes nothing.
+/// `Error::Os` named `$name`. Without `-> $out` the member writes nothing.
 ///
 /// `$out` is the type that is `Default` and has the layout of what the member writes: a
 /// `bool`, an integer, a `GUID`, or an `Option` of an interface or an `HSTRING` (a null
 /// pointer when empty). Each `$arg` is a value of the type the vtable's parameter has, in its
 /// order, a slice being its length and pointer.
 macro_rules! call {
-    ($name:literal, $interface:expr, $method:ident($($arg:expr),*) -> $out:ty) => {{
+    ($name:expr, $interface:expr, $method:ident($($arg:expr),*) -> $out:ty) => {{
         let interface = &$interface;
         let mut out = <$out>::default();
         // SAFETY: `interface` is live and has the vtable's type, so `as_raw` is the `this` its
@@ -50,7 +50,7 @@ macro_rules! call {
             .map(|()| out)
             .map_err($crate::error::call($name))
     }};
-    ($name:literal, $interface:expr, $method:ident($($arg:expr),*)) => {{
+    ($name:expr, $interface:expr, $method:ident($($arg:expr),*)) => {{
         let interface = &$interface;
         // SAFETY: as above, with no result written.
         let code = unsafe {

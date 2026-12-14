@@ -19,14 +19,14 @@
 //! |---|---|
 //! | `client.rs` | `Client`: an open sequencer client in UMP MIDI-2.0 mode (or a legacy one), closed on drop; `UmpVersion`; `poll_descriptors`, the client's input descriptors as `libc::pollfd`s for the caller's own `poll(2)` |
 //! | `ports.rs` | `Address`, `ClientId`, `PortId`, `PortCaps`, `PortKind` (a port's client and number, what it allows, what it is); `open_port`, `connect_from`, `connect_to`, `list_ports` (`Ports`, `PortEntry`) |
-//! | `input.rs` | `read_event` and `Read`; `Event`, an event copied out of alsa-lib's buffer (a UMP message, an announcement or a notice) |
+//! | `input.rs` | `read_event` and `Read`; `Event`, an event copied out of alsa-lib's buffer (a UMP message, a `Notification` or `Other`) |
 //! | `output.rs` | `send_to_subscribers`, `send_to_subscribers_at` and `output_free` |
 //! | `clock.rs` | `QueueClock`: the queue a stamped port reads its timestamps from, and the clock that says what time it is now (`start_queue`, `stamp_port`) |
-//! | `endpoint_info.rs` | `UmpEndpoint`, `UmpBlock`: what the sequencer records of a client's UMP Endpoint (the protocol in use as a `MaybeReserved<tutti_ump::stream::Protocol>`, the protocols offered as a `tutti_ump::stream::EndpointInfo`) and its Function Blocks (a `tutti_ump::function_block::Info` and a name), from `Client::ump_endpoint` |
-//! | `notification.rs` | `Announced`, what an announce-port event says, and `connect_from_announce` |
-//! | `virtual_endpoint.rs` | with alsa-lib 1.2.13 or newer (`cfg(alsa_ump_create)`), `Client::publish_ump_endpoint` records an Endpoint and its blocks for the client itself |
+//! | `endpoint_info.rs` | `EndpointInfo`, `FunctionBlockInfo`: what the sequencer records of a client's UMP Endpoint (the protocol in use as a `MaybeReserved<tutti_ump::stream::Protocol>`, the protocols offered as a `tutti_ump::stream::EndpointInfo`) and its Function Blocks (a `tutti_ump::function_block::Info` and a name), from `Client::endpoint_info` |
+//! | `notification.rs` | `Notification`, what an announce-port event says, and `connect_from_announce` |
+//! | `virtual_endpoint.rs` | with alsa-lib 1.2.13 or newer (`cfg(alsa_ump_create)`), `Client::create_virtual_endpoint` records an Endpoint and its blocks for the client itself |
 //! | `legacy.rs` | `LegacyEvent`, what a legacy (MIDI 1.0 byte-event) client reads from `Client::open_legacy`'s `read_legacy_event`: `tutti_midi1` channel voice and system messages, SysEx bytes, and the events ALSA bundles (`SND_SEQ_EVENT_NOTE`, `CONTROL14`, `NONREGPARAM`, `REGPARAM`); it sends with `send_channel_voice`, `send_system` and `send_sysex` |
-//! | `error.rs` | `Error`, `Operation`: the alsa-lib call that failed and the OS error it returned |
+//! | `error.rs` | `Error`, `Operation`: the alsa-lib call that failed and its code, from `Error::raw_os_error` |
 //!
 //! The raw declarations are a private module (`sys`), with alsa-lib's C names so a
 //! reader can grep its headers. `snd_seq_ump_event_t` mirrors a C struct whose last
@@ -69,9 +69,9 @@ mod virtual_endpoint;
 
 pub use client::{Client, UmpVersion};
 pub use clock::QueueClock;
-pub use endpoint_info::{UmpBlock, UmpEndpoint};
-pub use error::{Error, Operation, Result};
+pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
+pub use error::{Error, Operation};
 pub use input::{Event, Read};
 pub use legacy::LegacyEvent;
-pub use notification::Announced;
+pub use notification::Notification;
 pub use ports::{Address, ClientId, PortCaps, PortEntry, PortId, PortKind, Ports};

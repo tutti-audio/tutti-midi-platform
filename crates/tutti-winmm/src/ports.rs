@@ -21,7 +21,9 @@ use windows_sys::Win32::Media::Multimedia::{
     DRV_QUERYDEVICEINTERFACE, DRV_QUERYDEVICEINTERFACESIZE,
 };
 
-use crate::error::{Direction, Error, MmOperation, check};
+use crate::error::{Error, Operation, check};
+use crate::input::Input;
+use crate::output::Output;
 
 /// What a driver reports of one port.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +52,7 @@ fn input_caps(index: u32) -> Result<Caps, Error> {
             size_of::<MIDIINCAPSW>() as u32,
         )
     };
-    check(MmOperation::MidiInGetDevCaps, code)?;
+    check(Operation::MidiInGetDevCaps, code)?;
     // The struct is packed: read each field by value, never by reference.
     let (manufacturer, product, name) = (caps.wMid, caps.wPid, caps.szPname);
     Ok(Caps {
@@ -76,7 +78,7 @@ fn output_caps(index: u32) -> Result<Caps, Error> {
             size_of::<MIDIOUTCAPSW>() as u32,
         )
     };
-    check(MmOperation::MidiOutGetDevCaps, code)?;
+    check(Operation::MidiOutGetDevCaps, code)?;
     let (manufacturer, product, name) = (caps.wMid, caps.wPid, caps.szPname);
     Ok(Caps {
         manufacturer,
@@ -116,26 +118,19 @@ mod sealed {
 
 use sealed::Sealed;
 
-/// Which way a [`Port`] goes: [`Input`] or [`Output`]. Sealed.
+/// Which way a [`Port`] goes: it is opened as an [`Input`] or an [`Output`].
+/// Sealed.
 pub trait PortKind: Sealed {
-    /// The direction this marks.
-    const DIRECTION: Direction;
+    /// The `open` function of this direction, which names a [`Error::PortMoved`].
+    const OPEN: Operation;
 }
 
-/// The marker of an input port.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Input;
-
-/// The marker of an output port.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Output;
-
 impl PortKind for Input {
-    const DIRECTION: Direction = Direction::Input;
+    const OPEN: Operation = Operation::MidiInOpen;
 }
 
 impl PortKind for Output {
-    const DIRECTION: Direction = Direction::Output;
+    const OPEN: Operation = Operation::MidiOutOpen;
 }
 
 impl Sealed for Input {
@@ -248,11 +243,11 @@ impl Device {
 /// `Ok` when `now`, the report at a listed port's position, is the `listed`
 /// device; [`Error::PortMoved`] when it is another, or the driver reports
 /// nothing there any more.
-fn same_device(direction: Direction, listed: &Device, now: Option<&Device>) -> Result<(), Error> {
+fn same_device(operation: Operation, listed: &Device, now: Option<&Device>) -> Result<(), Error> {
     if now.is_some_and(|now| listed.is_same(now)) {
         Ok(())
     } else {
-        Err(Error::PortMoved { direction })
+        Err(Error::PortMoved { operation })
     }
 }
 
@@ -319,16 +314,15 @@ fn read_string(get: impl Fn(*mut u8, *mut u32, *mut u32) -> u32) -> Option<Strin
 }
 
 /// A listed port of direction `D`: the only thing
-/// [`MidiIn::open`](crate::MidiIn::open) or [`MidiOut::open`](crate::MidiOut::open)
+/// [`Input::open`](crate::Input::open) or [`Output::open`](crate::Output::open)
 /// takes.
-#[derive(Clone, Debug)]
 pub struct Port<D: PortKind> {
     /// The position in winmm's list when listed: opened by, and never shown.
     index: u32,
     device: Device,
     /// The friendly name, read on the first [`name`](Self::name).
     friendly: OnceLock<Option<String>>,
-    side: PhantomData<D>,
+    side: PhantomData<fn() -> D>,
 }
 
 /// Two ports are equal when they are the same position holding the same
@@ -340,6 +334,26 @@ impl<D: PortKind> PartialEq for Port<D> {
 }
 
 impl<D: PortKind> Eq for Port<D> {}
+
+impl<D: PortKind> Clone for Port<D> {
+    fn clone(&self) -> Self {
+        Self {
+            index: self.index,
+            device: self.device.clone(),
+            friendly: self.friendly.clone(),
+            side: PhantomData,
+        }
+    }
+}
+
+impl<D: PortKind> std::fmt::Debug for Port<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Port")
+            .field("index", &self.index)
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A listed input port.
 pub type InputPort = Port<Input>;
@@ -407,7 +421,7 @@ impl<D: PortKind> Port<D> {
     /// driver reports nothing there.
     pub(crate) fn verify(&self) -> Result<(), Error> {
         same_device(
-            D::DIRECTION,
+            D::OPEN,
             &self.device,
             Device::read::<D>(self.index).as_ref(),
         )
@@ -434,12 +448,12 @@ mod tests {
     fn a_position_that_now_holds_another_interface_is_moved() {
         let listed = device(Some(r"\\?\usb#a"), "Keys");
         let same = device(Some(r"\\?\usb#a"), "Keys");
-        assert!(same_device(Direction::Input, &listed, Some(&same)).is_ok());
+        assert!(same_device(Operation::MidiInOpen, &listed, Some(&same)).is_ok());
         for now in [device(Some(r"\\?\usb#b"), "Keys"), device(None, "Keys")] {
             assert!(matches!(
-                same_device(Direction::Input, &listed, Some(&now)),
+                same_device(Operation::MidiInOpen, &listed, Some(&now)),
                 Err(Error::PortMoved {
-                    direction: Direction::Input
+                    operation: Operation::MidiInOpen
                 })
             ));
         }
@@ -448,18 +462,25 @@ mod tests {
     #[test]
     fn without_an_interface_the_caps_decide() {
         let listed = device(None, "Keys");
-        assert!(same_device(Direction::Output, &listed, Some(&device(None, "Keys"))).is_ok());
-        assert!(same_device(Direction::Output, &listed, Some(&device(None, "Pads"))).is_err());
-        assert!(same_device(Direction::Output, &listed, Some(&device(Some("x"), "Keys"))).is_err());
+        assert!(same_device(Operation::MidiOutOpen, &listed, Some(&device(None, "Keys"))).is_ok());
+        assert!(same_device(Operation::MidiOutOpen, &listed, Some(&device(None, "Pads"))).is_err());
+        assert!(
+            same_device(
+                Operation::MidiOutOpen,
+                &listed,
+                Some(&device(Some("x"), "Keys"))
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn a_position_that_vanished_is_moved_not_a_bad_device_id() {
         let listed = device(Some(r"\\?\usb#a"), "Keys");
         assert!(matches!(
-            same_device(Direction::Output, &listed, None),
+            same_device(Operation::MidiOutOpen, &listed, None),
             Err(Error::PortMoved {
-                direction: Direction::Output
+                operation: Operation::MidiOutOpen
             })
         ));
     }

@@ -1,9 +1,9 @@
-//! `ump_endpoints` reads what a UMP Endpoint with Function Blocks declares.
+//! `endpoints` reads what a UMP Endpoint with Function Blocks declares.
 //!
 //! The test registers a virtual UMP Endpoint of its own (macOS 15's
 //! `MIDIUMPMutableEndpoint`), so the read has a real endpoint to find. The class
 //! exists from macOS 15: the test asserts it is there on 15 or later, and that
-//! `ump_endpoints` says `Unsupported` before it.
+//! `endpoints` says `UmpEndpointUnsupported` before it.
 #![cfg(target_os = "macos")]
 #![allow(
     clippy::undocumented_unsafe_blocks,
@@ -22,7 +22,7 @@ use objc2_core_midi::{
     MIDIUMPFunctionBlockUIHint, MIDIUMPMutableEndpoint, MIDIUMPMutableFunctionBlock,
 };
 use objc2_foundation::{NSArray, NSString};
-use tutti_core_midi::{UmpEndpointInfo, UmpEndpointsError, ump_endpoints};
+use tutti_core_midi::{EndpointInfo, Error, endpoints};
 use tutti_ump::Group;
 use tutti_ump::function_block::{
     Count, Direction, GroupsSpanned, Info, Midi1Bandwidth, UserInterfaceHint,
@@ -46,7 +46,7 @@ fn an_endpoint_reads_back_its_protocol_and_blocks() {
     let major = support::macos_major().expect("sw_vers names the macOS version");
     assert_eq!(has_class, major >= 15, "the class exists from macOS 15");
     if !has_class {
-        assert_eq!(ump_endpoints().err(), Some(UmpEndpointsError::Unsupported));
+        assert_eq!(endpoints().err(), Some(Error::UmpEndpointUnsupported));
         return;
     }
     // Nothing reads the manager before the endpoint exists: with no run loop in
@@ -124,7 +124,7 @@ fn an_endpoint_reads_back_its_protocol_and_blocks() {
         endpoint
     };
 
-    let ours = ump_endpoints()
+    let ours = endpoints()
         .expect("the manager class exists and CoreMIDI raised no exception")
         .into_iter()
         .find(is_ours)
@@ -193,7 +193,7 @@ fn an_endpoint_reads_back_its_protocol_and_blocks() {
     drop(callback);
 }
 
-fn is_ours(endpoint: &UmpEndpointInfo) -> bool {
+fn is_ours(endpoint: &EndpointInfo) -> bool {
     endpoint
         .blocks
         .iter()

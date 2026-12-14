@@ -420,7 +420,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-alsa-ffi"
+name = "tutti-alsa"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -431,7 +431,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-coremidi-ffi"
+name = "tutti-core-midi"
 version = "0.1.0"
 dependencies = [
  "block2",
@@ -593,7 +593,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-winmidi2-ffi"
+name = "tutti-midi-services"
 version = "0.1.0"
 dependencies = [
  "thiserror",
@@ -605,7 +605,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-winmm-ffi"
+name = "tutti-winmm"
 version = "0.1.0"
 dependencies = [
  "loom",

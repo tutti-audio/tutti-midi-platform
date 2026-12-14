@@ -1,0 +1,46 @@
+use tutti_midi1::Message;
+use tutti_midi1::U7;
+use tutti_midi1::data_format::parse_exact;
+use tutti_winmm::{MidiOut, Output, OutputPort, ports};
+
+/// Part of the name the Windows built-in synth is listed under.
+const GS_WAVETABLE: &str = "GS Wavetable";
+
+/// The payload of the Roland GS reset (between `F0` and `F7`): Data Set 1 to device
+/// 0x10, address 40 00 7F, data 00, and its checksum. The built-in synth takes it.
+const GS_RESET: [u8; 9] = [0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41];
+
+/// The built-in synth, or a failure that lists what is there.
+fn synth() -> OutputPort {
+    let ports = ports::<Output>();
+    let names: Vec<String> = ports.iter().map(|p| p.caps().name.clone()).collect();
+    let Some(port) = ports
+        .into_iter()
+        .find(|p| p.caps().name.contains(GS_WAVETABLE))
+    else {
+        panic!("the built-in GS Wavetable Synth output is missing; outputs: {names:?}");
+    };
+    port
+}
+
+#[test]
+fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
+    let port = synth();
+    for round in 0..2 {
+        let mut out = MidiOut::open(&port)
+            .unwrap_or_else(|e| panic!("the synth opens in round {round}: {e:?}"));
+        let Some(Message::ChannelVoice(channel, note_on)) = parse_exact(&[0x90, 0x3C, 0x64]) else {
+            panic!("a Note On");
+        };
+        let Some(Message::ChannelVoice(_, note_off)) = parse_exact(&[0x80, 0x3C, 0x00]) else {
+            panic!("a Note Off");
+        };
+        out.send_channel_voice(channel, &note_on).expect("note on");
+        out.send_channel_voice(channel, &note_off)
+            .expect("note off");
+        let reset = GS_RESET.map(|byte| U7::new(byte).expect("a 7-bit byte"));
+        out.long(&reset).expect("the GS reset is sent whole");
+        // Dropping resets and closes the port, so the next open is not refused
+        // as allocated.
+    }
+}

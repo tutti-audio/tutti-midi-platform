@@ -1,6 +1,6 @@
-# tutti-midi-sys
+# tutti-midi-platform
 
-[![CI](https://github.com/tutti-audio/tutti-midi-sys/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-midi-sys/actions/workflows/ci.yml)
+[![CI](https://github.com/tutti-audio/tutti-midi-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-midi-platform/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](Cargo.toml)
 
@@ -10,10 +10,10 @@ Safe Rust bindings to the operating systems' MIDI APIs: ALSA's sequencer on Linu
 
 | Crate | The API | Platform |
 |---|---|---|
-| `tutti-alsa-ffi` | the ALSA sequencer and its UMP interface | Linux (needs `libasound2-dev` and `pkg-config` to build) |
-| `tutti-coremidi-ffi` | CoreMIDI, with MIDI 2.0 virtual endpoints and device endpoints | macOS |
-| `tutti-winmm-ffi` | the Windows Multimedia MIDI API (MIDI 1.0 bytes) | Windows |
-| `tutti-winmidi2-ffi` | Windows MIDI Services (`Windows.Devices.Midi2`) | Windows |
+| `tutti-alsa` | the ALSA sequencer and its UMP interface | Linux (needs `libasound2-dev` and `pkg-config` to build) |
+| `tutti-core-midi` | CoreMIDI, with MIDI 2.0 virtual endpoints and device endpoints | macOS |
+| `tutti-winmm` | the Windows Multimedia MIDI API (MIDI 1.0 bytes) | Windows |
+| `tutti-midi-services` | Windows MIDI Services (`Windows.Devices.Midi2`) | Windows |
 
 A crate is empty on the platforms it does not target, so the workspace builds everywhere.
 

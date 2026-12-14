@@ -10,7 +10,7 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # tutti-alsa-ffi builds against alsa-lib's headers; the other three crates are empty on Linux
+  # tutti-alsa builds against alsa-lib's headers; the other three crates are empty on Linux
   # apart from their OS-free checks, which the tests here run. The macOS and Windows crates are
   # also linted for their own target from Linux (`DOCS_RS` skips a C build script that needs
   # Apple's toolchain; the Windows crates are pure Rust).
@@ -29,10 +29,10 @@ jobs:
       - run: cargo doc --workspace --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo clippy -p tutti-coremidi-ffi --target aarch64-apple-darwin --all-targets --all-features --locked
+      - run: cargo clippy -p tutti-core-midi --target aarch64-apple-darwin --all-targets --all-features --locked
         env:
           DOCS_RS: "1"
-      - run: cargo clippy -p tutti-winmm-ffi -p tutti-winmidi2-ffi --target x86_64-pc-windows-msvc --all-targets --all-features --locked
+      - run: cargo clippy -p tutti-winmm -p tutti-midi-services --target x86_64-pc-windows-msvc --all-targets --all-features --locked
 
   # CoreMIDI: the unit and integration tests need the OS's MIDI server, which a macOS runner has.
   macos:
@@ -40,8 +40,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo clippy -p tutti-coremidi-ffi --all-targets --all-features --locked
-      - run: cargo test -p tutti-coremidi-ffi --all-features --locked
+      - run: cargo clippy -p tutti-core-midi --all-targets --all-features --locked
+      - run: cargo test -p tutti-core-midi --all-features --locked
 
   # winmm and Windows MIDI Services: the tests that need no service or audio endpoint.
   windows:
@@ -49,8 +49,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo clippy -p tutti-winmm-ffi -p tutti-winmidi2-ffi --all-targets --all-features --locked
-      - run: cargo test -p tutti-winmm-ffi -p tutti-winmidi2-ffi --locked
+      - run: cargo clippy -p tutti-winmm -p tutti-midi-services --all-targets --all-features --locked
+      - run: cargo test -p tutti-winmm -p tutti-midi-services --locked
 
   # The suites that open the diagnostic loopback endpoints (`services-tests`) and the built-in
   # synth (`synth-tests`) need the MIDI service and an audio endpoint, which a hosted runner may
@@ -61,10 +61,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo test -p tutti-winmidi2-ffi --features services-tests --locked
-      - run: cargo test -p tutti-winmm-ffi --features synth-tests --locked
+      - run: cargo test -p tutti-midi-services --features services-tests --locked
+      - run: cargo test -p tutti-winmm --features synth-tests --locked
 
-  # The registry in tutti-winmm-ffi's `lifetime.rs` is compiled on every target, and its loom
+  # The registry in tutti-winmm's `lifetime.rs` is compiled on every target, and its loom
   # model checks every interleaving of an OS callback with the teardown.
   loom:
     runs-on: ubuntu-latest
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo test -p tutti-winmm-ffi --release --lib loom_model --locked
+      - run: cargo test -p tutti-winmm --release --lib loom_model --locked
 
   # Licences, advisories, bans and sources of the dependency tree, from deny.toml.
   deny:

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/tutti-alsa-ffi",
-    "crates/tutti-coremidi-ffi",
-    "crates/tutti-winmm-ffi",
-    "crates/tutti-winmidi2-ffi",
+    "crates/tutti-alsa",
+    "crates/tutti-core-midi",
+    "crates/tutti-winmm",
+    "crates/tutti-midi-services",
 ]
 
 [workspace.package]
@@ -13,7 +13,7 @@ edition = "2024"
 # Equals the pinned development toolchain in `rust-toolchain.toml`.
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/tutti-audio/tutti-midi-sys"
+repository = "https://github.com/tutti-audio/tutti-midi-platform"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"

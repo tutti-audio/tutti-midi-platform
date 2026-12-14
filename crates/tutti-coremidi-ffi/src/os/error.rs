@@ -65,10 +65,6 @@ pub enum Error {
         /// What it returned.
         status: OsStatus,
     },
-    /// The protocol is a reserved value (only a reader of the wire builds
-    /// one), and no endpoint is created in it.
-    #[error("no endpoint is created in a reserved protocol")]
-    ReservedProtocol,
     /// A message does not fit the event list it is sent in.
     #[error("the message does not fit the event list")]
     EventListFull,

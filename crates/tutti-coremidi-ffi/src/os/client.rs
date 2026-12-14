@@ -15,9 +15,12 @@ use core_foundation::string::CFString;
 use coremidi_sys::{MIDIClientCreate, MIDIClientRef, MIDINotification};
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::sync::Mutex;
+use std::sync::{MutexGuard, OnceLock};
 use std::task::Poll;
-use tutti_platform::Instant;
+use std::time::Instant;
+use tutti_rt_gauge::Tally;
+use tutti_rt_lock::Mutex;
+use tutti_rt_panic::PanicTally;
 
 /// What a client's notifications are delivered to.
 type Callback = Box<dyn Fn(Notification) + Send + Sync>;
@@ -35,8 +38,21 @@ enum Claim {
 
 static CLAIM: Mutex<Claim> = Mutex::new(Claim::Free);
 
-fn claim() -> std::sync::MutexGuard<'static, Claim> {
-    CLAIM.lock().unwrap_or_else(|p| p.into_inner())
+fn claim() -> MutexGuard<'static, Claim> {
+    CLAIM.lock()
+}
+
+/// The panics of the notification closure that `notify` contained. The process has
+/// one client, so it has one count; it is made when the start is, off CoreMIDI's
+/// thread.
+static NOTIFICATION_PANICS: OnceLock<Tally<u64>> = OnceLock::new();
+
+/// How many calls of the closure the client's notifications go to panicked. Each
+/// panic was contained and the notification it was for was lost; the next
+/// notification reaches the closure as usual. Zero before a client is started.
+#[must_use]
+pub fn notification_panics() -> u64 {
+    NOTIFICATION_PANICS.get().map_or(0, Tally::get)
 }
 
 /// The process's one CoreMIDI client: the only way to hold one is a
@@ -102,8 +118,8 @@ impl StartClient {
     /// retry.
     ///
     /// The closure runs on the polling thread, inside CoreMIDI: it must not wait
-    /// on a call into CoreMIDI. A panic out of it aborts the process at the
-    /// `extern` boundary, so the closure contains its own panics.
+    /// on a call into CoreMIDI. A panic out of it is contained: the notification
+    /// is lost and [`notification_panics`] counts it.
     ///
     /// # Errors
     ///
@@ -123,6 +139,7 @@ impl StartClient {
             return Err(Error::ClientExists);
         }
         *claimed = Claim::Starting;
+        NOTIFICATION_PANICS.get_or_init(Tally::new);
         let callback: Callback = Box::new(on_notification);
         Ok(Self {
             name: CFString::new(name),
@@ -230,7 +247,11 @@ unsafe extern "C" fn notify(message: *const MIDINotification, context: *mut c_vo
     // holds it.
     let (message, callback) = unsafe { (&*message, &*context.cast::<Callback>()) };
     let notification = Notification::from_message_id(message.messageID);
-    callback(notification);
+    // Each call is independent (`Fn`), so a panic loses only its notification and is
+    // counted; an unwind past this `extern "C"` function would abort the process.
+    if let Some(panics) = NOTIFICATION_PANICS.get() {
+        PanicTally::new(panics.clone()).run((), || callback(notification));
+    }
 }
 
 /// The client of a test process: started once, whichever test needs it first.
@@ -247,7 +268,7 @@ pub(crate) fn test_client() -> SharedClient {
                     return done;
                 }
                 let deadline = start.deadline();
-                tutti_fixtures::wait_until(
+                crate::test_support::wait_until(
                     "the next attempt's instant",
                     std::time::Duration::from_secs(30),
                     || Instant::now() >= deadline,

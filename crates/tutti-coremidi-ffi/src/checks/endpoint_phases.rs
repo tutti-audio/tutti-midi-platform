@@ -10,7 +10,7 @@
 use super::backoff::{Backoff, Failure, poll_attempt};
 use super::os_status::OsStatus;
 use std::task::Poll;
-use tutti_platform::Instant;
+use std::time::Instant;
 
 /// A phase of the creation, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,9 +151,9 @@ impl<T> Drop for TakeDown<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ms;
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
-    use tutti_fixtures::midi::ms;
 
     const REFUSED: OsStatus = OsStatus::NOT_PERMITTED;
 

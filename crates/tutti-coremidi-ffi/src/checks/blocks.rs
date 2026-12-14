@@ -2,12 +2,15 @@
 //! fields as the platform's numbers, and the blocks CoreMIDI cannot carry.
 //!
 //! CoreMIDI numbers the blocks of an endpoint itself, in registration order, and
-//! its block type has no MIDI-CI version. A [`FunctionBlockInfo`] whose number is
+//! its block type has no MIDI-CI version. An [`Info`] whose number is
 //! not its position, or that declares a MIDI-CI version, is refused by name
 //! ([`BlockRefusal`]), never registered without it. The numbers other apps read are
 //! the ones CoreMIDI gave, which `UmpEndpoint::blocks` reads back.
 
-use tutti_ump::{BlockDirection, CiVersion, Field, FunctionBlockInfo, Midi1Port, UiHint};
+use tutti_ump::function_block::{
+    Direction, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
+};
+use tutti_ump::reserved::MaybeReserved;
 
 /// `MIDIUMPFunctionBlockDirection` of `MIDIMessages.h`: the spec's direction field
 /// (M2-104 §7.1.8) `0b01` input, `0b10` output, `0b11` bidirectional.
@@ -79,7 +82,7 @@ pub enum BlockRefusal {
         /// The block's number.
         id: u8,
         /// The MIDI-CI message version it declares.
-        version: Field<CiVersion>,
+        version: MaybeReserved<MidiCiVersion>,
     },
     /// The number of SysEx 8 streams is past the 7 bits CoreMIDI holds.
     #[error("block {id} declares {streams} SysEx 8 streams, and CoreMIDI holds at most 127")]
@@ -119,12 +122,12 @@ pub(crate) struct PlatformBlock {
 ///
 /// [`BlockRefusal`] for the first block (in number order) CoreMIDI cannot carry.
 pub(crate) fn platform_blocks(
-    blocks: &[(FunctionBlockInfo, Option<&str>)],
+    blocks: &[(Info, Option<&str>)],
 ) -> Result<Vec<PlatformBlock>, BlockRefusal> {
     let mut numbered = Vec::with_capacity(blocks.len());
     for (info, name) in blocks {
         let id = info
-            .id
+            .number
             .value()
             .ok_or(BlockRefusal::Reserved(BlockField::Id))?;
         numbered.push((id.get(), info, *name));
@@ -142,11 +145,7 @@ pub(crate) fn platform_blocks(
         .collect()
 }
 
-fn platform_block(
-    id: u8,
-    info: &FunctionBlockInfo,
-    name: Option<&str>,
-) -> Result<PlatformBlock, BlockRefusal> {
+fn platform_block(id: u8, info: &Info, name: Option<&str>) -> Result<PlatformBlock, BlockRefusal> {
     if let Some(version) = info.midi_ci_version {
         return Err(BlockRefusal::MidiCiVersion { id, version });
     }
@@ -157,22 +156,22 @@ fn platform_block(
         });
     }
     let direction = match info.direction {
-        BlockDirection::Input => DIRECTION_INPUT,
-        BlockDirection::Output => DIRECTION_OUTPUT,
-        BlockDirection::Bidirectional => DIRECTION_BIDIRECTIONAL,
-        _ => return Err(BlockRefusal::Reserved(BlockField::Direction)),
+        MaybeReserved::Value(Direction::Input) => DIRECTION_INPUT,
+        MaybeReserved::Value(Direction::Output) => DIRECTION_OUTPUT,
+        MaybeReserved::Value(Direction::Bidirectional) => DIRECTION_BIDIRECTIONAL,
+        MaybeReserved::Reserved(_) => return Err(BlockRefusal::Reserved(BlockField::Direction)),
     };
     let midi1 = match info.midi1 {
-        Midi1Port::No => MIDI1_NOT_A_PORT,
-        Midi1Port::Unrestricted => MIDI1_UNRESTRICTED,
-        Midi1Port::Restricted => MIDI1_RESTRICTED,
-        _ => return Err(BlockRefusal::Reserved(BlockField::Midi1)),
+        None => MIDI1_NOT_A_PORT,
+        Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted)) => MIDI1_UNRESTRICTED,
+        Some(MaybeReserved::Value(Midi1Bandwidth::Restricted)) => MIDI1_RESTRICTED,
+        Some(MaybeReserved::Reserved(_)) => return Err(BlockRefusal::Reserved(BlockField::Midi1)),
     };
-    let ui_hint = match info.ui_hint {
-        UiHint::Unknown => UI_HINT_UNKNOWN,
-        UiHint::Receiver => UI_HINT_RECEIVER,
-        UiHint::Sender => UI_HINT_SENDER,
-        UiHint::Both => UI_HINT_BOTH,
+    let ui_hint = match info.user_interface_hint {
+        UserInterfaceHint::Unknown => UI_HINT_UNKNOWN,
+        UserInterfaceHint::Receiver => UI_HINT_RECEIVER,
+        UserInterfaceHint::Sender => UI_HINT_SENDER,
+        UserInterfaceHint::Both => UI_HINT_BOTH,
     };
     let first_group = info
         .first_group

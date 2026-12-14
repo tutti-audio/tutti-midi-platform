@@ -91,10 +91,10 @@ impl<'a> EventList<'a> {
 mod tests {
     use super::*;
     use crate::os::source::protocol_id;
-    use tutti_ump::Protocol;
+    use tutti_ump::stream::Protocol;
 
     fn midi2() -> MIDIProtocolID {
-        protocol_id(Protocol::Midi2).expect("MIDI 2.0 has an id")
+        protocol_id(Protocol::Midi2)
     }
 
     /// A packet that does not fit the buffer is `EventListFull`, whatever `Add`

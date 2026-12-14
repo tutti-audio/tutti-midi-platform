@@ -11,14 +11,9 @@
 //! Each case that reads CoreMIDI's own listing of UMP Endpoints (`ump_endpoints`)
 //! reads it as another app would. The class exists from macOS 15: a case creates
 //! the endpoint on 15 or later and asserts the refusal by name before it.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "a test starts the threads it races, outside any executor"
-)]
 
-/// An allocation inside an `RtScope` aborts the running test.
-#[global_allocator]
-static ALLOC: tutti_fixtures::RtAllocCheck = tutti_fixtures::RtAllocCheck;
+#[path = "../support/mod.rs"]
+mod support;
 
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(not(target_os = "macos"), path = "other.rs")]

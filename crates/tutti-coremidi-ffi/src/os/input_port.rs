@@ -20,7 +20,8 @@ use super::endpoint::{Endpoint, Source};
 use super::error::{Error, Operation, OsStatus};
 use super::receive::{Event, Receiver};
 use super::source::protocol_id;
-use tutti_ump::{Protocol, Ump};
+use tutti_ump::Ump;
+use tutti_ump::stream::Protocol;
 
 /// A CoreMIDI input port connected to one source, in the UMP protocol it was
 /// created with. Every UMP message the source sends is handed to the callback given
@@ -33,8 +34,8 @@ use tutti_ump::{Protocol, Ump};
 /// ([`truncated`](Self::truncated)). Owns its port, which is disposed on drop, and
 /// that disconnects it.
 ///
-/// A panic out of the callback aborts the process, so the callback contains its
-/// own panics. Dropping the port
+/// A panic out of the callback is contained and ends the delivery: the callback
+/// is not called again ([`panicked`](Self::panicked)). Dropping the port
 /// waits for a call in progress, so it must not run inside the callback. The
 /// port's block is never freed, so a call CoreMIDI still has in flight after the
 /// drop finds no callback: each port keeps a few dozen bytes for the life of the
@@ -60,14 +61,14 @@ impl InputPort {
     ///
     /// # Errors
     ///
-    /// [`Error::ReservedProtocol`] for a reserved `protocol`, and [`Error::Call`]
+    /// [`Error::Call`]
     /// when CoreMIDI refuses the port or the connection (the source went away).
     ///
     /// Only a source connects; a destination is another type:
     ///
     /// ```compile_fail,E0308
     /// use tutti_coremidi_ffi::{Destination, Endpoint, InputPort, SharedClient};
-    /// use tutti_ump::Protocol;
+    /// use tutti_ump::stream::Protocol;
     ///
     /// fn connect_to_a_destination(client: SharedClient, destination: &Endpoint<Destination>) {
     ///     let _ = InputPort::connect(
@@ -93,7 +94,7 @@ impl InputPort {
         N: FnMut() -> S + Send + 'static,
         F: FnMut(&mut S, Option<Duration>, Ump) + Send + 'static,
     {
-        let protocol = protocol_id(protocol)?;
+        let protocol = protocol_id(protocol);
         let mut list: Option<S> = None;
         let receiver = Receiver::new(move |event| match event {
             Event::List => list = Some(new_list()),
@@ -135,6 +136,13 @@ impl InputPort {
     #[must_use]
     pub fn truncated(&self) -> u64 {
         self.receiver.truncated()
+    }
+
+    /// Whether the callback panicked. The panic was contained, and the callback
+    /// is not called again.
+    #[must_use]
+    pub fn panicked(&self) -> bool {
+        self.receiver.panicked()
     }
 }
 

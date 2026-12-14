@@ -12,22 +12,18 @@ use coremidi_sys::{
     MIDIEndpointDispose, MIDIEndpointRef, MIDIProtocolID, MIDIReceivedEventList,
     MIDISourceCreateWithProtocol, MIDITimeStamp, kMIDIProtocol_1_0, kMIDIProtocol_2_0,
 };
-use tutti_ump::{Protocol, Ump};
+use tutti_ump::Ump;
+use tutti_ump::stream::Protocol;
 
 /// CoreMIDI's id (`MIDIProtocolID`) for the protocol a virtual endpoint
 /// carries: `kMIDIProtocol_1_0` for MIDI 1.0 channel voice messages in UMP
 /// packets, `kMIDIProtocol_2_0` for MIDI 2.0 Protocol messages.
-///
-/// # Errors
-///
-/// [`Error::ReservedProtocol`] for a reserved protocol, which has no id.
-pub(crate) fn protocol_id(protocol: Protocol) -> Result<MIDIProtocolID, Error> {
+pub(crate) fn protocol_id(protocol: Protocol) -> MIDIProtocolID {
     let id = match protocol {
         Protocol::Midi1 => kMIDIProtocol_1_0,
         Protocol::Midi2 => kMIDIProtocol_2_0,
-        _ => return Err(Error::ReservedProtocol),
     };
-    Ok(id as MIDIProtocolID)
+    id as MIDIProtocolID
 }
 
 /// Send this timestamp to mean "now" (CoreMIDI treats 0 as immediate delivery).
@@ -53,10 +49,9 @@ impl UmpSource {
     ///
     /// # Errors
     ///
-    /// [`Error::ReservedProtocol`] for a reserved `protocol`, and
     /// [`Error::Call`] when CoreMIDI refuses the endpoint.
     pub fn new(client: SharedClient, name: &str, protocol: Protocol) -> Result<Self, Error> {
-        let protocol = protocol_id(protocol)?;
+        let protocol = protocol_id(protocol);
         let source_name = CFString::new(name);
         let client = client.get();
 
@@ -123,25 +118,18 @@ impl Drop for UmpSource {
 mod tests {
     use super::*;
     use crate::os::client::test_client;
-    use tutti_ump::read_protocol;
 
-    /// A reserved protocol has no CoreMIDI id: no endpoint is created in it, and
-    /// the two defined ones map to the two ids.
+    /// The two protocols map to the two CoreMIDI ids.
     #[test]
-    fn a_reserved_protocol_is_refused() {
-        assert_eq!(protocol_id(read_protocol(0)), Err(Error::ReservedProtocol));
+    fn the_two_protocols_map_to_the_two_ids() {
         assert_eq!(
             protocol_id(Protocol::Midi1),
-            Ok(kMIDIProtocol_1_0 as MIDIProtocolID)
+            kMIDIProtocol_1_0 as MIDIProtocolID
         );
         assert_eq!(
             protocol_id(Protocol::Midi2),
-            Ok(kMIDIProtocol_2_0 as MIDIProtocolID)
+            kMIDIProtocol_2_0 as MIDIProtocolID
         );
-        assert!(matches!(
-            UmpSource::new(test_client(), "tutti-ffi-test", read_protocol(3)),
-            Err(Error::ReservedProtocol)
-        ));
     }
 
     /// A message of every length reaches the endpoint: a 1-word JR Timestamp, a
@@ -150,8 +138,11 @@ mod tests {
     fn a_message_of_each_length_is_sent() {
         let source =
             UmpSource::new(test_client(), "tutti-ffi-test", Protocol::Midi2).expect("CoreMIDI");
-        assert_eq!(source.send(&Ump([0x0020_1234, 0, 0, 0])), Ok(()));
-        assert_eq!(source.send(&Ump([0x4090_3C00, 0x8000_0000, 0, 0])), Ok(()));
-        assert_eq!(source.send(&Ump([0x5001_0000, 1, 2, 3])), Ok(()));
+        assert_eq!(source.send(&Ump::masked([0x0020_1234, 0, 0, 0])), Ok(()));
+        assert_eq!(
+            source.send(&Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])),
+            Ok(())
+        );
+        assert_eq!(source.send(&Ump::masked([0x5001_0000, 1, 2, 3])), Ok(()));
     }
 }

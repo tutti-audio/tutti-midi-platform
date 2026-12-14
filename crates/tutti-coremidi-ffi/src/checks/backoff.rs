@@ -9,7 +9,7 @@
 use super::os_status::OsStatus;
 use std::task::Poll;
 use std::time::Duration;
-use tutti_platform::Instant;
+use std::time::Instant;
 
 /// How long a client creation keeps retrying, measured from the first attempt.
 /// It covers the MIDI server's restart of about five seconds with room to spare.
@@ -188,7 +188,7 @@ pub(crate) fn poll_attempt<T, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tutti_fixtures::midi::ms;
+    use crate::test_support::ms;
 
     const SERVER_GONE: OsStatus = OsStatus::SERVER_GONE;
     const REFUSED: OsStatus = OsStatus::NOT_PERMITTED;

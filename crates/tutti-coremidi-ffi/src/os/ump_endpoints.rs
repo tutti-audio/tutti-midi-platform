@@ -4,10 +4,9 @@
 //! Objective-C classes, so `coremidi-sys` (C functions) does not carry them;
 //! `objc2-core-midi`'s generated bindings do, and this module is the only code
 //! that names them. What it returns is `tutti-ump`'s values (a Function
-//! Block Info and an Endpoint Info Notification, with a value the spec does not
-//! define kept as the field's reserved raw); `tutti-midi-hardware` turns them
-//! into `tutti-midi-device`'s Function Blocks and checks them against M2-104
-//! there.
+//! Block Info and an Endpoint Info, with a value the spec does not
+//! define kept as the field's reserved raw); what a report that is not consistent
+//! means is for the caller to decide.
 //!
 //! The classes do not exist before macOS 15. [`ump_endpoints`] asks the
 //! Objective-C runtime for the manager class first and returns
@@ -24,11 +23,14 @@ use objc2_core_midi::{
     MIDI2DeviceInfo, MIDIUMPEndpoint, MIDIUMPEndpointManager, MIDIUMPFunctionBlock,
     MIDIUMPProtocolOptions,
 };
-use tutti_ump::{
-    DeviceIdentity, EndpointInfoNotification, FunctionBlockCount, FunctionBlockInfo,
-    FunctionBlocks, ManufacturerId, OsFunctionBlock, Protocol, SoftwareRevision, Sysex8StreamCount,
-    U7, UiHint, UmpVersion, read_function_block, read_protocol,
-};
+use tutti_midi1::U7;
+use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
+use tutti_midi1::sysex::ManufacturerId;
+use tutti_ump::discovery::Protocols;
+use tutti_ump::function_block::{Info, UserInterfaceHint};
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::{EndpointInfo, Protocol, UmpVersion};
+use tutti_ump::sysex8::MaxStreams;
 
 /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +39,7 @@ pub struct UmpBlockInfo {
     /// carries it. A value CoreMIDI reports that the spec does not define is the
     /// field's reserved raw. `MIDIUMPFunctionBlock` has no MIDI-CI version, so
     /// that is `0` (none).
-    pub info: FunctionBlockInfo,
+    pub info: Info,
     /// `name`, when it is not empty.
     pub name: Option<String>,
 }
@@ -47,20 +49,20 @@ pub struct UmpBlockInfo {
 pub struct UmpEndpointInfo {
     /// `MIDIProtocol`, the protocol in use: `kMIDIProtocol_1_0` is 1 and
     /// `kMIDIProtocol_2_0` is 2, anything else reserved.
-    pub protocol: Protocol,
+    pub protocol: MaybeReserved<Protocol>,
     /// What the endpoint offers, as its Endpoint Info Notification:
     /// `supportedMIDIProtocols` (the endpoint may negotiate MIDI 2.0 later
     /// even while `protocol` is MIDI 1.0), whether its blocks are static, how
     /// many it has and its JR Timestamp capabilities. CoreMIDI reports no UMP
     /// version, so that is UMP 1.1, which macOS 15 speaks.
-    pub offered: EndpointInfoNotification,
+    pub offered: EndpointInfo,
     /// The unique id of the endpoint's source (what a device sends from), when
     /// it has one.
     pub source_unique_id: Option<UniqueId>,
     /// The unique id of its destination, when it has one.
     pub destination_unique_id: Option<UniqueId>,
     /// Its Device Identity (`deviceInfo`), when its bytes form one.
-    pub identity: Option<DeviceIdentity>,
+    pub identity: Option<IdentityReply>,
     /// Its Product Instance Id (`productInstanceID`), when it is not empty.
     pub instance: Option<String>,
     /// Its Function Blocks.
@@ -82,7 +84,7 @@ pub enum UmpEndpointsError {
 /// Every UMP Endpoint now.
 ///
 /// On macOS 15 CoreMIDI's listing reports every Function Block's direction as 0,
-/// so each listed block reads `BlockDirection::Reserved(0)`; the app that created
+/// so each listed block's direction reads as reserved `0`; the app that created
 /// the endpoint holds the direction it registered. From macOS 26 the listing
 /// carries the registered direction.
 ///
@@ -149,13 +151,18 @@ fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> UmpEndpointInfo {
     };
     let blocks: Vec<UmpBlockInfo> = blocks.iter().map(|b| block_info(&b)).collect();
     UmpEndpointInfo {
-        protocol: read_protocol(byte(protocol)),
-        offered: EndpointInfoNotification {
+        protocol: MaybeReserved::from_raw(byte(protocol)),
+        offered: EndpointInfo {
             version: UmpVersion::V1_1,
             static_function_blocks: is_static,
-            function_blocks: FunctionBlocks::Count(FunctionBlockCount::saturating(blocks.len())),
-            midi2: supported.contains(MIDIUMPProtocolOptions::MIDI2),
-            midi1: supported.contains(MIDIUMPProtocolOptions::MIDI1),
+            // An Endpoint has at most 32 blocks; more is as many as it can have.
+            number_of_function_blocks: MaybeReserved::from_raw(
+                u8::try_from(blocks.len().min(32)).unwrap_or(32),
+            ),
+            protocols: Protocols::from_bits(
+                supported.contains(MIDIUMPProtocolOptions::MIDI1),
+                supported.contains(MIDIUMPProtocolOptions::MIDI2),
+            ),
             rx_jr,
             tx_jr,
         },
@@ -169,7 +176,7 @@ fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> UmpEndpointInfo {
 
 /// The Device Identity `info` holds, or `None` when a byte is not 7 bits or the
 /// manufacturer bytes are no id.
-fn identity_of(info: &MIDI2DeviceInfo) -> Option<DeviceIdentity> {
+fn identity_of(info: &MIDI2DeviceInfo) -> Option<IdentityReply> {
     let pair = |value: u16| {
         Some([
             U7::new(u8::try_from(value & 0x7F).ok()?)?,
@@ -194,11 +201,11 @@ fn identity_of(info: &MIDI2DeviceInfo) -> Option<DeviceIdentity> {
         )
     };
     let [a, b, c] = manufacturer;
-    Some(DeviceIdentity {
-        manufacturer: ManufacturerId::try_from([U7::new(a)?, U7::new(b)?, U7::new(c)?]).ok()?,
-        family: pair(family)?,
-        model: pair(model)?,
-        revision: SoftwareRevision::from(bytes(revision)?),
+    Some(IdentityReply {
+        manufacturer: ManufacturerId::new([a, b, c])?,
+        family_code: pair(family)?,
+        family_member_code: pair(model)?,
+        software_revision_level: SoftwareRevisionLevel::from(bytes(revision)?),
     })
 }
 
@@ -218,18 +225,26 @@ fn block_info(block: &MIDIUMPFunctionBlock) -> UmpBlockInfo {
         )
     };
     UmpBlockInfo {
-        info: read_function_block(OsFunctionBlock {
+        info: Info {
             active,
-            id,
-            direction: byte(direction),
+            number: MaybeReserved::from_raw(id),
+            direction: MaybeReserved::from_raw(byte(direction)),
             // CoreMIDI's `UIHint` (`kMIDIUMPFunctionBlockUIHint*`) is the two bits the wire carries.
-            ui_hint: UiHint::masked(ui_hint.cast_unsigned()),
-            midi1: byte(midi1),
-            first_group,
-            groups_spanned: groups,
-            midi_ci_version: 0,
-            max_sysex8_streams: Sysex8StreamCount::new(sysex8_streams),
-        }),
+            user_interface_hint: match ui_hint.cast_unsigned() & 0x3 {
+                0 => UserInterfaceHint::Unknown,
+                1 => UserInterfaceHint::Receiver,
+                2 => UserInterfaceHint::Sender,
+                _ => UserInterfaceHint::Both,
+            },
+            midi1: match byte(midi1) {
+                0 => None,
+                raw => Some(MaybeReserved::from_raw(raw)),
+            },
+            first_group: MaybeReserved::from_raw(first_group),
+            groups_spanned: MaybeReserved::from_raw(groups),
+            midi_ci_version: None,
+            max_sysex8_streams: MaxStreams::new(sysex8_streams),
+        },
         name: (!name.is_empty()).then_some(name),
     }
 }

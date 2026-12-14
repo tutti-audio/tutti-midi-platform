@@ -19,7 +19,7 @@ pub use crate::checks::blocks::{BlockField, BlockRefusal};
 pub use crate::checks::find::FindError;
 pub use crate::checks::notification::Notification;
 pub use crate::checks::unique_id::UniqueId;
-pub use client::{SharedClient, StartClient};
+pub use client::{SharedClient, StartClient, notification_panics};
 pub use endpoint::{
     Destination, Endpoint, EndpointKind, Source, destinations, find_destination, find_source,
     sources,

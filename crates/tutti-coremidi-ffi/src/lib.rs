@@ -1,12 +1,11 @@
 #![doc = include_str!("../README.md")]
-//! The unsafe half of the macOS MIDI backend. Every `unsafe` call
-//! `tutti-midi-hardware` makes into CoreMIDI and the Mach clock lives here, behind
-//! safe handles; the backend above it is `#![forbid(unsafe_code)]` and holds the
-//! logic (enumeration, the device watch, the packet to `Instant` placement).
+//! Safe bindings to Apple's CoreMIDI and the Mach host clock. Every `unsafe` call
+//! into them lives here, behind safe handles; the code above is free of `unsafe`
+//! and holds the logic (enumeration, the device watch, placing a packet's time).
 //!
 //! The crate sits one layer above `tutti-ump` and takes and returns its types for what
 //! the UMP spec defines (protocol, Function Block fields); a value CoreMIDI holds
-//! that the spec does not define is that field's `Reserved`.
+//! that the spec does not define is that field's reserved raw (`MaybeReserved`).
 //!
 //! The crate is empty off macOS, except the checks and decisions with no OS call
 //! (`Notification`'s mapping, the identity check of a take, the retry schedule and the
@@ -17,7 +16,7 @@
 //!
 //! | | |
 //! |---|---|
-//! | `UmpSource` | a native-UMP virtual source in the MIDI 1.0 or MIDI 2.0 protocol (a `tutti_ump::Protocol`; a reserved one is refused): it disposes its endpoint on drop, and sends a UMP message as an event list. |
+//! | `UmpSource` | a native-UMP virtual source in the MIDI 1.0 or MIDI 2.0 protocol (a `tutti_ump::stream::Protocol`): it disposes its endpoint on drop, and sends a UMP message as an event list. |
 //! | `UmpDestination` | a native-UMP virtual destination: it hands its callback each UMP message of each packet with its time as an `Option<Duration>` since the host clock's origin, and counts a truncated tail it drops |
 //! | `CreateUmpEndpoint`, `UmpEndpoint` | a virtual UMP Endpoint that declares Function Blocks (macOS 15's `MIDIUMPMutableEndpoint`), made only with the process's started `SharedClient` (a process whose client failed to start has no way to create one). `CreateUmpEndpoint` is the creation, a main-thread value polled with the current time: each poll runs the attempt of the current phase (register the blocks as static, enable, read back) when one is due, a phase that succeeds starts the next with a fresh two-second bound, `deadline()` is the next attempt's instant, and dropping it before it finished disables and releases the endpoint. The `UmpEndpoint` it yields sends on its source, hands its callback what is written to its destination as `UmpDestination` does, and disables the endpoint on drop. A block CoreMIDI cannot carry (a MIDI-CI version, a number that is not its position) is `Error::Block`, a refusal with `kMIDINotPermitted` that lasts a phase's bound is `Error::RetryTimedOut` (it has been seen while other processes create endpoints and passes within milliseconds; a registration macOS 15.8.2 reports as failed without an error is accepted once the endpoint holds the registered blocks), and before macOS 15 the creation is `Error::UmpEndpointUnsupported`. |
 //! | `ump_endpoints` | the UMP Endpoints and Function Blocks CoreMIDI reports (macOS 15's `MIDIUMPEndpoint`, Objective-C classes bound through `objc2-core-midi`), as `tutti-ump` values; `UmpEndpointsError::Unsupported` before macOS 15, where the classes do not exist, and `Exception` for an Objective-C exception CoreMIDI raises (as seen when no MIDI server is reachable) |
@@ -38,17 +37,10 @@
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![warn(unsafe_op_in_unsafe_fn)]
-#![allow(
-    clippy::disallowed_types,
-    reason = "layer 0, below tutti-rt: CoreMIDI's client and receive state are std locks"
-)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "a test starts the threads it races"
-    )
-)]
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
 
 // The OS-free checks and decisions: one seam, since only `os` uses them off tests.
 #[cfg(any(target_os = "macos", test))]

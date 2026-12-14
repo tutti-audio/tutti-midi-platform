@@ -3,17 +3,24 @@
 use std::sync::mpsc;
 use std::task::Poll;
 use std::time::Duration;
+use std::time::Instant;
 use tutti_coremidi_ffi::{
     BlockRefusal, CreateUmpEndpoint, Error, InputPort, OutputPort, SharedClient, StartClient,
     UmpEndpoint, UmpEndpointInfo, find_destination, find_source, ump_endpoints,
 };
-use tutti_platform::{Instant, MainThreadMarker};
-use tutti_ump::{
-    BlockDirection, CiVersion, DeviceIdentity, Field, FirstGroup, FunctionBlockCount,
-    FunctionBlockInfo, FunctionBlocks, GroupSpan, JrTicks, ManufacturerId, Message, Midi1Port,
-    OsFunctionBlock, ProductInstanceId, Protocol, SoftwareRevision, Sysex8StreamCount, U7, UiHint,
-    Ump, Utility, read_function_block,
+use tutti_midi1::U7;
+use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
+use tutti_midi1::sysex::ManufacturerId;
+use tutti_rt_main_thread::MainThreadMarker;
+use tutti_ump::function_block::{
+    Count, Direction, GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
 };
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::{ProductInstanceId, Protocol};
+use tutti_ump::sysex8::MaxStreams;
+use tutti_ump::{Group, Ump};
+
+use crate::support::OsFunctionBlock;
 
 const KEYS: &str = "tutti-ffi-test Keys";
 const PORT: &str = "tutti-ffi-test Port";
@@ -43,7 +50,7 @@ fn client() -> SharedClient {
 /// Returns once `deadline` has passed: the instant a polled value says its next poll
 /// can make progress. The bound only guards a hang.
 fn wait_for(deadline: Instant) {
-    tutti_fixtures::wait_until("the next attempt's instant", HANG_GUARD, || {
+    crate::support::wait_until("the next attempt's instant", HANG_GUARD, || {
         Instant::now() >= deadline
     });
 }
@@ -63,36 +70,26 @@ fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("a harness = false target runs on the main thread")
 }
 
-fn block(os: OsFunctionBlock) -> FunctionBlockInfo {
-    read_function_block(os)
+fn block(os: OsFunctionBlock) -> Info {
+    os.info()
 }
 
 fn base(id: u8) -> OsFunctionBlock {
-    OsFunctionBlock {
-        active: true,
-        id,
-        direction: 3,
-        ui_hint: UiHint::Both,
-        midi1: 0,
-        first_group: 0,
-        groups_spanned: 1,
-        midi_ci_version: 0,
-        max_sysex8_streams: Sysex8StreamCount::new(0),
-    }
+    OsFunctionBlock::base(id)
 }
 
-fn keys() -> FunctionBlockInfo {
+fn keys() -> Info {
     block(OsFunctionBlock {
         groups_spanned: 2,
-        max_sysex8_streams: Sysex8StreamCount::new(3),
+        max_sysex8_streams: MaxStreams::new(3),
         ..base(0)
     })
 }
 
-fn port() -> FunctionBlockInfo {
+fn port() -> Info {
     block(OsFunctionBlock {
         direction: 1,
-        ui_hint: UiHint::Sender,
+        ui_hint: UserInterfaceHint::Sender,
         midi1: 2,
         first_group: 5,
         ..base(1)
@@ -101,17 +98,19 @@ fn port() -> FunctionBlockInfo {
 
 /// The non-commercial manufacturer id (M2-104 §7.10) with a family, model and
 /// revision whose bytes differ, so a swapped byte shows.
-fn identity() -> DeviceIdentity {
-    DeviceIdentity {
+fn identity() -> IdentityReply {
+    let u7 = |byte| U7::new(byte).unwrap();
+    IdentityReply {
         manufacturer: ManufacturerId::NON_COMMERCIAL,
-        family: [U7::of(1), U7::of(2)],
-        model: [U7::of(3), U7::of(4)],
-        revision: SoftwareRevision::from([1, 2, 3, 4].map(U7::of)),
+        family_code: [u7(1), u7(2)],
+        family_member_code: [u7(3), u7(4)],
+        software_revision_level: SoftwareRevisionLevel::from([1, 2, 3, 4].map(u7)),
     }
 }
 
+/// A JR Timestamp of 0x1234 ticks (M2-104 §4.2).
 fn jr() -> Ump {
-    Ump::from(Message::Utility(Utility::JrTimestamp(JrTicks::new(0x1234))))
+    Ump::masked([0x0020_1234, 0, 0, 0])
 }
 
 /// Creates the endpoint of the cases with its Product Instance Id: `Some` on
@@ -121,12 +120,12 @@ fn jr() -> Ump {
 fn endpoint(
     on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
 ) -> Option<(UmpEndpoint, String)> {
-    let major = tutti_fixtures::macos_major().expect("sw_vers names the macOS version");
-    let id = tutti_fixtures::unique_name("tutti-ffi");
+    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
+    let id = crate::support::unique_name("tutti-ffi");
     let created = finish(CreateUmpEndpoint::new(
         main_thread(),
         client(),
-        &tutti_fixtures::unique_name("tutti-ffi-test-endpoint"),
+        &crate::support::unique_name("tutti-ffi-test-endpoint"),
         Protocol::Midi2,
         &identity(),
         Some(&instance(&id)),
@@ -164,11 +163,11 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
         return;
     };
     let ours = listed(&id);
-    assert_eq!(ours.protocol, Protocol::Midi2);
+    assert_eq!(ours.protocol, MaybeReserved::Value(Protocol::Midi2));
     assert!(ours.offered.static_function_blocks);
     assert_eq!(
-        ours.offered.function_blocks,
-        FunctionBlocks::Count(FunctionBlockCount::of(2))
+        ours.offered.number_of_function_blocks,
+        MaybeReserved::Value(Count::new(2).unwrap())
     );
     assert!(ours.source_unique_id.is_some() && ours.destination_unique_id.is_some());
     assert_eq!(ours.identity, Some(identity()));
@@ -179,25 +178,35 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
             .expect("the block is listed")
             .info
     };
-    let groups = |info: FunctionBlockInfo| {
+    let groups = |info: Info| {
         (
-            info.first_group.value().map(FirstGroup::get),
-            info.groups_spanned.value().map(GroupSpan::get),
+            info.first_group.value().map(Group::get),
+            info.groups_spanned.value().map(GroupsSpanned::get),
         )
     };
     let keys = named(KEYS);
-    assert_eq!(keys.direction, BlockDirection::Bidirectional);
-    assert_eq!(groups(keys), (Some(0), Some(2)));
-    assert_eq!(keys.midi1, Midi1Port::No);
     assert_eq!(
-        (keys.ui_hint, keys.max_sysex8_streams, keys.active),
-        (UiHint::Both, Sysex8StreamCount::new(3), true)
+        keys.direction,
+        MaybeReserved::Value(Direction::Bidirectional)
+    );
+    assert_eq!(groups(keys), (Some(0), Some(2)));
+    assert_eq!(keys.midi1, None);
+    assert_eq!(
+        (
+            keys.user_interface_hint,
+            keys.max_sysex8_streams,
+            keys.active
+        ),
+        (UserInterfaceHint::Both, MaxStreams::new(3), true)
     );
     let port = named(PORT);
-    assert_eq!(port.direction, BlockDirection::Input);
+    assert_eq!(port.direction, MaybeReserved::Value(Direction::Input));
     assert_eq!(groups(port), (Some(5), Some(1)));
-    assert_eq!(port.midi1, Midi1Port::Restricted);
-    assert_eq!(port.ui_hint, UiHint::Sender);
+    assert_eq!(
+        port.midi1,
+        Some(MaybeReserved::Value(Midi1Bandwidth::Restricted))
+    );
+    assert_eq!(port.user_interface_hint, UserInterfaceHint::Sender);
     drop(endpoint);
 }
 
@@ -212,7 +221,7 @@ pub(crate) fn the_block_numbers_read_back_are_the_numbers_coremidi_lists() {
         ours.blocks
             .iter()
             .find(|b| b.name.as_deref() == Some(name))
-            .and_then(|b| b.info.id.value())
+            .and_then(|b| b.info.number.value())
     };
     assert_eq!(
         [listed_number(KEYS), listed_number(PORT)],
@@ -243,7 +252,7 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
         refused.err(),
         Some(Error::Block(BlockRefusal::MidiCiVersion {
             id: 0,
-            version: Field::Value(CiVersion::of(2))
+            version: MaybeReserved::Value(MidiCiVersion::new(2).unwrap())
         }))
     );
 }
@@ -252,12 +261,12 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
 /// (M2-104 §7.1.5): `ProductInstanceId` makes a longer one unwritable, and
 /// CoreMIDI accepts the longest.
 pub(crate) fn a_42_character_instance_id_is_listed_back_intact() {
-    let longest = format!("{:x<42}", tutti_fixtures::unique_name("t"));
-    let major = tutti_fixtures::macos_major().expect("sw_vers names the macOS version");
+    let longest = format!("{:x<42}", crate::support::unique_name("t"));
+    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     let created = finish(CreateUmpEndpoint::new(
         main_thread(),
         client(),
-        &tutti_fixtures::unique_name("tutti-ffi-test-instance"),
+        &crate::support::unique_name("tutti-ffi-test-instance"),
         Protocol::Midi2,
         &identity(),
         Some(&instance(&longest)),
@@ -400,7 +409,7 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
 
 /// Runs every case on the main thread, as `harness = false` does.
 pub(crate) fn cases() {
-    tutti_fixtures::main_thread_cases(tutti_fixtures::cases![
+    crate::support::main_thread_cases(crate::support::cases![
         an_endpoint_lists_the_blocks_it_was_created_with,
         the_block_numbers_read_back_are_the_numbers_coremidi_lists,
         a_block_declaring_a_midi_ci_version_is_refused_by_name,

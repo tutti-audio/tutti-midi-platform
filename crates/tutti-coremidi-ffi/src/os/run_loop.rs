@@ -16,7 +16,9 @@ use core_foundation::runloop::{
 };
 use std::ffi::c_void;
 use std::ptr;
+use std::rc::Rc;
 use std::time::Duration;
+use tutti_rt_panic::Fuse;
 
 /// What the timer calls.
 type Tick = Box<dyn FnMut()>;
@@ -41,9 +43,10 @@ impl Drop for Armed {
 /// the process's first client. When the loop has a source (the client's), the
 /// thread simply runs it and `on_tick` is never called. When it has none, a timer
 /// calls `on_tick` on this thread every `period` while the loop runs. A panic out of
-/// `on_tick` aborts the process at the timer's `extern` boundary, so `on_tick`
-/// contains its own panics.
-pub fn run_notifications<F>(_client: SharedClient, period: Duration, on_tick: F)
+/// `on_tick` is contained by a [`Fuse`] at the timer's `extern` boundary and ends
+/// the ticks, since the closure's state may be half-updated; the loop keeps running,
+/// and the result is `true` when the loop stops after such a panic.
+pub fn run_notifications<F>(_client: SharedClient, period: Duration, on_tick: F) -> bool
 where
     F: FnMut() + 'static,
 {
@@ -53,10 +56,16 @@ where
     let mode = unsafe { kCFRunLoopDefaultMode };
     if CFRunLoop::run_in_mode(mode, Duration::ZERO, false) != CFRunLoopRunResult::Finished {
         CFRunLoop::run_current();
-        return;
+        return false;
     }
+    let fuse = Rc::new(Fuse::new());
+    let gate = Rc::clone(&fuse);
+    let mut on_tick = on_tick;
     // Declared before the timer's guard, so it outlives the timer.
-    let mut tick: Tick = Box::new(on_tick);
+    let mut tick: Tick = Box::new(move || {
+        // A panic is read off the fuse when the loop stops; the closure does not run again.
+        let _ = gate.run(&mut on_tick);
+    });
     let mut context = CFRunLoopTimerContext {
         version: 0,
         info: ptr::from_mut(&mut tick).cast::<c_void>(),
@@ -75,6 +84,7 @@ where
     ));
     CFRunLoop::get_current().add_timer(&timer.0, mode);
     CFRunLoop::run_current();
+    fuse.is_blown()
 }
 
 /// The timer's callback: calls the closure `run_notifications` made the timer's

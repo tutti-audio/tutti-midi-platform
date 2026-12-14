@@ -1,0 +1,162 @@
+//! What the tests share: durations, a bounded wait, the macOS release, unique names
+//! and the cases of a test that runs on the process's main thread. Each test binary
+//! (and the unit tests, through `#[path]`) takes the pieces it uses.
+#![allow(
+    dead_code,
+    unreachable_pub,
+    unused_macros,
+    unused_imports,
+    reason = "each test uses some of the pieces"
+)]
+
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// `n` milliseconds.
+pub fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// How long [`wait_until`] sleeps between looks at the condition.
+const POLL: Duration = Duration::from_millis(1);
+
+/// Looks at `condition` every millisecond until it holds, for at most `deadline`;
+/// the deadline only guards a hang.
+///
+/// # Panics
+///
+/// If `condition` still does not hold at `deadline`, naming `what` was waited for.
+pub fn wait_until(what: &str, deadline: Duration, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(
+            start.elapsed() < deadline,
+            "timed out after {deadline:?} waiting for {what}"
+        );
+        std::thread::sleep(POLL);
+    }
+}
+
+/// The major version of the macOS the process runs on (15 for macOS 15.x), from
+/// `sw_vers -productVersion`; `None` off macOS, where the command does not exist.
+pub fn macos_major() -> Option<u32> {
+    let out = Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    String::from_utf8(out.stdout)
+        .ok()?
+        .trim()
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// `<prefix>_<pid>_<n>`: unique across the processes a test run starts (the
+/// process id) and across the calls of one process (a counter), for a name the OS
+/// shares, such as a MIDI endpoint.
+pub fn unique_name(prefix: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{prefix}_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Runs `cases` as a `harness = false` test target does, on the process's main
+/// thread: the default harness spawns a thread per test.
+///
+/// It answers the command line nextest drives a libtest binary with: `--list`
+/// prints one `<case>: test` line per case and runs nothing, and `<case>
+/// --exact` runs that case alone, exiting non-zero when it panics. With no case
+/// named every case runs, as `cargo test` does.
+pub fn main_thread_cases(cases: &[(&str, fn())]) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            for (name, _) in cases {
+                println!("{name}: test");
+            }
+        }
+        return;
+    }
+    let exact = args.iter().any(|a| a == "--exact");
+    let filters: Vec<&str> = args
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    for (name, case) in cases {
+        let chosen = filters.is_empty()
+            || filters
+                .iter()
+                .any(|f| if exact { name == f } else { name.contains(f) });
+        if chosen {
+            case();
+            println!("test {name} ... ok");
+        }
+    }
+}
+
+/// The list [`main_thread_cases`] takes: each function named, paired with its own
+/// name from `stringify!`.
+macro_rules! cases {
+    ($($(#[$meta:meta])* $case:ident),* $(,)?) => {
+        &[$($(#[$meta])* (stringify!($case), $case as fn())),*]
+    };
+}
+pub(crate) use cases;
+
+/// A Function Block as an operating system holds it: each field as its number,
+/// reserved values among them.
+#[derive(Clone, Copy)]
+pub struct OsFunctionBlock {
+    pub active: bool,
+    pub id: u8,
+    pub direction: u8,
+    pub ui_hint: tutti_ump::function_block::UserInterfaceHint,
+    pub midi1: u8,
+    pub first_group: u8,
+    pub groups_spanned: u8,
+    pub midi_ci_version: u8,
+    pub max_sysex8_streams: tutti_ump::sysex8::MaxStreams,
+}
+
+impl OsFunctionBlock {
+    /// The block `id`: bidirectional, one Group from the first, no MIDI 1.0 port,
+    /// no MIDI-CI version and no SysEx 8 streams.
+    pub fn base(id: u8) -> Self {
+        Self {
+            active: true,
+            id,
+            direction: 3,
+            ui_hint: tutti_ump::function_block::UserInterfaceHint::Both,
+            midi1: 0,
+            first_group: 0,
+            groups_spanned: 1,
+            midi_ci_version: 0,
+            max_sysex8_streams: tutti_ump::sysex8::MaxStreams::new(0),
+        }
+    }
+
+    /// The block as the wire reads its numbers (a value the spec reserves is kept as
+    /// the field's reserved raw; `0` is no MIDI 1.0 port and no MIDI-CI version).
+    pub fn info(self) -> tutti_ump::function_block::Info {
+        use tutti_ump::reserved::MaybeReserved;
+        tutti_ump::function_block::Info {
+            active: self.active,
+            number: MaybeReserved::from_raw(self.id),
+            direction: MaybeReserved::from_raw(self.direction),
+            user_interface_hint: self.ui_hint,
+            midi1: (self.midi1 != 0).then(|| MaybeReserved::from_raw(self.midi1)),
+            first_group: MaybeReserved::from_raw(self.first_group),
+            groups_spanned: MaybeReserved::from_raw(self.groups_spanned),
+            midi_ci_version: (self.midi_ci_version != 0)
+                .then(|| MaybeReserved::from_raw(self.midi_ci_version)),
+            max_sysex8_streams: self.max_sysex8_streams,
+        }
+    }
+}

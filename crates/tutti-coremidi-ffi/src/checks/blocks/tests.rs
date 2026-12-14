@@ -1,24 +1,14 @@
 use super::*;
-use tutti_ump::{CiVersion, Field, OsFunctionBlock, Sysex8StreamCount, read_function_block};
+use tutti_ump::sysex8::MaxStreams;
 
-/// A block as an operating system would hold it; the fields a test varies are
-/// overridden.
+use crate::test_support::OsFunctionBlock;
+
 fn os_block(id: u8) -> OsFunctionBlock {
-    OsFunctionBlock {
-        active: true,
-        id,
-        direction: 3,
-        ui_hint: UiHint::Both,
-        midi1: 0,
-        first_group: 0,
-        groups_spanned: 1,
-        midi_ci_version: 0,
-        max_sysex8_streams: Sysex8StreamCount::new(0),
-    }
+    OsFunctionBlock::base(id)
 }
 
-fn info(block: OsFunctionBlock) -> FunctionBlockInfo {
-    read_function_block(block)
+fn info(block: OsFunctionBlock) -> Info {
+    block.info()
 }
 
 /// M2-104 §7.1.8: the direction field's values `0b01`, `0b10` and `0b11` are
@@ -40,11 +30,11 @@ fn a_blocks_fields_become_the_platform_numbers_of_the_same_spec_values() {
     let block = OsFunctionBlock {
         active: false,
         direction: 2,
-        ui_hint: UiHint::Sender,
+        ui_hint: UserInterfaceHint::Sender,
         midi1: 2,
         first_group: 5,
         groups_spanned: 3,
-        max_sysex8_streams: Sysex8StreamCount::new(7),
+        max_sysex8_streams: MaxStreams::new(7),
         ..os_block(0)
     };
     let blocks = platform_blocks(&[(info(block), Some("Keys"))]).unwrap();
@@ -68,10 +58,10 @@ fn a_blocks_fields_become_the_platform_numbers_of_the_same_spec_values() {
 #[test]
 fn each_ui_hint_and_midi1_port_value_has_its_own_platform_number() {
     let hints = [
-        UiHint::Unknown,
-        UiHint::Receiver,
-        UiHint::Sender,
-        UiHint::Both,
+        UserInterfaceHint::Unknown,
+        UserInterfaceHint::Receiver,
+        UserInterfaceHint::Sender,
+        UserInterfaceHint::Both,
     ]
     .map(|ui_hint| {
         platform_blocks(&[(
@@ -138,7 +128,7 @@ fn a_midi_ci_version_is_refused_by_name() {
         platform_blocks(&[(info(block), None)]),
         Err(BlockRefusal::MidiCiVersion {
             id: 0,
-            version: Field::Value(CiVersion::of(2))
+            version: MaybeReserved::Value(MidiCiVersion::new(2).unwrap())
         })
     );
 }
@@ -147,7 +137,7 @@ fn a_midi_ci_version_is_refused_by_name() {
 #[test]
 fn sysex8_streams_past_seven_bits_are_refused() {
     let streams = |n| OsFunctionBlock {
-        max_sysex8_streams: Sysex8StreamCount::new(n),
+        max_sysex8_streams: MaxStreams::new(n),
         ..os_block(0)
     };
     assert!(platform_blocks(&[(info(streams(127)), None)]).is_ok());

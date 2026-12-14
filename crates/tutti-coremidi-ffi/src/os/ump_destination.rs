@@ -17,7 +17,8 @@ use super::client::SharedClient;
 use super::error::{Error, Operation, OsStatus};
 use super::receive::Receiver;
 use super::source::protocol_id;
-use tutti_ump::{Protocol, Ump};
+use tutti_ump::Ump;
+use tutti_ump::stream::Protocol;
 
 /// A CoreMIDI virtual destination that speaks the **MIDI 2.0 (UMP) protocol**:
 /// other apps see a UMP-capable destination, and every UMP message sent to it is
@@ -33,8 +34,8 @@ use tutti_ump::{Protocol, Ump};
 ///
 /// # A panic in the callback
 ///
-/// A panic out of the callback aborts the process, so the callback contains its
-/// own panics.
+/// A panic out of the callback is contained and ends the delivery: the callback
+/// is not called again ([`panicked`](Self::panicked)).
 ///
 /// # Drop
 ///
@@ -69,7 +70,6 @@ impl UmpDestination {
     ///
     /// # Errors
     ///
-    /// [`Error::ReservedProtocol`] for a reserved `protocol`, and
     /// [`Error::Call`] when the endpoint cannot be created.
     pub fn new<F>(
         client: SharedClient,
@@ -80,7 +80,7 @@ impl UmpDestination {
     where
         F: FnMut(Option<Duration>, Ump) + Send + 'static,
     {
-        let protocol = protocol_id(protocol)?;
+        let protocol = protocol_id(protocol);
         let client = client.get();
         let receiver = Receiver::ump(on_ump);
         let name = CFString::new(name);
@@ -107,6 +107,13 @@ impl UmpDestination {
     #[must_use]
     pub fn truncated(&self) -> u64 {
         self.receiver.truncated()
+    }
+
+    /// Whether the callback panicked. The panic was contained, and the callback
+    /// is not called again.
+    #[must_use]
+    pub fn panicked(&self) -> bool {
+        self.receiver.panicked()
     }
 }
 

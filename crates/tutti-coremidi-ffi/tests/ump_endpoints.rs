@@ -23,10 +23,15 @@ use objc2_core_midi::{
 };
 use objc2_foundation::{NSArray, NSString};
 use tutti_coremidi_ffi::{UmpEndpointInfo, UmpEndpointsError, ump_endpoints};
-use tutti_ump::{
-    BlockDirection, FirstGroup, FunctionBlockCount, FunctionBlockInfo, FunctionBlocks, GroupSpan,
-    Midi1Port, Protocol, Sysex8StreamCount, UiHint,
+use tutti_ump::Group;
+use tutti_ump::function_block::{
+    Count, Direction, GroupsSpanned, Info, Midi1Bandwidth, UserInterfaceHint,
 };
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::Protocol;
+use tutti_ump::sysex8::MaxStreams;
+
+mod support;
 
 const KEYS: &str = "tutti-ffi-test Keys";
 const PORT: &str = "tutti-ffi-test Port";
@@ -38,15 +43,15 @@ const PORT: &str = "tutti-ffi-test Port";
 #[test]
 fn an_endpoint_reads_back_its_protocol_and_blocks() {
     let has_class = AnyClass::get(c"MIDIUMPMutableEndpoint").is_some();
-    let major = tutti_fixtures::macos_major().expect("sw_vers names the macOS version");
+    let major = support::macos_major().expect("sw_vers names the macOS version");
     assert_eq!(has_class, major >= 15, "the class exists from macOS 15");
     if !has_class {
         assert_eq!(ump_endpoints().err(), Some(UmpEndpointsError::Unsupported));
         return;
     }
     // Nothing reads the manager before the endpoint exists: with no run loop in
-    // this process the manager's list is the one it first took, and the backend
-    // (whose device watch runs one) is what sees later changes.
+    // this process the manager's list is the one it first took, and a device
+    // watch with a run loop is what sees later changes.
 
     // Held until the end of the test: the endpoint calls it for as long as it lives.
     let callback = RcBlock::new(|_: NonNull<MIDIEventList>, _: *mut c_void| {});
@@ -127,11 +132,13 @@ fn an_endpoint_reads_back_its_protocol_and_blocks() {
 
     assert_eq!(
         ours.protocol,
-        Protocol::Midi2,
+        MaybeReserved::Value(Protocol::Midi2),
         "created in the MIDI 2.0 Protocol"
     );
     assert!(
-        ours.offered.midi2,
+        ours.offered
+            .protocols
+            .is_some_and(|offered| offered.contains(Protocol::Midi2)),
         "an endpoint created in the MIDI 2.0 Protocol supports it"
     );
     assert!(
@@ -139,8 +146,8 @@ fn an_endpoint_reads_back_its_protocol_and_blocks() {
         "the blocks were registered as static"
     );
     assert_eq!(
-        ours.offered.function_blocks,
-        FunctionBlocks::Count(FunctionBlockCount::of(2))
+        ours.offered.number_of_function_blocks,
+        MaybeReserved::Value(Count::new(2).unwrap())
     );
     assert!(ours.source_unique_id.is_some() && ours.destination_unique_id.is_some());
     let named = |name: &str| {
@@ -150,26 +157,36 @@ fn an_endpoint_reads_back_its_protocol_and_blocks() {
             .unwrap()
             .info
     };
-    let groups = |info: FunctionBlockInfo| {
+    let groups = |info: Info| {
         (
-            info.first_group.value().map(FirstGroup::get),
-            info.groups_spanned.value().map(GroupSpan::get),
+            info.first_group.value().map(Group::get),
+            info.groups_spanned.value().map(GroupsSpanned::get),
         )
     };
     let keys = named(KEYS);
-    assert_eq!(keys.direction, BlockDirection::Bidirectional);
-    assert_eq!(groups(keys), (Some(0), Some(2)));
-    assert_eq!(keys.midi1, Midi1Port::No);
     assert_eq!(
-        (keys.ui_hint, keys.max_sysex8_streams, keys.active),
-        (UiHint::Both, Sysex8StreamCount::new(3), true)
+        keys.direction,
+        MaybeReserved::Value(Direction::Bidirectional)
+    );
+    assert_eq!(groups(keys), (Some(0), Some(2)));
+    assert_eq!(keys.midi1, None);
+    assert_eq!(
+        (
+            keys.user_interface_hint,
+            keys.max_sysex8_streams,
+            keys.active
+        ),
+        (UserInterfaceHint::Both, MaxStreams::new(3), true)
     );
     let port = named(PORT);
-    assert_eq!(port.direction, BlockDirection::Input);
+    assert_eq!(port.direction, MaybeReserved::Value(Direction::Input));
     assert_eq!(groups(port), (Some(5), Some(1)));
-    assert_eq!(port.midi1, Midi1Port::Restricted);
-    assert_eq!(port.ui_hint, UiHint::Sender);
-    assert_ne!(keys.id, port.id, "block numbers are distinct");
+    assert_eq!(
+        port.midi1,
+        Some(MaybeReserved::Value(Midi1Bandwidth::Restricted))
+    );
+    assert_eq!(port.user_interface_hint, UserInterfaceHint::Sender);
+    assert_ne!(keys.number, port.number, "block numbers are distinct");
 
     // SAFETY: a plain setter on the live endpoint, so it leaves the cache.
     unsafe { endpoint.setEnabled_error(false).ok() };

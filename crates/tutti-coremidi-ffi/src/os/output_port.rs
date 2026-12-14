@@ -13,7 +13,8 @@ use super::error::{Error, Operation, OsStatus};
 use super::event_list::{EventList, capacity};
 use super::host_clock::Timebase;
 use super::source::protocol_id;
-use tutti_ump::{Protocol, Ump};
+use tutti_ump::Ump;
+use tutti_ump::stream::Protocol;
 
 /// A CoreMIDI output port. Owns its port, which is disposed on drop.
 ///
@@ -59,7 +60,7 @@ impl OutputPort {
     ///
     /// # Errors
     ///
-    /// [`Error::ReservedProtocol`] for a reserved `protocol`, [`Error::EventListFull`]
+    /// [`Error::EventListFull`]
     /// when a packet does not fit the list (a message is at most 4 words, so the
     /// buffer sized for `packets` holds them all), and [`Error::Call`] when
     /// CoreMIDI refuses the send (the destination went away).
@@ -68,7 +69,7 @@ impl OutputPort {
     ///
     /// ```compile_fail,E0308
     /// use tutti_coremidi_ffi::{Endpoint, OutputPort, Source};
-    /// use tutti_ump::Protocol;
+    /// use tutti_ump::stream::Protocol;
     ///
     /// fn send_to_a_source(port: &OutputPort, source: &Endpoint<Source>) {
     ///     let _ = port.send(source, Protocol::Midi2, &[]);
@@ -80,7 +81,7 @@ impl OutputPort {
         protocol: Protocol,
         packets: &[(Option<Duration>, Ump)],
     ) -> Result<(), Error> {
-        let protocol = protocol_id(protocol)?;
+        let protocol = protocol_id(protocol);
         let base = Timebase::get();
         let words: usize = packets.iter().map(|(_, ump)| ump.words().len()).sum();
         let mut buffer = vec![0u32; capacity(packets.len(), words)];

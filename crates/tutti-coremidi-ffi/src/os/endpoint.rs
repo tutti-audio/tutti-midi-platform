@@ -19,7 +19,8 @@ use coremidi_sys::{
 };
 use std::marker::PhantomData;
 use std::ptr;
-use tutti_ump::{Protocol, read_protocol};
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::Protocol;
 
 impl UniqueId {
     /// The id of `object`, `None` for the null reference (an endpoint with no
@@ -125,7 +126,7 @@ impl<K: EndpointKind> Endpoint<K> {
     /// MIDI 1.0, 2 (`kMIDIProtocol_2_0`) is MIDI 2.0 and any other value is
     /// reserved; `None` when the endpoint does not report one.
     #[must_use]
-    pub fn protocol(&self) -> Option<Protocol> {
+    pub fn protocol(&self) -> Option<MaybeReserved<Protocol>> {
         let mut value: i32 = 0;
         // SAFETY: `kMIDIPropertyProtocolID` is a constant CFString CoreMIDI
         // exports and `value` is a valid out-pointer; a stale reference or an
@@ -133,7 +134,7 @@ impl<K: EndpointKind> Endpoint<K> {
         let status = unsafe {
             MIDIObjectGetIntegerProperty(self.reference, kMIDIPropertyProtocolID, &mut value)
         };
-        (status == 0).then(|| read_protocol(u8::try_from(value).unwrap_or(u8::MAX)))
+        (status == 0).then(|| MaybeReserved::from_raw(u8::try_from(value).unwrap_or(u8::MAX)))
     }
 }
 

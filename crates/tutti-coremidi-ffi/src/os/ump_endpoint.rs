@@ -38,13 +38,17 @@ use objc2_core_midi::{
 };
 use objc2_foundation::{NSArray, NSError, NSString};
 use std::marker::PhantomData;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
-use tutti_platform::{Instant, MainThreadMarker};
-use tutti_ump::{
-    DeviceIdentity, FunctionBlockId, FunctionBlockInfo, ProductInstanceId, Protocol, U7, Ump,
-};
+use std::time::Instant;
+use tutti_midi1::U7;
+use tutti_midi1::device_inquiry::IdentityReply;
+use tutti_rt_lock::RwLock;
+use tutti_rt_main_thread::MainThreadMarker;
+use tutti_ump::Ump;
+use tutti_ump::function_block::{Info, Number};
+use tutti_ump::stream::{ProductInstanceId, Protocol};
 
 /// A 14-bit value as the two 7-bit bytes the wire holds it in, LSB first (M2-104
 /// §7.1.3): `MIDIUInteger14`.
@@ -72,7 +76,7 @@ pub struct UmpEndpoint {
     // `None` only while `Drop` releases it.
     endpoint: Option<Retained<MIDIUMPMutableEndpoint>>,
     sender: UmpSender,
-    blocks: Vec<FunctionBlockId>,
+    blocks: Vec<Number>,
     // Makes the type `!Send` and `!Sync` whatever its fields are.
     _main: MainThreadMarker,
     // Dropped after the endpoint is disabled and released (see `Drop`).
@@ -120,7 +124,7 @@ impl UmpSender {
     /// [`Error::EndpointGone`] once the endpoint is dropped, and [`Error::Call`]
     /// when `MIDIReceivedEventList` returns a non-zero status.
     pub fn send(&self, ump: &Ump) -> Result<(), Error> {
-        let live = self.live.read().unwrap_or_else(PoisonError::into_inner);
+        let live = self.live.read();
         if !*live {
             return Err(Error::EndpointGone);
         }
@@ -131,6 +135,13 @@ impl UmpSender {
     #[must_use]
     pub fn truncated(&self) -> u64 {
         self.counts.truncated()
+    }
+
+    /// Whether the callback panicked. The panic was contained, and the callback
+    /// is not called again.
+    #[must_use]
+    pub fn panicked(&self) -> bool {
+        self.counts.panicked()
     }
 }
 
@@ -164,7 +175,7 @@ pub struct CreateUmpEndpoint {
     receiver: Option<Receiver>,
     phases: Phases,
     // What the read-back found, taken when the creation finishes.
-    built: Option<(MIDIEndpointRef, Vec<FunctionBlockId>)>,
+    built: Option<(MIDIEndpointRef, Vec<Number>)>,
     // Makes the type `!Send` and `!Sync` whatever its fields are.
     _thread: PhantomData<*const ()>,
 }
@@ -210,7 +221,7 @@ impl CreateUmpEndpoint {
     ///
     /// # Errors
     ///
-    /// [`Error::ReservedProtocol`] for a reserved `protocol`, [`Error::Block`] for a
+    /// [`Error::Block`] for a
     /// block CoreMIDI cannot carry (checked before the class lookup, so it is the
     /// same on every macOS), [`Error::UmpEndpointUnsupported`] before macOS 15,
     /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
@@ -224,16 +235,16 @@ impl CreateUmpEndpoint {
         _client: SharedClient,
         name: &str,
         protocol: Protocol,
-        device: &DeviceIdentity,
+        device: &IdentityReply,
         instance: Option<&ProductInstanceId>,
-        blocks: &[(FunctionBlockInfo, Option<&str>)],
+        blocks: &[(Info, Option<&str>)],
         on_ump: F,
         now: Instant,
     ) -> Result<Self, Error>
     where
         F: FnMut(Option<Duration>, Ump) + Send + 'static,
     {
-        let protocol = protocol_id(protocol)?;
+        let protocol = protocol_id(protocol);
         let blocks = platform_blocks(blocks)?;
         // `ClassType::class` panics on a missing class; the lookup by name is the
         // availability check.
@@ -380,7 +391,7 @@ impl UmpEndpoint {
     /// `blocks()[n]` is the number other apps read for the block created as number
     /// `n` (the given numbers run 0, 1, 2 without a gap).
     #[must_use]
-    pub fn blocks(&self) -> &[FunctionBlockId] {
+    pub fn blocks(&self) -> &[Number] {
         &self.blocks
     }
 }
@@ -390,7 +401,7 @@ impl UmpEndpoint {
 fn allocate(
     name: &str,
     protocol: MIDIProtocolID,
-    device: &DeviceIdentity,
+    device: &IdentityReply,
     instance: Option<&ProductInstanceId>,
     blocks: &[PlatformBlock],
     receiver: &Receiver,
@@ -416,12 +427,12 @@ fn allocate(
         let info = MIDI2DeviceInfo::initWithManufacturerID_family_modelNumber_revisionLevel(
             MIDI2DeviceInfo::alloc(),
             MIDI2DeviceManufacturer {
-                sysExIDByte: device.manufacturer.sysex_bytes().map(U7::get),
+                sysExIDByte: device.manufacturer.to_bytes().map(U7::get),
             },
-            uinteger14(device.family),
-            uinteger14(device.model),
+            uinteger14(device.family_code),
+            uinteger14(device.family_member_code),
             MIDI2DeviceRevisionLevel {
-                revisionLevel: device.revision.get().map(U7::get),
+                revisionLevel: device.software_revision_level.get().map(U7::get),
             },
         );
         MIDIUMPMutableEndpoint::initWithName_deviceInfo_productInstanceID_MIDIProtocol_destinationCallback(
@@ -442,7 +453,7 @@ fn allocate(
 fn read_back(
     endpoint: &MIDIUMPMutableEndpoint,
     blocks: &[PlatformBlock],
-) -> Result<(MIDIEndpointRef, Vec<FunctionBlockId>), Error> {
+) -> Result<(MIDIEndpointRef, Vec<Number>), Error> {
     // SAFETY: plain getters on the live endpoint and its blocks.
     let (source, listed) = unsafe {
         (
@@ -460,7 +471,7 @@ fn read_back(
     })?;
     let numbers = numbers
         .into_iter()
-        .map(|number| FunctionBlockId::new(number).ok_or(Error::BlockNumber(number)))
+        .map(|number| Number::new(number).ok_or(Error::BlockNumber(number)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((source, numbers))
 }
@@ -590,11 +601,7 @@ impl Drop for UmpEndpoint {
     fn drop(&mut self) {
         // Waits for a send in flight, then sends are refused by name: nothing
         // reaches CoreMIDI once this releases the lock.
-        *self
-            .sender
-            .live
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = false;
+        *self.sender.live.write() = false;
         if let Some(endpoint) = self.endpoint.take() {
             disable_and_release(endpoint);
         }

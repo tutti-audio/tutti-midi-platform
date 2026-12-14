@@ -10,7 +10,7 @@
 use super::backoff::{Backoff, CLIENT_BOUND, Failure, poll_attempt};
 use super::os_status::OsStatus;
 use std::task::Poll;
-use tutti_platform::Instant;
+use std::time::Instant;
 
 /// The rule for a creation whose first attempt starts at `start`.
 ///
@@ -103,8 +103,8 @@ impl ClientStart {
 mod tests {
     use super::*;
     use crate::checks::backoff::Verdict;
+    use crate::test_support::ms;
     use std::time::Duration;
-    use tutti_fixtures::midi::ms;
 
     const SERVER_GONE: OsStatus = OsStatus::SERVER_GONE;
 

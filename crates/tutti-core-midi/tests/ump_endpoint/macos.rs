@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tutti_core_midi::{
-    BlockRefusal, Client, Destination, Endpoint, EndpointInfo, Error, FunctionBlock, HostTime,
-    Input, Message, Operation, Output, Source, VirtualDestination, VirtualEndpoint, VirtualSource,
-    destinations, endpoints, find_destination, find_source, sources,
+    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, HostTime, Input, Message, Operation,
+    Output, Timebase, VirtualDestination, VirtualEndpoint, VirtualSource, endpoints,
+    find_destination, find_source, flush_all_output,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -177,7 +177,7 @@ fn listed(id: &str) -> EndpointInfo {
 /// §7.1.8, §7.1.6.2): the endpoint is in the Protocol it was created in, its
 /// blocks are static and counted, and each block's Groups, direction, UI hint,
 /// MIDI 1.0 port field and SysEx 8 streams are the ones given. The endpoint
-/// carries the Device Identity and Product Instance Id it was created with
+/// carries the name, Device Identity and Product Instance Id it was created with
 /// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 characters.
 pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
@@ -186,6 +186,12 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
         return;
     };
     let ours = listed(&id);
+    assert!(
+        ours.name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("tutti-core-midi-test-endpoint")),
+        "the endpoint reads the name it was created with"
+    );
     assert_eq!(ours.protocol, MaybeReserved::Value(Protocol::Midi2));
     assert!(
         ours.protocols
@@ -343,16 +349,12 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
 pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
     let name = crate::support::unique_name("tutti-core-midi-test-source");
     let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
-    let listed = sources()
-        .into_iter()
-        .find(|s| s.name().as_deref() == Some(name.as_str()))
-        .expect("the virtual source is listed");
     let (tx, rx) = mpsc::channel();
     let _port = Input::connect(
         client(),
         "tutti-core-midi-test-in",
         Protocol::Midi2,
-        &listed,
+        &source.endpoint(),
         || (),
         move |(), message| {
             let _ = tx.send(message);
@@ -377,36 +379,15 @@ pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
     }
 }
 
-/// The listed source `name`, as another app finds it.
-fn source_named(name: &str) -> Option<Endpoint<Source>> {
-    sources()
-        .into_iter()
-        .find(|s| s.name().as_deref() == Some(name))
-}
-
-/// The listed destination `name`, as another app finds it.
-fn destination_named(name: &str) -> Option<Endpoint<Destination>> {
-    destinations()
-        .into_iter()
-        .find(|d| d.name().as_deref() == Some(name))
-}
-
 /// A virtual destination `name` whose callback sends each message and its time on the
-/// returned channel, and the listed endpoint it is.
-fn destination(
-    name: &str,
-) -> (
-    VirtualDestination,
-    Endpoint<Destination>,
-    mpsc::Receiver<Message>,
-) {
+/// returned channel.
+fn destination(name: &str) -> (VirtualDestination, mpsc::Receiver<Message>) {
     let (tx, rx) = mpsc::channel();
     let made = VirtualDestination::new(client(), name, Protocol::Midi2, move |message| {
         let _ = tx.send(message);
     })
     .expect("a virtual destination");
-    let listed = destination_named(name).expect("the virtual destination is listed");
-    (made, listed, rx)
+    (made, rx)
 }
 
 /// Sends on drop the id of the thread that dropped it: it proves a callback's captured
@@ -425,9 +406,9 @@ impl Drop for DropSignal {
 pub(crate) fn a_dropped_virtual_source_or_destination_is_not_found_by_its_id() {
     let name = crate::support::unique_name("tutti-core-midi-test-gone");
     let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
-    let source_id = source_named(&name).expect("the source is listed").id();
-    let (made, listed, _rx) = destination(&name);
-    let destination_id = listed.id();
+    let source_id = source.endpoint().id();
+    let (made, _rx) = destination(&name);
+    let destination_id = made.endpoint().id();
     drop(source);
     drop(made);
     let missing = Error::Os {
@@ -455,7 +436,7 @@ pub(crate) fn a_dropped_virtual_destination_calls_back_no_more() {
         let _ = tx.send(message.ump);
     })
     .expect("a virtual destination");
-    let listed = destination_named(&name).expect("the virtual destination is listed");
+    let listed = made.endpoint();
     let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
     out.send(&listed, Protocol::Midi2, &[jr()])
         .expect("the destination accepts the list");
@@ -478,9 +459,8 @@ pub(crate) fn a_dropped_virtual_destination_calls_back_no_more() {
     // The removed destination refuses or ignores the send; the live one shows the
     // port is still delivering.
     let _ = out.send(&listed, Protocol::Midi2, &[jr()]);
-    let (_alive, alive, alive_rx) =
-        destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
-    out.send(&alive, Protocol::Midi2, &[jr()])
+    let (alive, alive_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
+    out.send(&alive.endpoint(), Protocol::Midi2, &[jr()])
         .expect("the live destination accepts the list");
     alive_rx
         .recv_timeout(HANG_GUARD)
@@ -494,7 +474,7 @@ pub(crate) fn a_dropped_virtual_destination_calls_back_no_more() {
 pub(crate) fn a_dropped_input_port_calls_back_no_more() {
     let name = crate::support::unique_name("tutti-core-midi-test-source");
     let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
-    let listed = source_named(&name).expect("the virtual source is listed");
+    let listed = source.endpoint();
     let calls = Arc::new(AtomicUsize::new(0));
     let (dropped_tx, dropped_rx) = mpsc::channel();
     let signal = DropSignal(dropped_tx);
@@ -553,9 +533,10 @@ pub(crate) fn a_dropped_input_port_calls_back_no_more() {
 /// one sent with none (the timestamp 0, "now" to the sender) arrives stamped 0: the
 /// receiver reads the stamp as sent, and 0 is a time there, not "now".
 pub(crate) fn a_virtual_destination_receives_what_an_output_port_sends() {
-    let (_made, listed, rx) = destination(&crate::support::unique_name(
+    let (made, rx) = destination(&crate::support::unique_name(
         "tutti-core-midi-test-destination",
     ));
+    let listed = made.endpoint();
     let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
     let at = HostTime::now();
     out.send_at(&listed, Protocol::Midi2, at, &[jr()])
@@ -582,9 +563,10 @@ pub(crate) fn a_virtual_destination_receives_what_an_output_port_sends() {
 /// (`MIDIEventListAdd`): 4 000 messages of distinct, ascending times are refused with
 /// `EventListFull` before any call to CoreMIDI, and a list that fits arrives.
 pub(crate) fn an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends() {
-    let (_made, listed, rx) = destination(&crate::support::unique_name(
+    let (made, rx) = destination(&crate::support::unique_name(
         "tutti-core-midi-test-destination",
     ));
+    let listed = made.endpoint();
     let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
     let now = HostTime::now().get();
     let note = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
@@ -606,6 +588,76 @@ pub(crate) fn an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends
     );
 }
 
+/// **`Endpoint::flush_output` flushes the destination it is called on and no other**
+/// (`MIDIFlushOutput`): two destinations are each sent a message for a future time, the
+/// first stamped earlier; the first is flushed, and when the second's message arrives the
+/// first's, which would have arrived before it, has not.
+pub(crate) fn flush_output_unschedules_the_destination_it_is_called_on() {
+    let (flushed, flushed_rx) =
+        destination(&crate::support::unique_name("tutti-core-midi-test-flushed"));
+    let (kept, kept_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-kept"));
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    let later = |millis: u64| {
+        HostTime::new(
+            HostTime::now().get()
+                + Timebase::get()
+                    .expect("mach_timebase_info")
+                    .host_time(Duration::from_millis(millis))
+                    .get(),
+        )
+    };
+    out.send_at(&flushed.endpoint(), Protocol::Midi2, later(300), &[jr()])
+        .expect("the destination accepts the list");
+    out.send_at(&kept.endpoint(), Protocol::Midi2, later(600), &[jr()])
+        .expect("the destination accepts the list");
+    flushed.endpoint().flush_output().expect("MIDIFlushOutput");
+    kept_rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the message on the other destination is still delivered");
+    assert!(
+        flushed_rx.try_recv().is_err(),
+        "the flushed destination's message was unscheduled"
+    );
+}
+
+/// **`flush_all_output` flushes every destination** (`MIDIFlushOutput` with no
+/// destination): a message for a future time on each of two destinations is unscheduled,
+/// so the first message either receives is one sent for a later time.
+pub(crate) fn flush_all_output_unschedules_every_destination() {
+    let (first, first_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-first"));
+    let (second, second_rx) =
+        destination(&crate::support::unique_name("tutti-core-midi-test-second"));
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    let later = |millis: u64| {
+        HostTime::new(
+            HostTime::now().get()
+                + Timebase::get()
+                    .expect("mach_timebase_info")
+                    .host_time(Duration::from_millis(millis))
+                    .get(),
+        )
+    };
+    out.send_at(&first.endpoint(), Protocol::Midi2, later(200), &[jr()])
+        .expect("the destination accepts the list");
+    out.send_at(&second.endpoint(), Protocol::Midi2, later(200), &[jr()])
+        .expect("the destination accepts the list");
+    flush_all_output().expect("MIDIFlushOutput");
+    let marker = Ump::masked([0x0020_5678, 0, 0, 0]);
+    out.send_at(&second.endpoint(), Protocol::Midi2, later(500), &[marker])
+        .expect("the destination accepts the list");
+    assert_eq!(
+        second_rx
+            .recv_timeout(HANG_GUARD)
+            .map(|message| message.ump),
+        Ok(marker),
+        "the message scheduled before the flush was unscheduled"
+    );
+    assert!(
+        first_rx.try_recv().is_err(),
+        "the first destination's scheduled message was unscheduled"
+    );
+}
+
 /// **A panic in a callback, through the block CoreMIDI calls, ends the delivery and
 /// does not unwind into CoreMIDI** (`Fuse`): the first message reaches the callback,
 /// which panics; the destination reads `panicked`, a second message reaches no callback
@@ -619,7 +671,7 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
         panic!("the callback failed");
     })
     .expect("a virtual destination");
-    let listed = destination_named(&name).expect("the virtual destination is listed");
+    let listed = made.endpoint();
     let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
     out.send(&listed, Protocol::Midi2, &[jr()])
         .expect("the destination accepts the list");
@@ -630,11 +682,10 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
         assert!(start.elapsed() < HANG_GUARD, "the panic was never reported");
         std::thread::yield_now();
     }
-    let (_alive, alive, alive_rx) =
-        destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
+    let (alive, alive_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
     out.send(&listed, Protocol::Midi2, &[jr()])
         .expect("the destination still accepts the list");
-    out.send(&alive, Protocol::Midi2, &[jr()])
+    out.send(&alive.endpoint(), Protocol::Midi2, &[jr()])
         .expect("the live destination accepts the list");
     alive_rx
         .recv_timeout(HANG_GUARD)
@@ -858,6 +909,8 @@ pub(crate) fn cases() {
         a_dropped_input_port_calls_back_no_more,
         a_virtual_destination_receives_what_an_output_port_sends,
         an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends,
+        flush_output_unschedules_the_destination_it_is_called_on,
+        flush_all_output_unschedules_every_destination,
         a_panic_through_the_real_block_ends_the_delivery,
         a_changed_non_static_block_reads_back_what_was_written,
     ]);

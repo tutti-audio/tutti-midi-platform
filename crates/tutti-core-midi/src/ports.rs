@@ -207,7 +207,7 @@ mod coremidi {
     impl<K: EndpointKind> Endpoint<K> {
         /// The endpoint at `reference`, with the id it reads; `None` for the null
         /// reference or an object with no id.
-        fn of(reference: MIDIEndpointRef) -> Option<Self> {
+        pub(crate) fn of(reference: MIDIEndpointRef) -> Option<Self> {
             Some(Self {
                 reference,
                 id: UniqueId::of(reference)?,
@@ -226,15 +226,23 @@ mod coremidi {
             self.id
         }
 
-        /// What a user sees in Audio MIDI Setup (`kMIDIPropertyDisplayName`), else the
-        /// bare endpoint name (`kMIDIPropertyName`); `None` when neither is a
-        /// non-empty string.
+        /// The endpoint's name (`kMIDIPropertyName`); `None` when it is not a
+        /// non-empty string. `MIDIServices.h` recommends displaying only this name when
+        /// it is unique among the endpoints, and prepending the device's when it is not;
+        /// [`display_name`](Self::display_name) is that combination.
         #[must_use]
         pub fn name(&self) -> Option<String> {
-            // SAFETY: the property names are constant CFStrings CoreMIDI exports.
-            let (display, name) = unsafe { (kMIDIPropertyDisplayName, kMIDIPropertyName) };
-            string_property(self.reference, display)
-                .or_else(|| string_property(self.reference, name))
+            // SAFETY: the property name is a constant CFString CoreMIDI exports.
+            string_property(self.reference, unsafe { kMIDIPropertyName })
+        }
+
+        /// The user-visible name Apple recommends (`kMIDIPropertyDisplayName`: "by
+        /// combining the device and endpoint names"); `None` when it is not a non-empty
+        /// string.
+        #[must_use]
+        pub fn display_name(&self) -> Option<String> {
+            // SAFETY: the property name is a constant CFString CoreMIDI exports.
+            string_property(self.reference, unsafe { kMIDIPropertyDisplayName })
         }
 
         /// The Protocol `kMIDIPropertyProtocolID` names: 1 (`kMIDIProtocol_1_0`) is
@@ -272,6 +280,10 @@ mod coremidi {
 
     /// The sources CoreMIDI lists now. A device that comes or goes while this runs
     /// may be missing from the list, never paired with another's id.
+    ///
+    /// A source whose [`UniqueId`] cannot be read is left out. `MIDIServices.h` says
+    /// for `kMIDIPropertyUniqueID` that "the system assigns unique ID's to all objects",
+    /// so a failed read means the object was removed since `MIDIGetSource` returned it.
     #[must_use]
     pub fn sources() -> Vec<Endpoint<Source>> {
         // SAFETY: a plain query.
@@ -286,7 +298,8 @@ mod coremidi {
             .collect()
     }
 
-    /// The destinations CoreMIDI lists now, as [`sources`] lists sources.
+    /// The destinations CoreMIDI lists now, as [`sources`] lists sources, and a destination
+    /// whose [`UniqueId`] cannot be read is left out for the same reason.
     #[must_use]
     pub fn destinations() -> Vec<Endpoint<Destination>> {
         // SAFETY: a plain query.
@@ -365,29 +378,13 @@ mod coremidi {
             )
         }
 
-        /// The source this test created, by its unique name: the system's list holds
-        /// other processes' endpoints too, which come and go while the test runs.
-        fn source_named(name: &str) -> Endpoint<Source> {
-            sources()
-                .into_iter()
-                .find(|e| e.name().as_deref() == Some(name))
-                .expect("the source created here is listed")
+        fn source() -> VirtualSource {
+            VirtualSource::new(test_client(), &unique_name(), Protocol::Midi2).expect("CoreMIDI")
         }
 
-        /// As [`source_named`], for a destination.
-        fn destination_named(name: &str) -> Endpoint<Destination> {
-            destinations()
-                .into_iter()
-                .find(|e| e.name().as_deref() == Some(name))
-                .expect("the destination created here is listed")
-        }
-
-        fn source(name: &str) -> VirtualSource {
-            VirtualSource::new(test_client(), name, Protocol::Midi2).expect("CoreMIDI")
-        }
-
-        fn destination(name: &str) -> VirtualDestination {
-            VirtualDestination::new(test_client(), name, Protocol::Midi2, |_| {}).expect("CoreMIDI")
+        fn destination() -> VirtualDestination {
+            VirtualDestination::new(test_client(), &unique_name(), Protocol::Midi2, |_| {})
+                .expect("CoreMIDI")
         }
 
         /// An id no endpoint has fails `MIDIObjectFindByUniqueID` with
@@ -395,11 +392,9 @@ mod coremidi {
         /// one of a source this test created and disposed, a destination's likewise.
         #[test]
         fn an_id_no_endpoint_has_is_missing() {
-            let (source_name, destination_name) = (unique_name(), unique_name());
-            let (created_source, created_destination) =
-                (source(&source_name), destination(&destination_name));
-            let source_id = source_named(&source_name).id();
-            let destination_id = destination_named(&destination_name).id();
+            let (created_source, created_destination) = (source(), destination());
+            let source_id = created_source.endpoint().id();
+            let destination_id = created_destination.endpoint().id();
             drop((created_source, created_destination));
             let missing = Error::Os {
                 operation: Operation::MIDIObjectFindByUniqueID,
@@ -411,19 +406,28 @@ mod coremidi {
             }
         }
 
-        /// An endpoint listed is found again by its id as the same endpoint, and as
-        /// the kind it was listed as: a source is not a destination.
+        /// `name` reads `kMIDIPropertyName`, the name the endpoint was created with, and
+        /// `display_name` reads `kMIDIPropertyDisplayName`, which is some string.
+        #[test]
+        fn an_endpoint_reads_the_name_it_was_created_with() {
+            let name = unique_name();
+            let made = VirtualSource::new(test_client(), &name, Protocol::Midi2).expect("CoreMIDI");
+            assert_eq!(made.endpoint().name(), Some(name));
+            assert!(made.endpoint().display_name().is_some());
+        }
+
+        /// An endpoint is found again by its id as the same endpoint, and as the kind
+        /// it was made as: a source is not a destination.
         #[test]
         fn a_listed_endpoint_is_taken_again_by_its_id() {
-            let (source_name, destination_name) = (unique_name(), unique_name());
-            let (_source, _destination) = (source(&source_name), destination(&destination_name));
-            let source = source_named(&source_name);
+            let (made_source, made_destination) = (source(), destination());
+            let source = made_source.endpoint();
             assert_eq!(find_source(source.id()), Ok(source));
             assert_eq!(
                 find_destination(source.id()).map(drop),
                 Err(Error::WrongObjectType(source.id()))
             );
-            let destination = destination_named(&destination_name);
+            let destination = made_destination.endpoint();
             assert_eq!(find_destination(destination.id()), Ok(destination));
             assert_eq!(
                 find_source(destination.id()).map(drop),

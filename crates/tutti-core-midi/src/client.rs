@@ -256,8 +256,9 @@ mod coremidi {
         // SAFETY: `message` is valid for the call (CoreMIDI's contract), and `context`
         // is the leaked `Context` of `Client::new`, never freed once a client
         // holds it.
-        let (message, context) = unsafe { (&*message, &*context.cast::<Context>()) };
-        let notification = Notification::from_message_id(message.messageID);
+        let context = unsafe { &*context.cast::<Context>() };
+        // SAFETY: `message` is valid for the call (`MIDINotifyProc`'s contract).
+        let notification = unsafe { Notification::from_raw(message) };
         // Each call is independent (`Fn`), so a panic loses only its notification and is
         // counted; an unwind past this `extern "C"` function would abort the process.
         PanicTally::new(context.panics.clone()).run((), || (context.callback)(notification));

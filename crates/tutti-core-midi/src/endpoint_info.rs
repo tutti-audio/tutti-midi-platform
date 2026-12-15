@@ -39,6 +39,10 @@ mod coremidi {
     /// carry, with the unique ids of its source and destination.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct EndpointInfo {
+        /// Its name (`MIDIUMPEndpoint.name`, "the UTF-8 encoded name of the UMP
+        /// endpoint": what an Endpoint Name Notification carries, M2-104 §7.1.4), when
+        /// it is not empty.
+        pub name: Option<String>,
         /// `MIDIProtocol`, the protocol in use: `kMIDIProtocol_1_0` is 1 and
         /// `kMIDIProtocol_2_0` is 2, anything else reserved.
         pub protocol: MaybeReserved<Protocol>,
@@ -119,6 +123,7 @@ mod coremidi {
     fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> EndpointInfo {
         // SAFETY: plain getters on a live endpoint object.
         let (
+            name,
             protocol,
             supported,
             source,
@@ -131,6 +136,7 @@ mod coremidi {
             instance,
         ) = unsafe {
             (
+                endpoint.name().to_string(),
                 endpoint.MIDIProtocol().0,
                 endpoint.supportedMIDIProtocols(),
                 endpoint.MIDISource(),
@@ -145,6 +151,7 @@ mod coremidi {
         };
         let blocks: Vec<FunctionBlockInfo> = blocks.iter().map(|b| block_info(&b)).collect();
         EndpointInfo {
+            name: (!name.is_empty()).then_some(name),
             protocol: MaybeReserved::from_raw(byte(protocol)),
             protocols: Protocols::from_bits(
                 supported.contains(MIDIUMPProtocolOptions::MIDI1),

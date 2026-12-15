@@ -40,6 +40,8 @@
 //! - `sources` and `destinations` list the endpoints CoreMIDI reports, as `Endpoint`s;
 //!   `find_source` and `find_destination` take one by `UniqueId`.
 //! - `Input` receives UMP from a source; `Output` sends UMP to a destination.
+//!   `Endpoint::flush_output` and `flush_all_output` (`MIDIFlushOutput`) unschedule what
+//!   an `Output` sent for a future host time.
 //! - `VirtualSource` and `VirtualDestination` are endpoints the process makes, with a
 //!   protocol of its choice.
 //! - `VirtualEndpoint` is a UMP Endpoint the process makes, with Function Blocks
@@ -137,9 +139,9 @@ pub use error::{Error, Operation};
 #[cfg(target_os = "macos")]
 pub use input::{Input, Message};
 #[cfg(target_os = "macos")]
-pub use notification::Notification;
+pub use notification::{Notification, Object, ObjectAddRemove, ObjectPropertyChange, ObjectType};
 #[cfg(target_os = "macos")]
-pub use output::Output;
+pub use output::{Output, flush_all_output};
 #[cfg(target_os = "macos")]
 pub use ports::{
     Destination, Endpoint, EndpointKind, Source, UniqueId, destinations, find_destination,
@@ -177,6 +179,7 @@ mod tests {
         send_sync::<EndpointInfo>();
         send_sync::<FunctionBlockInfo>();
         send_sync::<Notification>();
+        send_sync::<ObjectType>();
         send_sync::<Operation>();
         send_sync::<Error>();
     }

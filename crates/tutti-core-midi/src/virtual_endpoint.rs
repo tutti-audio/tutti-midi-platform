@@ -424,53 +424,9 @@ pub(crate) fn registration_result<E>(
     }
 }
 
-/// An object that is disposed when dropped, unless it was taken out first.
-///
-/// An endpoint that is enabled must be disabled before it is released, so an
-/// endpoint that is dropped is disposed.
-pub(crate) struct DisposeOnDrop<T> {
-    object: Option<T>,
-    dispose: fn(T),
-}
-
-impl<T> DisposeOnDrop<T> {
-    /// Holds `object`; `dispose` disposes it.
-    pub(crate) fn new(object: T, dispose: fn(T)) -> Self {
-        Self {
-            object: Some(object),
-            dispose,
-        }
-    }
-
-    /// The object, until it is disposed or taken out.
-    pub(crate) fn as_ref(&self) -> Option<&T> {
-        self.object.as_ref()
-    }
-
-    /// Disposes the object now.
-    pub(crate) fn dispose(&mut self) {
-        if let Some(object) = self.object.take() {
-            (self.dispose)(object);
-        }
-    }
-
-    /// The object, no longer disposed on drop.
-    #[cfg(test)]
-    pub(crate) fn take(&mut self) -> Option<T> {
-        self.object.take()
-    }
-}
-
-impl<T> Drop for DisposeOnDrop<T> {
-    fn drop(&mut self) {
-        self.dispose();
-    }
-}
-
 #[cfg(test)]
 mod endpoint_create_tests {
     use super::*;
-    use std::cell::Cell;
 
     #[test]
     fn a_registration_with_no_ns_error_is_accepted_only_when_the_registered_count_matches() {
@@ -488,28 +444,6 @@ mod endpoint_create_tests {
             registration_result(Err(RegisterFailure::Refused("no")), 2, || 2, "none"),
             Err("no"),
             "a refusal is never accepted"
-        );
-    }
-
-    #[test]
-    fn an_object_still_held_is_disposed_on_drop_and_a_taken_out_one_is_not() {
-        thread_local!(static DOWN: Cell<u32> = const { Cell::new(0) });
-        fn down(_: u8) {
-            DOWN.with(|d| d.set(d.get() + 1));
-        }
-        drop(DisposeOnDrop::new(1, down));
-        assert_eq!(DOWN.with(Cell::get), 1);
-        let mut finished = DisposeOnDrop::new(2, down);
-        assert_eq!(finished.take(), Some(2));
-        drop(finished);
-        assert_eq!(DOWN.with(Cell::get), 1);
-        let mut failed = DisposeOnDrop::new(3, down);
-        failed.dispose();
-        drop(failed);
-        assert_eq!(
-            DOWN.with(Cell::get),
-            2,
-            "a disposed object is disposed once"
         );
     }
 }
@@ -541,6 +475,7 @@ mod coremidi {
     };
     use objc2_foundation::{NSArray, NSError, NSString};
     use std::fmt;
+    use std::mem::ManuallyDrop;
     use std::sync::Arc;
     use tutti_midi1::U7;
     use tutti_midi1::device_inquiry::IdentityReply;
@@ -893,8 +828,8 @@ mod coremidi {
     /// ```
     #[must_use = "dropping it removes the endpoint"]
     pub struct VirtualEndpoint {
-        // Disabled and released when dropped (see `Drop`), after the body below.
-        endpoint: DisposeOnDrop<Retained<MIDIUMPMutableEndpoint>>,
+        // Disabled and released by `Drop`, which takes it out once.
+        endpoint: ManuallyDrop<Retained<MIDIUMPMutableEndpoint>>,
         protocol: MIDIProtocolID,
         live: Arc<RwLock<bool>>,
         counts: Counts,
@@ -1032,7 +967,7 @@ mod coremidi {
             let endpoint = catch_in_pool(|| allocate(name, protocol, device, instance, &receiver))?;
             receiver.handed_over();
             Ok(VirtualEndpoint {
-                endpoint: DisposeOnDrop::new(endpoint, disable_and_release),
+                endpoint: ManuallyDrop::new(endpoint),
                 protocol,
                 live: Arc::new(RwLock::new(true)),
                 counts: receiver.counts(),
@@ -1067,11 +1002,6 @@ mod coremidi {
                 device,
                 instance: None,
             }
-        }
-
-        /// The live endpoint object.
-        fn object(&self) -> Result<&Retained<MIDIUMPMutableEndpoint>, Error> {
-            self.endpoint.as_ref().ok_or(Error::EndpointGone)
         }
 
         /// Registers `blocks` as the endpoint's Function Blocks
@@ -1111,7 +1041,7 @@ mod coremidi {
             is_static: bool,
         ) -> Result<Vec<FunctionBlock>, Error> {
             let blocks = platform_blocks(blocks)?;
-            let endpoint = self.object()?;
+            let endpoint = &*self.endpoint;
             let registered = catch_in_pool(|| {
                 let function_blocks = blocks
                     .iter()
@@ -1155,7 +1085,7 @@ mod coremidi {
         /// [`Error::Objc`] when it refuses (`kMIDINotPermitted`, -10844, in the refusal
         /// it gives while other processes create endpoints).
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
-            let endpoint = self.object()?;
+            let endpoint = &*self.endpoint;
             catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setEnabled_error(enabled) }
@@ -1170,7 +1100,7 @@ mod coremidi {
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses.
         pub fn set_name(&self, name: &str) -> Result<(), Error> {
-            let endpoint = self.object()?;
+            let endpoint = &*self.endpoint;
             catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setName_error(&NSString::from_str(name)) }
@@ -1189,7 +1119,7 @@ mod coremidi {
         ///
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception.
         pub fn sender(&self) -> Result<UmpSender, Error> {
-            let endpoint = self.object()?;
+            let endpoint = &*self.endpoint;
             // SAFETY: a plain getter on the live endpoint.
             let source = catch_in_pool(|| Ok(unsafe { endpoint.MIDISource() }))?;
             Ok(UmpSender {
@@ -1498,8 +1428,10 @@ mod coremidi {
             // Waits for a send in flight, then sends are refused by name: nothing
             // reaches CoreMIDI once this releases the lock.
             *self.live.write() = false;
-            // The endpoint is disabled and released by `endpoint`'s drop, after this
-            // body; `receiver` drops after that, with its callback emptied.
+            // SAFETY: `endpoint` is taken here only, and the field is not read after
+            // `drop` returns.
+            disable_and_release(unsafe { ManuallyDrop::take(&mut self.endpoint) });
+            // `receiver` drops after this body, with its callback emptied.
         }
     }
 

@@ -43,6 +43,10 @@ loom = "0.7"
 # The suites that open Windows' GS Wavetable Synth, which needs an audio
 # endpoint.
 synth-tests = []
+# The suite that opens a loopback pair of the Windows MIDI Services service, which it creates
+# with the service's `midi` tool (`midi loopback create`, on the PATH) and removes: the pair has
+# a MIDI 1.0 port each, which winmm lists. It needs the service running.
+loopback-tests = []
 
 # The packing and stamp tests in `src/input.rs` and `src/clock.rs` and the registry's tests in `src/lifetime.rs`
 # run on every target.

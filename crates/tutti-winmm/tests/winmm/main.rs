@@ -5,5 +5,7 @@
 //! CI installs a virtual audio driver before it runs them.
 #[cfg(windows)]
 mod listing;
+#[cfg(all(windows, feature = "loopback-tests"))]
+mod loopback;
 #[cfg(all(windows, feature = "synth-tests"))]
 mod synth_open;

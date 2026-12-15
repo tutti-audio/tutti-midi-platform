@@ -396,6 +396,7 @@ mod coremidi {
     use crate::endpoint_info::{FunctionBlockInfo, protocol_id};
     use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Message, Receiver};
+    use crate::ports::{Destination, Endpoint, Source};
     use crate::virtual_source::publish;
     use block2::DynBlock;
     use coremidi_sys::{MIDIEndpointRef, MIDIProtocolID};
@@ -763,6 +764,52 @@ mod coremidi {
                 live: Arc::clone(&self.live),
                 counts: self.counts.clone(),
             })
+        }
+
+        /// The endpoint's source (`MIDIUMPMutableEndpoint`'s `MIDISource`), as the
+        /// [`Endpoint`] a listing gives: its [`id`](Endpoint::id) is the source's
+        /// `kMIDIPropertyUniqueID`, the key of [`find_source`](crate::find_source), read
+        /// from the endpoint's own reference and not from a listing. It is the source
+        /// [`sender`](Self::sender) publishes on.
+        ///
+        /// It is the one CoreMIDI reports now: take it once the endpoint is enabled. It
+        /// stays valid until this endpoint is dropped; afterwards a read of it returns
+        /// `None` and a find of its id fails.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::NoObject`] when the endpoint has no source or the source has no
+        /// unique id.
+        pub fn source(&self) -> Result<Endpoint<Source>, Error> {
+            let endpoint = &*self.endpoint;
+            // SAFETY: a plain getter on the live endpoint.
+            let source = catch_in_pool(|| Ok(unsafe { endpoint.MIDISource() }))?;
+            Endpoint::of(source).ok_or(Error::NoObject(Operation::MIDIUMPMutableEndpointMIDISource))
+        }
+
+        /// The endpoint's destination (`MIDIUMPMutableEndpoint`'s `MIDIDestination`), as
+        /// the [`Endpoint`] a listing gives: its [`id`](Endpoint::id) is the destination's
+        /// `kMIDIPropertyUniqueID`, the key of
+        /// [`find_destination`](crate::find_destination). What other apps write to the
+        /// endpoint arrives from it at the callback given to
+        /// [`create`](VirtualEndpointBuilder::create).
+        ///
+        /// It is the one CoreMIDI reports now: take it once the endpoint is enabled. It
+        /// stays valid until this endpoint is dropped.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::NoObject`] when the endpoint has no destination or the destination
+        /// has no unique id.
+        pub fn destination(&self) -> Result<Endpoint<Destination>, Error> {
+            let endpoint = &*self.endpoint;
+            // SAFETY: a plain getter on the live endpoint.
+            let destination = catch_in_pool(|| Ok(unsafe { endpoint.MIDIDestination() }))?;
+            Endpoint::of(destination).ok_or(Error::NoObject(
+                Operation::MIDIUMPMutableEndpointMIDIDestination,
+            ))
         }
     }
 

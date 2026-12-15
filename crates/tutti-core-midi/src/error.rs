@@ -42,6 +42,10 @@ pub enum Operation {
     MIDIUMPMutableEndpointSetEnabled,
     /// `-[MIDIUMPMutableEndpoint setName:error:]`.
     MIDIUMPMutableEndpointSetName,
+    /// `-[MIDIUMPMutableEndpoint MIDISource]`.
+    MIDIUMPMutableEndpointMIDISource,
+    /// `-[MIDIUMPMutableEndpoint MIDIDestination]`.
+    MIDIUMPMutableEndpointMIDIDestination,
     /// `-[MIDIUMPMutableFunctionBlock setEnabled:error:]`.
     MIDIUMPMutableFunctionBlockSetEnabled,
     /// `-[MIDIUMPMutableFunctionBlock setName:error:]`.
@@ -71,6 +75,8 @@ impl fmt::Display for Operation {
             }
             Self::MIDIUMPMutableEndpointSetEnabled => "MIDIUMPMutableEndpoint setEnabled",
             Self::MIDIUMPMutableEndpointSetName => "MIDIUMPMutableEndpoint setName",
+            Self::MIDIUMPMutableEndpointMIDISource => "MIDIUMPMutableEndpoint MIDISource",
+            Self::MIDIUMPMutableEndpointMIDIDestination => "MIDIUMPMutableEndpoint MIDIDestination",
             Self::MIDIUMPMutableFunctionBlockSetEnabled => "MIDIUMPMutableFunctionBlock setEnabled",
             Self::MIDIUMPMutableFunctionBlockSetName => "MIDIUMPMutableFunctionBlock setName",
             Self::MIDIUMPMutableFunctionBlockReconfigure => {

@@ -843,6 +843,55 @@ pub(crate) fn a_second_client_is_refused_by_name() {
     assert_eq!(clone.panic_count(), first.panic_count());
 }
 
+/// **The endpoint's own source and destination are the listed ones**: the unique ids read from the
+/// endpoint's `MIDISource` and `MIDIDestination` are the `source_unique_id` and `destination_unique_id`
+/// CoreMIDI lists for it, they are found as a source and a destination by those ids, and the source is
+/// the one the sender publishes on.
+pub(crate) fn the_endpoints_source_and_destination_are_the_listed_ones() {
+    let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
+        return;
+    };
+    let listing = listed(&id);
+    let source = endpoint.source().expect("the endpoint has a source");
+    let destination = endpoint
+        .destination()
+        .expect("the endpoint has a destination");
+    assert_eq!(Some(source.id()), listing.source_unique_id);
+    assert_eq!(Some(destination.id()), listing.destination_unique_id);
+    assert_ne!(source.id(), destination.id());
+    assert_eq!(
+        find_source(source.id()).expect("the source is found by its id"),
+        source
+    );
+    assert_eq!(
+        find_destination(destination.id()).expect("the destination is found by its id"),
+        destination
+    );
+    // What the sender publishes arrives at a port connected to this source.
+    let (tx, rx) = mpsc::channel();
+    let _port = Input::connect(
+        client(),
+        "tutti-core-midi-test-in",
+        Protocol::Midi2,
+        &source,
+        || (),
+        move |(), message| {
+            let _ = tx.send(message.ump);
+        },
+    )
+    .expect("an input port connected to the source");
+    endpoint
+        .sender()
+        .expect("the endpoint reports its source")
+        .send_at(HostTime::now(), &jr())
+        .expect("the source accepts the send");
+    while rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the message published on the source arrives")
+        != jr()
+    {}
+}
+
 /// Runs every case on the main thread, as `harness = false` does.
 pub(crate) fn cases() {
     crate::support::main_thread_cases(crate::support::cases![
@@ -850,6 +899,7 @@ pub(crate) fn cases() {
         a_block_declaring_a_midi_ci_version_is_refused_by_name,
         an_endpoint_receives_what_is_sent_to_its_destination,
         what_the_sender_publishes_reaches_a_port_connected_to_the_source,
+        the_endpoints_source_and_destination_are_the_listed_ones,
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
         a_second_client_is_refused_by_name,

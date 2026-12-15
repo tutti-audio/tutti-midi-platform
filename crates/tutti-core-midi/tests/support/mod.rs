@@ -12,6 +12,7 @@
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Why the running case did no check, when it did none: set by [`skip`], reported and
 /// cleared by [`main_thread_cases`].
@@ -39,6 +40,35 @@ pub fn macos_major() -> Option<u32> {
         .next()?
         .parse()
         .ok()
+}
+
+/// How long a test waits for CoreMIDI's server to be reachable: it fails a client
+/// creation (-304) while it restarts, which it does after the last client of the
+/// system has left, and posts no notification a process with no client could wait on.
+/// The bound only guards a hang.
+pub const SERVER_WAIT: Duration = Duration::from_secs(60);
+
+/// How long [`attempts`] waits between two calls.
+const RETRY_PAUSE: Duration = Duration::from_millis(10);
+
+/// Calls `attempt` until it succeeds, for at most `bound`: the test's own retry, since
+/// the binding makes each call once. CoreMIDI is seen to refuse a creation for a
+/// while (the server restarting, other processes creating endpoints) and accept it
+/// later. An error `retry` rejects is returned at once.
+pub fn attempts<T, E>(
+    bound: Duration,
+    retry: impl Fn(&E) -> bool,
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let start = Instant::now();
+    loop {
+        match attempt() {
+            Err(error) if retry(&error) && start.elapsed() < bound => {
+                std::thread::sleep(RETRY_PAUSE);
+            }
+            done => return done,
+        }
+    }
 }
 
 /// `<prefix>_<pid>_<n>`: unique across the processes a test run starts (the

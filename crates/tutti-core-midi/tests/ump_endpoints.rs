@@ -22,7 +22,7 @@ use objc2_core_midi::{
     MIDIUMPFunctionBlockUIHint, MIDIUMPMutableEndpoint, MIDIUMPMutableFunctionBlock,
 };
 use objc2_foundation::{NSArray, NSString};
-use tutti_core_midi::{EndpointInfo, Error, endpoints};
+use tutti_core_midi::{Client, EndpointInfo, Error, endpoints};
 use tutti_ump::Group;
 use tutti_ump::function_block::{
     Count, Direction, GroupsSpanned, Info, Midi1Bandwidth, UserInterfaceHint,
@@ -52,6 +52,16 @@ fn an_endpoint_lists_its_protocol_and_blocks() {
         );
         return;
     }
+    // The endpoint calls below reach the MIDI server: a process with no client that
+    // calls it while it is gone aborts on an exception nothing can catch, so the
+    // client, once made, is the proof the server is up. It is never disposed.
+    let _client = support::attempts(
+        support::SERVER_WAIT,
+        |error: &Error| error.raw_os_error() == Some(-304),
+        || Client::new("tutti-core-midi-test", |_| {}),
+    )
+    .expect("CoreMIDI client");
+
     // Nothing reads the manager before the endpoint exists: with no run loop in
     // this process the manager's list is the one it first took, and
     // listening for notifications with a run loop is what sees later changes.

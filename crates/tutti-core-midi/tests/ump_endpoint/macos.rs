@@ -50,33 +50,7 @@ fn instance(text: &str) -> ProductInstanceId {
 /// A bound that only guards a hang: each message arrives on CoreMIDI's thread.
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
-/// How long the test waits for CoreMIDI's server to be reachable: it fails a client
-/// creation while it exits, and a fresh one is up about five seconds later. The bound
-/// only guards a hang.
-const SERVER_WAIT: Duration = Duration::from_secs(30);
-
-/// How long [`attempts`] waits between two calls.
-const RETRY_PAUSE: Duration = Duration::from_millis(10);
-
-/// Calls `attempt` until it succeeds, for at most `bound`: the test's own retry, since
-/// the binding makes each call once. CoreMIDI is seen to refuse a creation for a
-/// while (the server exiting, other processes creating endpoints) and accept it
-/// later. An error `retry` rejects is returned at once.
-fn attempts<T>(
-    bound: Duration,
-    retry: impl Fn(&Error) -> bool,
-    mut attempt: impl FnMut() -> Result<T, Error>,
-) -> Result<T, Error> {
-    let start = Instant::now();
-    loop {
-        match attempt() {
-            Err(error) if retry(&error) && start.elapsed() < bound => {
-                std::thread::sleep(RETRY_PAUSE);
-            }
-            done => return done,
-        }
-    }
-}
+use crate::support::{SERVER_WAIT, attempts};
 
 /// The process's client, made once: an endpoint is created on it.
 fn client() -> Client {
@@ -84,7 +58,7 @@ fn client() -> Client {
     *CLIENT.get_or_init(|| {
         attempts(
             SERVER_WAIT,
-            |error| error.raw_os_error() == Some(-304),
+            |error: &Error| error.raw_os_error() == Some(-304),
             || Client::new("tutti-core-midi-test", |_| {}),
         )
         .expect("CoreMIDI client")
@@ -512,6 +486,7 @@ pub(crate) fn a_dropped_ump_endpoint_leaves_the_listing() {
         crate::support::skip(BEFORE_15);
         return;
     }
+    client();
     let _manager = endpoints().expect("CoreMIDI lists the endpoints");
     let notifications = Notifications::observe_listing();
     let Some((endpoint, _blocks, id)) = endpoint(|_, _| {}) else {
@@ -929,6 +904,7 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
         return;
     }
     let id = crate::support::unique_name("tutti-core-midi");
+    client();
     let _manager = endpoints().expect("CoreMIDI lists the endpoints");
     let notifications = Notifications::observe();
     let (endpoint, blocks) = create_with(
@@ -1051,7 +1027,7 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     // registration has settled, as it does `create_with`'s steps.
     attempts(
         Duration::from_secs(2),
-        |e| e.raw_os_error() == Some(-10844),
+        |e: &Error| e.raw_os_error() == Some(-10844),
         || block.set_name("before"),
     )
     .expect("a block is renamed");

@@ -572,6 +572,8 @@ unsafe extern "C" {
         q: c_int,
         status: *mut snd_seq_queue_status_t,
     ) -> c_int;
+    /// How many events the queue in `status` holds.
+    pub(crate) fn snd_seq_queue_status_get_events(status: *const snd_seq_queue_status_t) -> c_int;
     /// The queue's real time in `status`: a pointer into `status`, valid until
     /// it is freed.
     pub(crate) fn snd_seq_queue_status_get_real_time(

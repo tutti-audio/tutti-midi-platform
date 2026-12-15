@@ -42,6 +42,26 @@ impl Queue {
     }
 }
 
+impl Queue {
+    /// How many events the queue holds now (`snd_seq_queue_status_get_events`): those scheduled
+    /// on it that it has not yet delivered. `client` is any open client, as for
+    /// [`now`](Self::now).
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_get_queue_status`'s code.
+    pub fn events(&mut self, client: &Client) -> Result<usize, Error> {
+        // SAFETY: `client.raw()` is open and `status` is a live record.
+        let rc = unsafe {
+            sys::snd_seq_get_queue_status(client.raw(), i32::from(self.queue), self.status.as_ptr())
+        };
+        check(rc, Operation::GetQueueStatus)?;
+        // SAFETY: `status` was just filled and is live.
+        let events = unsafe { sys::snd_seq_queue_status_get_events(self.status.as_ptr()) };
+        Ok(usize::try_from(events).unwrap_or(0))
+    }
+}
+
 impl Client {
     /// Allocates and starts a queue of this client's own: a real-time clock
     /// that counts from zero now, read with [`Queue::now`] and used to

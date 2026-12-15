@@ -17,12 +17,13 @@ mod coremidi {
     };
     use std::ffi::c_void;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::{fmt, ptr};
+    use tutti_rt_gauge::Tally;
     use tutti_rt_lock::Mutex;
     use tutti_rt_panic::Fuse;
     use tutti_ump::stream::Protocol;
     use tutti_ump::{Ump, packets as split_stream};
+    use tutti_units::Losses;
 
     /// One UMP message a port or endpoint received, with the time of its packet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -160,10 +161,11 @@ mod coremidi {
             Ok(port)
         }
 
-        /// How many packets ended inside a message, whose tail was dropped.
+        /// The events this port lost: each packet that ended inside a message, whose tail
+        /// was dropped, counts one [`lost`](Losses::lost).
         #[must_use]
-        pub fn truncated_packets(&self) -> u64 {
-            self.receiver.counts().truncated_packets()
+        pub fn losses(&self) -> Losses {
+            self.receiver.counts().losses()
         }
 
         /// Whether the callback panicked. The panic was contained, and the callback
@@ -215,11 +217,11 @@ mod coremidi {
     type OnUmp = Box<dyn FnMut(HostTime, Ump) + Send>;
 
     /// What the receive block and its [`Receiver`] share: the callback, which the
-    /// receiver takes on drop, the count of packets that ended in a truncated
-    /// message, and the fuse the block's body runs in.
+    /// receiver takes on drop, the losses (packets that ended in a truncated
+    /// message), and the fuse the block's body runs in.
     struct Callback {
         on_event: Mutex<Option<OnEvent>>,
-        truncated: AtomicU64,
+        losses: Tally<Losses>,
         // The callback's captured state may be half-updated after a panic, so the
         // first panic ends the delivery: later lists are not handed to it.
         fuse: Fuse,
@@ -267,9 +269,10 @@ mod coremidi {
     pub(crate) struct Counts(Arc<Callback>);
 
     impl Counts {
-        /// How many packets ended inside a message, whose tail was dropped.
-        pub(crate) fn truncated_packets(&self) -> u64 {
-            self.0.truncated.load(Ordering::Relaxed)
+        /// The events lost: each packet that ended inside a message, whose tail was
+        /// dropped, counts one [`lost`](Losses::lost).
+        pub(crate) fn losses(&self) -> Losses {
+            self.0.losses.get()
         }
 
         /// Whether the callback panicked: the delivery then ended, and no later list
@@ -282,7 +285,7 @@ mod coremidi {
     impl core::fmt::Debug for Counts {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
             f.debug_struct("Counts")
-                .field("truncated_packets", &self.truncated_packets())
+                .field("losses", &self.losses())
                 .field("panicked", &self.panicked())
                 .finish()
         }
@@ -307,7 +310,7 @@ mod coremidi {
         {
             let callback = Arc::new(Callback {
                 on_event: Mutex::new(Some(Box::new(on_event))),
-                truncated: AtomicU64::new(0),
+                losses: Tally::new(),
                 fuse: Fuse::new(),
             });
             let shared = Arc::clone(&callback);
@@ -380,7 +383,7 @@ mod coremidi {
         unsafe {
             packets(list, &mut |timestamp, words| {
                 if !split_packet(timestamp, words, &mut on_ump) {
-                    callback.truncated.fetch_add(1, Ordering::Relaxed);
+                    callback.losses.add(Losses::lost(1));
                 }
             })
         }
@@ -446,7 +449,7 @@ mod coremidi {
         use super::*;
         use crate::endpoint_info::protocol_id;
         use crate::output::{EventList, capacity};
-        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tutti_ump::stream::Protocol;
 
         /// Runs `f` on an event list holding one packet of `words`.
@@ -464,7 +467,7 @@ mod coremidi {
                         on_ump(time, ump);
                     }
                 }))),
-                truncated: AtomicU64::new(0),
+                losses: Tally::new(),
                 fuse: Fuse::new(),
             }
         }
@@ -534,7 +537,7 @@ mod coremidi {
                 unsafe { receive(&callback, list) };
             });
             assert_eq!(calls.load(Ordering::Relaxed), 1);
-            assert_eq!(callback.truncated.load(Ordering::Relaxed), 1);
+            assert_eq!(callback.losses.get(), Losses::lost(1));
         }
 
         /// A packet longer than the 64 words its declaration names, as CoreMIDI
@@ -567,7 +570,7 @@ mod coremidi {
                 .map(|&[a, b]| Ump::masked([a, b, 0, 0]))
                 .collect();
             assert_eq!(*log.lock(), expected);
-            assert_eq!(callback.truncated.load(Ordering::Relaxed), 0);
+            assert_eq!(callback.losses.get(), Losses::ZERO);
         }
 
         /// A list announces itself once, before all its messages, whatever the number
@@ -580,7 +583,7 @@ mod coremidi {
                 on_event: Mutex::new(Some(Box::new(move |event| {
                     seen.lock().push(matches!(event, Event::List));
                 }))),
-                truncated: AtomicU64::new(0),
+                losses: Tally::new(),
                 fuse: Fuse::new(),
             };
             with_list(&[0x2090_3C64, 0x2080_3C00], |list| {

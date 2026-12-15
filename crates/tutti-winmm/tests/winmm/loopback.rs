@@ -8,10 +8,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tutti_midi1::data_format::parse_exact;
 use tutti_midi1::{Message, U7, channel_voice, system};
+use tutti_units::Losses;
 use tutti_winmm::{Direction, Event, Input, Output, Port, ports};
 use windows_sys::Win32::Media::Audio::{
     CALLBACK_FUNCTION, HMIDIIN, MIDIINCAPSW, midiInClose, midiInGetDevCapsW, midiInGetNumDevs,
@@ -271,4 +272,42 @@ fn an_input_closes_confirmed_and_a_drop_frees_its_state() {
         "{unconfirmed} of {CYCLES} closes were not confirmed"
     );
     assert_eq!(leaked, 0, "{leaked} of {CYCLES} drops leaked");
+}
+
+/// **A handler that panics loses its event and every later one, each counted one `lost`**, and
+/// `panicked` reads the blown fuse. Three Note Ons are sent; the handler panics on the first.
+#[test]
+fn a_panicking_handler_loses_its_event_and_every_later_one() {
+    let pair = Pair::create("p");
+    let (tx, called) = channel();
+    let input = Input::open(&port::<Input>(&pair.b), move |_| {
+        // The test may have ended: a send to a dropped receiver is the end.
+        let _ = tx.send(());
+        panic!("the handler of a test panics on its first event");
+    })
+    .expect("the input opens");
+    let mut out = Output::open(&port::<Output>(&pair.a)).expect("the output opens");
+    let Some(Message::ChannelVoice(channel, note_on)) = parse_exact(&[0x90, 0x3C, 0x64]) else {
+        panic!("a Note On");
+    };
+    for _ in 0..3 {
+        out.send_channel_voice(channel, &note_on).expect("note on");
+    }
+    called
+        .recv_timeout(HANG_GUARD)
+        .expect("the handler is called once");
+    // The two later events never reach the handler, so the count is what is waited on, up to
+    // the hang guard.
+    let guard = Instant::now() + HANG_GUARD;
+    while input.losses() != Losses::lost(3) {
+        assert!(
+            Instant::now() < guard,
+            "the three events are counted lost, got {:?}",
+            input.losses()
+        );
+        std::thread::yield_now();
+    }
+    assert!(input.panicked());
+    drop(out);
+    input.close().expect("the input closes");
 }

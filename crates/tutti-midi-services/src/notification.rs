@@ -3,11 +3,13 @@
 
 use std::sync::Arc;
 
+use tutti_rt_gauge::Tally;
 use tutti_rt_lock::Mutex;
 use tutti_rt_panic::Fuse;
+use tutti_units::Losses;
 use windows_core::{IInspectable, Ref};
 
-use crate::call::{call, statics};
+use crate::call::{call, count_undelivered, statics};
 use crate::ports::{Endpoint, describe};
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
     IMidiEndpointDeviceWatcherStatics, MidiEndpointDeviceInformation,
@@ -50,6 +52,9 @@ pub struct EndpointDeviceWatcher {
     tokens: Vec<Token>,
     /// Contains a panic of the change handler: the first one ends the delivery.
     fuse: Arc<Fuse>,
+    /// The changes the handler did not receive: the one whose handler panicked, and each
+    /// after it.
+    losses: Tally<Losses>,
 }
 
 /// The change handler and the fuse that contains its panics, shared by the five
@@ -57,6 +62,7 @@ pub struct EndpointDeviceWatcher {
 struct HandlerState<F> {
     handler: Mutex<F>,
     fuse: Arc<Fuse>,
+    losses: Tally<Losses>,
 }
 
 /// A registered handler, by the event it is for.
@@ -70,6 +76,13 @@ enum Token {
 }
 
 impl EndpointDeviceWatcher {
+    /// The changes the handler did not receive: the one whose handler panicked and each after
+    /// it, which count one [`lost`](Losses::lost) each.
+    #[must_use]
+    pub fn losses(&self) -> Losses {
+        self.losses.get()
+    }
+
     /// Starts reporting changes to the endpoints that match `filters`.
     /// `on_change` receives each change on a thread the API owns, not the caller's, one at a
     /// time: the watcher raises its events and waits for the handler, which may be a different
@@ -114,15 +127,18 @@ impl EndpointDeviceWatcher {
             operation: Operation::MidiEndpointDeviceWatcherCreate,
         })?;
         let fuse = Arc::new(Fuse::new());
+        let losses = Tally::new();
         let state = Arc::new(HandlerState {
             handler: Mutex::new(on_change),
             fuse: Arc::clone(&fuse),
+            losses: losses.clone(),
         });
         // From here a drop undoes whatever is registered, so a failure returns with `this`.
         let mut this = Self {
             watcher,
             tokens: Vec::new(),
             fuse,
+            losses,
         };
         this.register(&state)?;
         call!(Operation::Start, this.watcher, Start())?;
@@ -240,10 +256,11 @@ fn deliver<F: FnMut(Result<Notification, Error>)>(
     change: Result<Notification, Error>,
 ) {
     // A panic of the handler is read off the fuse (`EndpointDeviceWatcher::panicked`).
-    let _ = state.fuse.run(|| {
+    let delivered = state.fuse.run(|| {
         let mut handler = state.handler.lock();
         (*handler)(change);
     });
+    count_undelivered(&state.losses, &delivered);
 }
 
 /// The body of an event handler: delivers what `read` makes of the event's arguments, or

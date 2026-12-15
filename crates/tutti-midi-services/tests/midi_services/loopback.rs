@@ -2,7 +2,7 @@
 //! is sent to one arrives at the other.
 
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::deadline::Deadline;
 use crate::diagnostic::{Loopback, loopback, loopbacks};
@@ -11,6 +11,7 @@ use tutti_midi_services::{
     MidiEndpointDeviceInformationFilters, Session, endpoint, endpoints,
 };
 use tutti_ump::Ump;
+use tutti_units::Losses;
 
 /// One message the receiving connection was handed, with its timestamp.
 struct Received {
@@ -363,4 +364,44 @@ fn an_endpoint_is_found_by_its_id() {
         let found = endpoint(&listed.id).expect("the lookup runs");
         assert_eq!(found, Some(listed));
     }
+}
+
+/// **A handler that panics loses its message and every later one, each counted one `lost`**,
+/// and `panicked` reads the blown fuse. The connection is fed three messages; the handler
+/// panics on the first.
+#[test]
+fn a_panicking_handler_loses_its_message_and_every_later_one() {
+    let (receive_on, send_to) = (loopback(Loopback::B), loopback(Loopback::A));
+    let session = Session::create("tutti-midi-services panicking handler").expect("a session");
+    let (tx, called) = channel();
+    let receiver = session
+        .connect(&receive_on.id, move |_| {
+            // The test may have ended: a send to a dropped receiver is the end.
+            let _ = tx.send(());
+            panic!("the handler of a test panics on its first message");
+        })
+        .expect("a connection to the receiving loopback endpoint");
+    let sender = session
+        .connect_send_only(&send_to.id)
+        .expect("a send-only connection to the sending loopback endpoint");
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    for _ in 0..3 {
+        sender.send(&ump).expect("the service takes the message");
+    }
+    Deadline::start()
+        .recv(&called)
+        .expect("the handler is called once");
+    // The two later messages never reach the handler, so the count is what is waited on, up
+    // to a hang guard.
+    let guard = Instant::now() + Duration::from_secs(60);
+    while receiver.losses() != Losses::lost(3) {
+        assert!(
+            Instant::now() < guard,
+            "the three messages are counted lost, got {:?}",
+            receiver.losses()
+        );
+        std::thread::yield_now();
+    }
+    assert!(receiver.panicked());
+    session.close().expect("the session closes");
 }

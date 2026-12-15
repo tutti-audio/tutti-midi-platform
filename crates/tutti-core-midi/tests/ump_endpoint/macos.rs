@@ -19,6 +19,7 @@ use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{ProductInstanceId, Protocol};
 use tutti_ump::sysex8::MaxStreams;
 use tutti_ump::{Group, Ump};
+use tutti_units::Losses;
 
 use crate::support::OsFunctionBlock;
 
@@ -692,7 +693,7 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
         sender.send_at(HostTime::now(), &jr()),
         Err(Error::EndpointGone)
     );
-    assert_eq!(sender.truncated_packets(), 0);
+    assert_eq!(sender.losses(), Losses::ZERO);
 }
 
 /// **A change made to a non-static block reads back from the block** (M2-104 §7.1.8

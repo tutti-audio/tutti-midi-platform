@@ -161,8 +161,10 @@ mod call {
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
+    use tutti_rt_gauge::Tally;
     use tutti_rt_lock::Mutex;
-    use tutti_rt_panic::Fuse;
+    use tutti_rt_panic::{Fuse, Fused};
+    use tutti_units::Losses;
 
     use windows_sys::Win32::Media::Audio::{
         CALLBACK_FUNCTION, HMIDIIN, MIDIHDR, midiInAddBuffer, midiInClose, midiInOpen,
@@ -306,6 +308,9 @@ mod call {
         /// Contains a panic of the handler: the first one ends the delivery, since the
         /// handler's captured state may be half-updated. The buffers are still given back.
         fuse: Fuse,
+        /// The events the handler did not receive: the one whose handler panicked, and
+        /// each after it. Each counts one [`lost`](Losses::lost).
+        losses: Tally<Losses>,
         buffers: [Buffer; BUFFERS],
         /// The open port, set once `midiInOpen` has returned; the worker queues
         /// buffers on it.
@@ -409,6 +414,7 @@ mod call {
                     timestamps: Timestamps::default(),
                 }),
                 fuse: Fuse::new(),
+                losses: Tally::new(),
                 buffers: std::array::from_fn(|_| Buffer::new()),
                 handle: AtomicPtr::new(std::ptr::null_mut()),
                 dead: AtomicBool::new(false),
@@ -496,6 +502,15 @@ mod call {
             self.owner
                 .as_ref()
                 .is_some_and(|owner| !owner.dead.load(Ordering::Acquire))
+        }
+
+        /// The events the handler did not receive: the one whose handler panicked and each
+        /// after it, which count one [`lost`](Losses::lost) each.
+        #[must_use]
+        pub fn losses(&self) -> Losses {
+            self.owner
+                .as_ref()
+                .map_or(Losses::ZERO, |owner| owner.losses.get())
         }
 
         /// Whether the handler panicked. The panic was contained, and the handler is
@@ -804,8 +819,14 @@ mod call {
         let mut state = shared.handler.lock();
         let at = state.timestamps.since_start(millis);
         // A panic of the handler is read off the fuse (`Input::panicked`); the buffer
-        // still goes back to the worker.
-        let _ = shared.fuse.run(|| (state.handler)(event(at)));
+        // still goes back to the worker. The event a blown fuse does not hand over is
+        // counted (`Input::losses`).
+        if !matches!(
+            shared.fuse.run(|| (state.handler)(event(at))),
+            Fused::Ran(())
+        ) {
+            shared.losses.add(Losses::lost(1));
+        }
     }
 
     fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {

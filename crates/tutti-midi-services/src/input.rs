@@ -3,12 +3,14 @@
 
 use std::sync::Arc;
 
+use tutti_rt_gauge::Tally;
 use tutti_rt_lock::Mutex;
 use tutti_rt_panic::Fuse;
 use tutti_ump::Ump;
+use tutti_units::Losses;
 use windows_core::{HSTRING, IInspectable, Ref};
 
-use crate::call::{abi, call};
+use crate::call::{abi, call, count_undelivered};
 use crate::clock::Clock;
 use crate::sys::Windows::Devices::Midi2::IMidiEndpointConnectionSource;
 use crate::sys::Windows::Devices::Midi2::{
@@ -92,6 +94,8 @@ pub struct Connection {
     tokens: Vec<Token>,
     /// Contains a panic of a handler: the first one ends the delivery.
     fuse: Arc<Fuse>,
+    /// The events no handler received: the one whose handler panicked, and each after it.
+    losses: Tally<Losses>,
     /// Whether `close` already undid the connection, so the drop has nothing left to do.
     closed: bool,
 }
@@ -114,7 +118,8 @@ impl Connection {
     {
         let (connection, id) = create(session, endpoint_id, settings)?;
         let fuse = Arc::new(Fuse::new());
-        let tokens = match register(&connection, &fuse, on_message, on_device) {
+        let losses = Tally::new();
+        let tokens = match register(&connection, &fuse, &losses, on_message, on_device) {
             Ok(tokens) => tokens,
             Err(e) => {
                 // The registration's error is the one to report.
@@ -130,6 +135,7 @@ impl Connection {
             id,
             tokens,
             fuse,
+            losses,
             closed: false,
         };
         // A failure returns with `this` dropped, which undoes the registration.
@@ -140,6 +146,13 @@ impl Connection {
                 operation: Operation::Open,
             })
         }
+    }
+
+    /// The events no handler received: the one whose handler panicked and each after it, which
+    /// count one [`lost`](Losses::lost) each.
+    #[must_use]
+    pub fn losses(&self) -> Losses {
+        self.losses.get()
     }
 
     /// Whether a handler panicked. The panic was contained, and the handlers are not called
@@ -393,6 +406,7 @@ fn create(
 fn register<F, G>(
     connection: &MidiEndpointConnection,
     fuse: &Arc<Fuse>,
+    losses: &Tally<Losses>,
     on_message: Option<F>,
     on_device: Option<G>,
 ) -> Result<Vec<Token>, Error>
@@ -403,20 +417,22 @@ where
     let mut tokens = Vec::new();
     if let Some(on_message) = on_message {
         tokens.push(Token::MessageReceived(register_message(
-            connection, fuse, on_message,
+            connection, fuse, losses, on_message,
         )?));
     }
     if let Some(on_device) = on_device {
         let on_device = Arc::new(Mutex::new(on_device));
         let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(connection)
             .map_err(Error::os(Operation::QueryInterface))?;
-        let disconnected = device_handler(fuse, &on_device, EndpointDeviceEvent::Disconnected);
+        let disconnected =
+            device_handler(fuse, losses, &on_device, EndpointDeviceEvent::Disconnected);
         tokens.push(Token::EndpointDeviceDisconnected(call!(
             Operation::EndpointDeviceDisconnected,
             source,
             EndpointDeviceDisconnected(windows_core::Interface::as_raw(&disconnected)) -> i64
         )?));
-        let reconnected = device_handler(fuse, &on_device, EndpointDeviceEvent::Reconnected);
+        let reconnected =
+            device_handler(fuse, losses, &on_device, EndpointDeviceEvent::Reconnected);
         tokens.push(Token::EndpointDeviceReconnected(call!(
             Operation::EndpointDeviceReconnected,
             source,
@@ -430,15 +446,17 @@ where
 /// ends the delivery on `fuse` and never unwinds into the service.
 fn device_handler<G: FnMut(EndpointDeviceEvent) + Send + 'static>(
     fuse: &Arc<Fuse>,
+    losses: &Tally<Losses>,
     on_device: &Arc<Mutex<G>>,
     event: EndpointDeviceEvent,
 ) -> TypedEventHandler<IMidiEndpointConnectionSource, IInspectable> {
-    let (fuse, on_device) = (Arc::clone(fuse), Arc::clone(on_device));
+    let (fuse, losses, on_device) = (Arc::clone(fuse), losses.clone(), Arc::clone(on_device));
     TypedEventHandler::<IMidiEndpointConnectionSource, IInspectable>::new(move |_, _| {
-        let _ = fuse.run(|| {
+        let delivered = fuse.run(|| {
             let mut handler = on_device.lock();
             (*handler)(event);
         });
+        count_undelivered(&losses, &delivered);
         Ok(())
     })
 }
@@ -447,19 +465,20 @@ fn device_handler<G: FnMut(EndpointDeviceEvent) + Send + 'static>(
 fn register_message<F>(
     connection: &MidiEndpointConnection,
     fuse: &Arc<Fuse>,
+    losses: &Tally<Losses>,
     on_message: F,
 ) -> Result<i64, Error>
 where
     F: FnMut(Result<Message, Error>) + Send + 'static,
 {
     let handler = Mutex::new(on_message);
-    let fuse = Arc::clone(fuse);
+    let (fuse, losses) = (Arc::clone(fuse), losses.clone());
     let received =
         TypedEventHandler::<IMidiMessageReceivedEventSource, MidiMessageReceivedEventArgs>::new(
             move |_, args: Ref<MidiMessageReceivedEventArgs>| {
                 // A panic of the handler ends the delivery and is read off the fuse
                 // (`Connection::panicked`); it never unwinds into the service.
-                let _ = fuse.run(|| {
+                let delivered = fuse.run(|| {
                     if let Some(args) = args.as_ref() {
                         deliver(&handler, args);
                     } else {
@@ -469,6 +488,7 @@ where
                         }));
                     }
                 });
+                count_undelivered(&losses, &delivered);
                 Ok(())
             },
         );

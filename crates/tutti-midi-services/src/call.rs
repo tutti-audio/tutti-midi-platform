@@ -5,6 +5,10 @@
 //! leave them out. Every one the safe face needs is called here, through the vtable of the
 //! interface it belongs to, so a failure is an `Error` and never a panic or a zeroed value.
 
+use tutti_rt_gauge::Tally;
+use tutti_rt_panic::Fused;
+use tutti_units::Losses;
+
 use crate::Error;
 
 /// The factory of the runtime class `C`, as its `I` statics interface.
@@ -64,3 +68,11 @@ macro_rules! call {
 }
 
 pub(crate) use call;
+
+/// Counts one [`lost`](Losses::lost) event when `delivered` says the handler
+/// did not run to the end: it panicked on this event, or an earlier panic ended the delivery.
+pub(crate) fn count_undelivered(losses: &Tally<Losses>, delivered: &Fused<()>) {
+    if !matches!(delivered, Fused::Ran(())) {
+        losses.add(Losses::lost(1));
+    }
+}

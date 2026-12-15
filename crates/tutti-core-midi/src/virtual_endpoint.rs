@@ -417,6 +417,7 @@ mod coremidi {
     use tutti_ump::function_block::{Info, Number};
     use tutti_ump::stream::{ProductInstanceId, Protocol};
     use tutti_ump::{Group, Ump};
+    use tutti_units::Losses;
 
     /// A 14-bit value as the two 7-bit bytes the wire holds it in, LSB first (M2-104
     /// §7.1.3): `MIDIUInteger14`.
@@ -519,10 +520,11 @@ mod coremidi {
             publish(self.source, self.protocol, at, ump)
         }
 
-        /// How many packets ended inside a message, whose tail was dropped.
+        /// The events lost: each packet that ended inside a message, whose tail was
+        /// dropped, counts one [`lost`](Losses::lost).
         #[must_use]
-        pub fn truncated_packets(&self) -> u64 {
-            self.counts.truncated_packets()
+        pub fn losses(&self) -> Losses {
+            self.counts.losses()
         }
 
         /// Whether the callback panicked. The panic was contained, and the callback

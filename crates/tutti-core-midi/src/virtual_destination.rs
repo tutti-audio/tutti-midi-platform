@@ -10,6 +10,7 @@ use core_foundation::string::CFString;
 use coremidi_sys::{MIDIDestinationCreateWithProtocol, MIDIEndpointDispose, MIDIEndpointRef};
 use std::fmt;
 use tutti_ump::stream::Protocol;
+use tutti_units::Losses;
 
 /// A CoreMIDI virtual destination that receives UMP in the protocol given to
 /// [`new`](Self::new): other apps see a UMP-capable destination, and every UMP message sent to it is
@@ -19,7 +20,7 @@ use tutti_ump::stream::Protocol;
 /// its packet's time. The time is the packet's own timestamp as a [`HostTime`](crate::HostTime),
 /// the Mach host clock's reading ([`HostTime::now`](crate::HostTime::now) reads the same clock;
 /// [`Timebase`](crate::Timebase) converts it to a duration). A packet that ends inside a message drops that tail and counts it
-/// ([`truncated_packets`](Self::truncated_packets)). Owns its endpoint, which is disposed on
+/// ([`losses`](Self::losses)). Owns its endpoint, which is disposed on
 /// drop.
 ///
 /// # A panic in the callback
@@ -116,10 +117,11 @@ impl VirtualDestination {
         self.endpoint
     }
 
-    /// How many packets ended inside a message, whose tail was dropped.
+    /// The events lost: each packet that ended inside a message, whose tail was
+    /// dropped, counts one [`lost`](Losses::lost).
     #[must_use]
-    pub fn truncated_packets(&self) -> u64 {
-        self.receiver.counts().truncated_packets()
+    pub fn losses(&self) -> Losses {
+        self.receiver.counts().losses()
     }
 
     /// Whether the callback panicked. The panic was contained, and the callback

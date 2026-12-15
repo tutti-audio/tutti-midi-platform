@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use crate::deadline::Deadline;
 use tutti_midi_services::{
-    Connection, ConnectionSettings, Endpoint, EndpointDeviceEvent, Error, Loopback, Session,
-    endpoints, ensure_service_available,
+    Connection, ConnectionSettings, Endpoint, EndpointDeviceEvent, Error, Loopback, Message,
+    Session, endpoints, ensure_service_available,
 };
 use tutti_ump::Ump;
 
@@ -48,7 +48,7 @@ fn pair(send_to: Loopback) -> Pair {
         .connect(&receive_on.id, move |received| {
             // The test may have ended: a send to a dropped receiver is the end. A message
             // that cannot be read is no message, and the test then waits in vain for it.
-            if let Ok((timestamp, ump)) = received {
+            if let Ok(Message { timestamp, ump }) = received {
                 let _ = tx.send(Received { timestamp, ump });
             }
         })
@@ -104,7 +104,7 @@ fn every_word_arrives_unchanged_and_in_order(send_to: Loopback) {
     let sent = messages();
     for ump in &sent {
         pair.sender
-            .send(None, ump)
+            .send(ump)
             .expect("the service takes the message");
     }
     let arrived: Vec<Ump> = receive_all(&pair, sent.len())
@@ -123,7 +123,7 @@ fn a_timestamp_is_no_earlier_than_the_send(send_to: Loopback) {
         .map(|ump| {
             let at = pair.session.now().expect("the service's clock");
             pair.sender
-                .send(Some(at), ump)
+                .send_at(at, ump)
                 .expect("the service takes the message");
             at
         })
@@ -177,7 +177,7 @@ fn a_message_sent_ahead_arrives_unchanged() {
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
     let at = ahead(&pair, AHEAD);
     pair.sender
-        .send(Some(at), &ump)
+        .send_at(at, &ump)
         .expect("the service takes the message");
     let [got] = receive_all(&pair, 1).try_into().ok().expect("one message");
     assert_eq!(got.ump, ump);
@@ -191,7 +191,7 @@ fn a_message_sent_at_a_past_instant_arrives() {
     let past = pair.session.now().expect("the service's clock");
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
     pair.sender
-        .send(Some(past), &ump)
+        .send_at(past, &ump)
         .expect("the service takes the message");
     let [got] = receive_all(&pair, 1).try_into().ok().expect("one message");
     assert_eq!(got.ump, ump);
@@ -213,7 +213,7 @@ fn a_send_far_ahead_is_refused_as_a_timestamp_out_of_range() {
     let now = pair.session.now().expect("the service's clock");
     let at = now + pair.session.maximum_future_ticks() + pair.session.timestamp_frequency().get();
     assert_eq!(
-        pair.sender.send(Some(at), &ump),
+        pair.sender.send_at(at, &ump),
         Err(Error::TimestampOutOfRange)
     );
 }
@@ -227,7 +227,7 @@ fn a_send_just_inside_the_maximum_future_ticks_is_taken() {
     let now = pair.session.now().expect("the service's clock");
     let at = now + pair.session.maximum_future_ticks() - pair.session.timestamp_frequency().get();
     pair.sender
-        .send(Some(at), &ump)
+        .send_at(at, &ump)
         .expect("a time inside the limit is scheduled");
 }
 
@@ -247,26 +247,26 @@ fn a_connection_with_settings_carries_messages_and_reports_no_device_event() {
         let (device_tx, device_events) = channel::<EndpointDeviceEvent>();
         let (tx, received) = channel();
         let _receiver = session
-            .connect_with(
-                &receive_on.id,
-                settings,
-                move |received| {
-                    if let Ok((_, ump)) = received {
-                        let _ = tx.send(ump);
-                    }
-                },
-                move |event| {
-                    let _ = device_tx.send(event);
-                },
-            )
+            .connection(&receive_on.id)
+            .settings(settings)
+            .on_message(move |received| {
+                if let Ok(Message { ump, .. }) = received {
+                    let _ = tx.send(ump);
+                }
+            })
+            .on_device(move |event| {
+                let _ = device_tx.send(event);
+            })
+            .open()
             .expect("a connection with settings and a device handler");
         let sender = session
-            .connect_send_only_with(&send_to.id, settings, |_| {})
+            .connection(&send_to.id)
+            .settings(settings)
+            .on_device(|_| {})
+            .open()
             .expect("a send-only connection with settings");
         let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
-        sender
-            .send(None, &ump)
-            .expect("the service takes the message");
+        sender.send(&ump).expect("the service takes the message");
         let wait = Deadline::start();
         assert_eq!(wait.recv(&received).expect("the message arrives"), ump);
         assert!(
@@ -286,7 +286,7 @@ fn closing_an_open_connection_succeeds() {
         session, sender, ..
     } = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
-    sender.send(None, &ump).expect("an open connection sends");
+    sender.send(&ump).expect("an open connection sends");
     sender.close().expect("an open connection closes");
     session.close().expect("the session closes");
 }
@@ -300,9 +300,9 @@ fn a_send_on_a_connection_of_a_closed_session_is_refused_as_closed() {
         session, sender, ..
     } = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
-    sender.send(None, &ump).expect("an open connection sends");
+    sender.send(&ump).expect("an open connection sends");
     session.close().expect("the session closes");
-    assert_eq!(sender.send(None, &ump), Err(Error::Closed));
+    assert_eq!(sender.send(&ump), Err(Error::Closed));
 }
 
 /// **The service lists both loopback endpoints once, each with a name.**

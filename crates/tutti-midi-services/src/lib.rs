@@ -20,7 +20,8 @@
 //! `Connection` ("a thread to process messages", in Microsoft's words, one per connection) and
 //! the change handler of an `EndpointDeviceWatcher` each run one call at a time, because the API
 //! waits for a handler to finish before it calls it again. Which thread a call runs on is the
-//! API's to choose and may differ from one call to the next.
+//! API's to choose and may differ from one call to the next. A `Session`, a `Connection` and an
+//! `EndpointDeviceWatcher` are `Send` and `Sync`, as are the value types and the `Error`.
 //!
 //! The first call into the API on a thread that has not initialised COM joins the process's
 //! multithreaded apartment (`windows-core` calls `CoIncrementMTAUsage`).
@@ -53,7 +54,7 @@
 //!     return Ok(());
 //! };
 //! let connection = session.connect(&endpoint.id, |message| println!("{message:?}"))?;
-//! connection.send(None, &Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]))?;
+//! connection.send(&Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]))?;
 //! connection.close()?;
 //! session.close()?;
 //! # Ok(())
@@ -109,7 +110,7 @@ mod ports;
 mod transmission;
 
 #[cfg(windows)]
-pub use client::{Session, ensure_service_available};
+pub use client::{ConnectionBuilder, Session, ensure_service_available};
 #[cfg(windows)]
 pub use clock::TimestampFrequency;
 #[cfg(windows)]
@@ -117,8 +118,31 @@ pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 #[cfg(windows)]
 pub use error::{Error, Operation};
 #[cfg(windows)]
-pub use input::{Connection, ConnectionSettings, EndpointDeviceEvent};
+pub use input::{Connection, ConnectionSettings, EndpointDeviceEvent, Message};
 #[cfg(windows)]
 pub use notification::{EndpointDeviceWatcher, Notification};
 #[cfg(windows)]
 pub use ports::{Endpoint, Loopback, endpoints};
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn send_sync<T: Send + Sync>() {}
+
+    /// The handles are agile WinRT objects, so they move between threads and are shared; so
+    /// is every value type and the error.
+    #[test]
+    fn handles_and_values_are_send_and_sync() {
+        send_sync::<Session>();
+        send_sync::<Connection>();
+        send_sync::<EndpointDeviceWatcher>();
+        send_sync::<Endpoint>();
+        send_sync::<EndpointInfo>();
+        send_sync::<FunctionBlockInfo>();
+        send_sync::<Notification>();
+        send_sync::<Message>();
+        send_sync::<Error>();
+        send_sync::<Operation>();
+    }
+}

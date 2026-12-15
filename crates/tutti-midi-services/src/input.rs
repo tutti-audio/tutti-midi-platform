@@ -19,9 +19,19 @@ use crate::sys::Windows::Foundation::TypedEventHandler;
 use crate::transmission::transmissions;
 use crate::{Error, Operation};
 
+/// One message a connection received: the service's `MidiMessageReceivedEventArgs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Message {
+    /// `Timestamp`: when the service received it, in ticks of its clock (see
+    /// `Session::timestamp_frequency`).
+    pub timestamp: u64,
+    /// The message (`FillWordArray`).
+    pub ump: Ump,
+}
+
 /// How a connection behaves: the service's `MidiEndpointConnectionSettings`. `Default` is
 /// the service's default settings, which `Session::connect` uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionSettings {
     /// `WaitForEndpointReceiptOnSend`: when true, each send call waits for the service to
     /// confirm it got the message before returning. Sending gets slower, but in some cases
@@ -44,6 +54,7 @@ impl Default for ConnectionSettings {
 
 /// What happened to the endpoint device a connection is for, as the service raises it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum EndpointDeviceEvent {
     /// `EndpointDeviceDisconnected`: the endpoint device disconnected.
     Disconnected,
@@ -69,6 +80,7 @@ enum Token {
 /// drops what fails: its handlers are removed and the session disconnects it. A
 /// handler call already running finishes, and the handler is released after it.
 #[derive(Debug)]
+#[must_use = "dropping a connection closes it"]
 pub struct Connection {
     /// The session the connection was made on, which disconnects it.
     session: MidiSession,
@@ -97,7 +109,7 @@ impl Connection {
         on_device: Option<G>,
     ) -> Result<Self, Error>
     where
-        F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+        F: FnMut(Result<Message, Error>) + Send + 'static,
         G: FnMut(EndpointDeviceEvent) + Send + 'static,
     {
         let (connection, id) = create(session, endpoint_id, settings)?;
@@ -137,15 +149,29 @@ impl Connection {
         self.fuse.is_blown()
     }
 
-    /// Sends `ump` at the timestamp `at`, in ticks of the service's clock, or now for
-    /// `None`. The service holds a message with a time ahead of its clock until then.
+    /// Sends `ump` now (`TimestampConstantSendImmediately`).
     ///
     /// # Errors
     ///
-    /// `Error::Closed` for a closed connection, `Error::TimestampOutOfRange` for one too far ahead, which the service
-    /// refuses, `Error::BufferFull` when the service cannot take the message now and
-    /// `Error::MessageRefused` for any other refusal.
-    pub fn send(&self, at: Option<u64>, ump: &Ump) -> Result<(), Error> {
+    /// `Error::Closed` for a closed connection, `Error::BufferFull` when the service cannot
+    /// take the message now and `Error::MessageRefused` for any other refusal.
+    pub fn send(&self, ump: &Ump) -> Result<(), Error> {
+        self.send_timestamped(None, ump)
+    }
+
+    /// Sends `ump` at the timestamp `at`, in ticks of the service's clock. The service holds
+    /// a message with a time ahead of its clock until then.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Self::send), and `Error::TimestampOutOfRange` for a time too far ahead,
+    /// which the service refuses.
+    pub fn send_at(&self, at: u64, ump: &Ump) -> Result<(), Error> {
+        self.send_timestamped(Some(at), ump)
+    }
+
+    /// The one send: at `at` ticks, or now for `None`.
+    fn send_timestamped(&self, at: Option<u64>, ump: &Ump) -> Result<(), Error> {
         let timestamp = self.clock.timestamp(at);
         let words = ump.words();
         // `Ump::words` is one to four words, so both counts fit. Only the word count saturates,
@@ -167,11 +193,11 @@ impl Connection {
         send_result(result)
     }
 
-    /// Sends every message of `umps` at the timestamp `at`, as `send` does one, in as few calls
+    /// Sends every message of `umps` now, as [`send`](Self::send) does one, in as few calls
     /// to the service as it takes. A call carries at most
     /// [`max_words_per_transmission`](Self::max_words_per_transmission) words and holds whole
     /// messages only: the split falls between messages, never inside one. Every message
-    /// gets the same timestamp.
+    /// gets the same timestamp (now).
     ///
     /// The calls stop at the first one that fails. The calls before it were sent and have
     /// reached the endpoint, so a failure can leave a run of messages partly delivered.
@@ -180,7 +206,23 @@ impl Connection {
     ///
     /// As [`send`](Self::send), and `Error::TransmissionWordCountExceeded` for a message that is
     /// longer than one transmission. `Error::Os` when the limit cannot be read.
-    pub fn send_all(&self, at: Option<u64>, umps: &[Ump]) -> Result<(), Error> {
+    pub fn send_all(&self, umps: &[Ump]) -> Result<(), Error> {
+        self.send_all_timestamped(None, umps)
+    }
+
+    /// Sends every message of `umps` at the timestamp `at`, as [`send_at`](Self::send_at) does
+    /// one and [`send_all`](Self::send_all) does at once. Every message gets the same timestamp.
+    ///
+    /// # Errors
+    ///
+    /// As [`send_all`](Self::send_all), and `Error::TimestampOutOfRange` for a time too far
+    /// ahead.
+    pub fn send_all_at(&self, at: u64, umps: &[Ump]) -> Result<(), Error> {
+        self.send_all_timestamped(Some(at), umps)
+    }
+
+    /// The one batch send: at `at` ticks, or now for `None`.
+    fn send_all_timestamped(&self, at: Option<u64>, umps: &[Ump]) -> Result<(), Error> {
         if umps.is_empty() {
             return Ok(());
         }
@@ -355,7 +397,7 @@ fn register<F, G>(
     on_device: Option<G>,
 ) -> Result<Vec<Token>, Error>
 where
-    F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+    F: FnMut(Result<Message, Error>) + Send + 'static,
     G: FnMut(EndpointDeviceEvent) + Send + 'static,
 {
     let mut tokens = Vec::new();
@@ -408,7 +450,7 @@ fn register_message<F>(
     on_message: F,
 ) -> Result<i64, Error>
 where
-    F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+    F: FnMut(Result<Message, Error>) + Send + 'static,
 {
     let handler = Mutex::new(on_message);
     let fuse = Arc::clone(fuse);
@@ -461,7 +503,7 @@ impl Drop for Connection {
 
 /// Hands the handler one received message, or why there is none: a failed read, or a word
 /// count that is not a whole message (the service sends whole messages).
-fn deliver<F: FnMut(Result<(u64, Ump), Error>)>(
+fn deliver<F: FnMut(Result<Message, Error>)>(
     handler: &Mutex<F>,
     args: &MidiMessageReceivedEventArgs,
 ) {
@@ -471,7 +513,7 @@ fn deliver<F: FnMut(Result<(u64, Ump), Error>)>(
 }
 
 /// The message `args` carries, with its time.
-fn read(args: &MidiMessageReceivedEventArgs) -> Result<(u64, Ump), Error> {
+fn read(args: &MidiMessageReceivedEventArgs) -> Result<Message, Error> {
     let mut words = [0u32; 4];
     let count = call!(
         Operation::FillWordArray,
@@ -483,7 +525,10 @@ fn read(args: &MidiMessageReceivedEventArgs) -> Result<(u64, Ump), Error> {
         .and_then(|words| Ump::from_words(words).ok())
         .ok_or(Error::NotAMessage { words: count })?;
     let ticks = call!(Operation::Timestamp, *args, Timestamp() -> u64)?;
-    Ok((ticks, ump))
+    Ok(Message {
+        timestamp: ticks,
+        ump,
+    })
 }
 
 #[cfg(test)]

@@ -4,7 +4,8 @@
 ///
 /// A code is the `HRESULT` the call returned, as the signed 32-bit value Windows
 /// documents it as; [`raw_os_error`](Self::raw_os_error) returns it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The API is not there: its activation failed. Until Windows has the API in the box,
     /// the app ships `Windows.Devices.Midi2.dll` beside its executable.
@@ -81,6 +82,14 @@ impl Error {
             Self::ApiMissing { code } | Self::Os { code, .. } => Some(code),
             _ => None,
         }
+    }
+}
+
+/// `ErrorKind::Other` carrying this error, so `?` takes it into an `io::Result`. A service
+/// code is an `HRESULT`, not a Win32 code, so none becomes an OS error.
+impl From<Error> for std::io::Error {
+    fn from(error: Error) -> Self {
+        Self::other(error)
     }
 }
 
@@ -397,5 +406,22 @@ mod tests {
             refused.to_string(),
             "MidiEndpointConnection.Open was refused"
         );
+    }
+
+    #[test]
+    fn an_error_converts_to_an_other_io_error_that_keeps_the_text() {
+        for error in [
+            Error::Closed,
+            Error::Os {
+                operation: Operation::Open,
+                code: -2147024891,
+            },
+        ] {
+            let text = error.to_string();
+            let converted = std::io::Error::from(error);
+            assert_eq!(converted.kind(), std::io::ErrorKind::Other);
+            assert_eq!(converted.raw_os_error(), None);
+            assert_eq!(converted.to_string(), text);
+        }
     }
 }

@@ -12,7 +12,7 @@ use tutti_ump::sysex8::MaxStreams;
 
 /// One Function Block an endpoint declares, as its Function Block Info Notification
 /// (M2-104 §7.1.8) reports it: its fields and its name.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FunctionBlockInfo {
     /// The block's fields, its number included.
     pub info: Info,
@@ -57,7 +57,7 @@ pub(crate) struct PlatformEndpointInfo {
 /// An endpoint whose discovery has not completed (`discovery_complete` is false) declares what
 /// the service defaulted from its transport, and no blocks. When discovery completes the
 /// watcher reports the endpoint as `Notification::Updated`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EndpointInfo {
     /// The protocols it supports, its JR Timestamp capabilities, its UMP version and how
     /// many Function Blocks it declares.

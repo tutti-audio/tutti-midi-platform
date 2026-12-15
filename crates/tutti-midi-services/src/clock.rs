@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
 /// Ticks per second of the service's clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TimestampFrequency(NonZeroU64);
 
 impl TimestampFrequency {
@@ -47,6 +47,27 @@ impl TimestampFrequency {
         let nanos = u128::try_from(nanos).ok()?;
         let ticks = (nanos * u128::from(self.0.get())).div_ceil(NANOS_PER_SECOND);
         u64::try_from(ticks).ok()
+    }
+}
+
+impl std::fmt::Display for TimestampFrequency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ticks per second", self.0)
+    }
+}
+
+impl From<TimestampFrequency> for u64 {
+    fn from(frequency: TimestampFrequency) -> Self {
+        frequency.get()
+    }
+}
+
+/// The ticks per second, which are never zero.
+impl TryFrom<u64> for TimestampFrequency {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(ticks_per_second: u64) -> Result<Self, Self::Error> {
+        NonZeroU64::try_from(ticks_per_second).map(Self)
     }
 }
 
@@ -108,6 +129,21 @@ mod tests {
 
     fn frequency(ticks_per_second: u64) -> TimestampFrequency {
         TimestampFrequency::new(ticks_per_second).expect("a nonzero frequency")
+    }
+
+    #[test]
+    fn a_frequency_prints_its_ticks_per_second() {
+        assert_eq!(frequency(TEN_MHZ).to_string(), "10000000 ticks per second");
+    }
+
+    #[test]
+    fn a_frequency_converts_to_and_from_its_number_and_refuses_zero() {
+        assert_eq!(u64::from(frequency(TEN_MHZ)), TEN_MHZ);
+        assert_eq!(
+            TimestampFrequency::try_from(TEN_MHZ),
+            Ok(frequency(TEN_MHZ))
+        );
+        assert!(TimestampFrequency::try_from(0).is_err());
     }
 
     /// **A tick lasts one over the frequency**: a second of ticks is a second, and a tick at

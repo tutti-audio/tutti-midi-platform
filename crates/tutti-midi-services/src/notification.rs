@@ -19,7 +19,8 @@ use crate::sys::Windows::Foundation::TypedEventHandler;
 use crate::{Error, Operation};
 
 /// A device-change notification of the endpoints the service lists.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Notification {
     /// An endpoint appeared. The watcher also reports each endpoint present when it starts
     /// this way.
@@ -41,6 +42,7 @@ pub enum Notification {
 ///
 /// Dropping it removes its handlers and stops it. A handler call already running finishes.
 #[derive(Debug)]
+#[must_use = "dropping a watcher stops it"]
 pub struct EndpointDeviceWatcher {
     watcher: MidiEndpointDeviceWatcher,
     /// The tokens of the registered handlers, in the order they were registered, so a drop

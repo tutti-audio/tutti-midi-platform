@@ -34,7 +34,7 @@ pub enum Loopback {
 }
 
 /// One endpoint the service lists, with what it declares.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Endpoint {
     /// The service's endpoint device id, which `Session::connect` takes.
     pub id: String,

@@ -14,8 +14,8 @@
 use std::time::Duration;
 
 use tutti_alsa::{
-    Address, Client, ClientId, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, PortCaps,
-    PortId, PortInfo, PortType, UmpVersion,
+    Address, Client, ClientId, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, Notification,
+    PortCaps, PortId, PortInfo, PortType, Queue, UmpVersion,
 };
 use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
 use tutti_midi1::control_change::ControllerNumber;
@@ -378,6 +378,8 @@ fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
         .expect("a send");
     loop {
         match pair.ump.read_event().expect("a read") {
+            // The subscription made in `Pair::new` is announced to the client first.
+            Some(Event::Notification(_)) => {}
             Some(event) => {
                 assert_eq!(event, Event::Other);
                 break;
@@ -600,4 +602,156 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
         .expect_err("no such client");
     assert_eq!(refused.raw_os_error(), Some(-libc::ENXIO));
     assert!(none.next().is_none(), "the walk ends after its error");
+}
+
+/// A client that reads the system announce port, and the notices it is told of until `wanted`
+/// has matched one. Other clients' notices pass and are skipped; the wait is guarded only
+/// against a hang.
+struct Announced {
+    client: Client,
+}
+
+impl Announced {
+    fn new(tag: &str) -> Self {
+        let client = Client::open(
+            &format!("tutti-alsa-{tag}-{}", std::process::id()),
+            UmpVersion::Midi2,
+        )
+        .expect("an announce client");
+        let port = client
+            .open_port(
+                "announce",
+                PortCaps::WRITE | PortCaps::SUBS_WRITE,
+                PortType::MIDI_GENERIC | PortType::APPLICATION,
+            )
+            .expect("a port");
+        client
+            .connect_from_announce(port)
+            .expect("a subscription to the announce port");
+        Self { client }
+    }
+
+    /// Reads until a notice satisfies `wanted`.
+    fn until(&self, wanted: impl Fn(Notification) -> bool) {
+        loop {
+            match self.client.read_event().expect("a read") {
+                Some(Event::Notification(notice)) if wanted(notice) => return,
+                Some(_) => {}
+                None => assert!(
+                    wait_input(&self.client),
+                    "the announced notice never arrived"
+                ),
+            }
+        }
+    }
+}
+
+/// Subscribing and unsubscribing, in both directions, is announced with the sender and then
+/// the destination address; `disconnect_from` and `disconnect_to` undo `connect_from` and
+/// `connect_to`.
+#[test]
+fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
+    let watcher = Announced::new("watch");
+    let tag = std::process::id();
+    let a = Client::open(&format!("tutti-alsa-sub-a-{tag}"), UmpVersion::Midi2).expect("a");
+    let b = Client::open(&format!("tutti-alsa-sub-b-{tag}"), UmpVersion::Midi2).expect("b");
+    let caps = PortCaps::READ | PortCaps::WRITE | PortCaps::SUBS_READ | PortCaps::SUBS_WRITE;
+    let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
+    let pa = a.open_port("a", caps, kind).expect("a's port");
+    let pb = b.open_port("b", caps, kind).expect("b's port");
+    let (from_a, from_b) = (Address::new(a.id(), pa), Address::new(b.id(), pb));
+
+    // `b` reads `a`: the sender is `a`'s port, the destination `b`'s.
+    b.connect_from(pb, from_a).expect("b reads a");
+    watcher.until(|n| {
+        n == Notification::PortSubscribed {
+            sender: from_a,
+            dest: from_b,
+        }
+    });
+    b.disconnect_from(pb, from_a).expect("b stops reading a");
+    watcher.until(|n| {
+        n == Notification::PortUnsubscribed {
+            sender: from_a,
+            dest: from_b,
+        }
+    });
+
+    // `a` writes to `b`: the same subscription made from the sender's side.
+    a.connect_to(pa, from_b).expect("a writes to b");
+    watcher.until(|n| {
+        n == Notification::PortSubscribed {
+            sender: from_a,
+            dest: from_b,
+        }
+    });
+    a.disconnect_to(pa, from_b).expect("a stops writing to b");
+    watcher.until(|n| {
+        n == Notification::PortUnsubscribed {
+            sender: from_a,
+            dest: from_b,
+        }
+    });
+
+    // Nothing is left to remove.
+    assert!(b.disconnect_from(pb, from_a).is_err());
+    assert!(a.disconnect_to(pa, from_b).is_err());
+}
+
+/// A deleted port is announced as exited and is no longer listed.
+#[test]
+fn a_deleted_port_is_announced_and_unlisted() {
+    let watcher = Announced::new("watch-port");
+    let tag = std::process::id();
+    let client = Client::open(&format!("tutti-alsa-del-{tag}"), UmpVersion::Midi2).expect("client");
+    let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
+    let keep = client
+        .open_port("keep", PortCaps::READ, kind)
+        .expect("port");
+    let gone = client
+        .open_port("gone", PortCaps::READ, kind)
+        .expect("port");
+    let address = Address::new(client.id(), gone);
+    client.delete_simple_port(gone).expect("a deletion");
+    watcher.until(|n| n == Notification::PortExit(address));
+    let listed: Vec<_> = ports_of(&client, client.id())
+        .iter()
+        .map(|port| port.address.port())
+        .collect();
+    assert_eq!(listed, [keep]);
+    assert!(
+        client.delete_simple_port(gone).is_err(),
+        "a port is deleted once"
+    );
+}
+
+/// The sequencer has 32 queues in all: a freed queue's slot is free again, and a
+/// timestamping that fails (on a port that does not exist) leaves no queue behind.
+#[test]
+fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
+    let client = Client::open(
+        &format!("tutti-alsa-queue-{}", std::process::id()),
+        UmpVersion::Midi2,
+    )
+    .expect("a client");
+    let mut held: Vec<Queue> = Vec::new();
+    while let Ok(queue) = client.start_queue() {
+        held.push(queue);
+        assert!(held.len() <= 32, "the sequencer has 32 queues");
+    }
+    assert!(client.start_queue().is_err(), "every slot is taken");
+    client
+        .free_queue(held.pop().expect("a queue held"))
+        .expect("a free");
+    // The one free slot: a timestamping on a port nobody has fails and gives it back.
+    assert!(
+        client
+            .set_port_timestamping(PortId::new(200).unwrap())
+            .is_err()
+    );
+    let again = client.start_queue().expect("the freed slot is free again");
+    client.free_queue(again).expect("a free");
+    for queue in held {
+        client.free_queue(queue).expect("a free");
+    }
 }

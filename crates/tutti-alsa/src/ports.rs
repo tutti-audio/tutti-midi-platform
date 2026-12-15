@@ -614,6 +614,19 @@ impl Client {
         PortId::from_int(id).ok_or(Error::Number { what: "port", id })
     }
 
+    /// Deletes one of this client's ports, with the subscriptions it has
+    /// (`snd_seq_delete_simple_port`); the sequencer announces the port's exit.
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_delete_simple_port`'s code: this client has no such port.
+    pub fn delete_simple_port(&self, port: PortId) -> Result<(), Error> {
+        // SAFETY: `self.raw()` is open; the port is a plain integer the sequencer
+        // validates.
+        let rc = unsafe { sys::snd_seq_delete_simple_port(self.raw(), i32::from(port.get())) };
+        check(rc, Operation::DeleteSimplePort).map(drop)
+    }
+
     /// Subscribes `port` to what the port at `source` sends.
     ///
     /// # Errors
@@ -650,6 +663,46 @@ impl Client {
             )
         };
         check(rc, Operation::ConnectTo).map(drop)
+    }
+
+    /// Removes the subscription of `port` to what the port at `source` sends
+    /// ([`connect_from`](Self::connect_from)'s counterpart).
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_disconnect_from`'s code: there is no such subscription.
+    pub fn disconnect_from(&self, port: PortId, source: Address) -> Result<(), Error> {
+        // SAFETY: `self.raw()` is open; the arguments are plain integers the
+        // sequencer validates.
+        let rc = unsafe {
+            sys::snd_seq_disconnect_from(
+                self.raw(),
+                i32::from(port.get()),
+                i32::from(source.client().get()),
+                i32::from(source.port().get()),
+            )
+        };
+        check(rc, Operation::DisconnectFrom).map(drop)
+    }
+
+    /// Removes the subscription of the port at `dest` to what `port` sends
+    /// ([`connect_to`](Self::connect_to)'s counterpart).
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_disconnect_to`'s code: there is no such subscription.
+    pub fn disconnect_to(&self, port: PortId, dest: Address) -> Result<(), Error> {
+        // SAFETY: `self.raw()` is open; the arguments are plain integers the
+        // sequencer validates.
+        let rc = unsafe {
+            sys::snd_seq_disconnect_to(
+                self.raw(),
+                i32::from(port.get()),
+                i32::from(dest.client().get()),
+                i32::from(dest.port().get()),
+            )
+        };
+        check(rc, Operation::DisconnectTo).map(drop)
     }
 
     /// Reads one of this client's ports into a record, lets `edit` change it,

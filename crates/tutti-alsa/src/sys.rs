@@ -401,6 +401,8 @@ unsafe extern "C" {
         caps: c_uint,
         type_: c_uint,
     ) -> c_int;
+    /// Delete this client's port `port`.
+    pub(crate) fn snd_seq_delete_simple_port(seq: *mut snd_seq_t, port: c_int) -> c_int;
     /// Subscribe `my_port` to events sent by `src_client:src_port`.
     pub(crate) fn snd_seq_connect_from(
         seq: *mut snd_seq_t,
@@ -410,6 +412,20 @@ unsafe extern "C" {
     ) -> c_int;
     /// Subscribe `dest_client:dest_port` to events sent by `my_port`.
     pub(crate) fn snd_seq_connect_to(
+        seq: *mut snd_seq_t,
+        my_port: c_int,
+        dest_client: c_int,
+        dest_port: c_int,
+    ) -> c_int;
+    /// Remove the subscription of `my_port` to `src_client:src_port`.
+    pub(crate) fn snd_seq_disconnect_from(
+        seq: *mut snd_seq_t,
+        my_port: c_int,
+        src_client: c_int,
+        src_port: c_int,
+    ) -> c_int;
+    /// Remove the subscription of `dest_client:dest_port` to `my_port`.
+    pub(crate) fn snd_seq_disconnect_to(
         seq: *mut snd_seq_t,
         my_port: c_int,
         dest_client: c_int,
@@ -520,6 +536,8 @@ unsafe extern "C" {
     /// Create a queue owned by `seq`; its id, or negative. The sequencer frees
     /// it when the client closes.
     pub(crate) fn snd_seq_alloc_queue(seq: *mut snd_seq_t) -> c_int;
+    /// Delete queue `q`; 0, or negative.
+    pub(crate) fn snd_seq_free_queue(seq: *mut snd_seq_t, q: c_int) -> c_int;
     /// Send queue `q` the control event `type_` (`SND_SEQ_EVENT_START`...) with
     /// `value`. `ev` may be NULL, which sends it directly. (`snd_seq_start_queue`
     /// is a header macro over this, so it is not a symbol.)

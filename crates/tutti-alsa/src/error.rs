@@ -16,10 +16,16 @@ pub enum Operation {
     SetClientUmpConversion,
     /// `snd_seq_create_simple_port`.
     CreateSimplePort,
+    /// `snd_seq_delete_simple_port`.
+    DeleteSimplePort,
     /// `snd_seq_connect_from`.
     ConnectFrom,
     /// `snd_seq_connect_to`.
     ConnectTo,
+    /// `snd_seq_disconnect_from`.
+    DisconnectFrom,
+    /// `snd_seq_disconnect_to`.
+    DisconnectTo,
     /// `snd_seq_ump_event_input`.
     UmpEventInput,
     /// `snd_seq_ump_event_output_direct`.
@@ -32,6 +38,8 @@ pub enum Operation {
     GetClientPool,
     /// `snd_seq_alloc_queue`.
     AllocQueue,
+    /// `snd_seq_free_queue`.
+    FreeQueue,
     /// `snd_seq_control_queue`.
     ControlQueue,
     /// `snd_seq_drain_output`.
@@ -85,14 +93,18 @@ impl Operation {
             Self::SetClientMidiVersion => "snd_seq_set_client_midi_version",
             Self::SetClientUmpConversion => "snd_seq_set_client_ump_conversion",
             Self::CreateSimplePort => "snd_seq_create_simple_port",
+            Self::DeleteSimplePort => "snd_seq_delete_simple_port",
             Self::ConnectFrom => "snd_seq_connect_from",
             Self::ConnectTo => "snd_seq_connect_to",
+            Self::DisconnectFrom => "snd_seq_disconnect_from",
+            Self::DisconnectTo => "snd_seq_disconnect_to",
             Self::UmpEventInput => "snd_seq_ump_event_input",
             Self::UmpEventOutputDirect => "snd_seq_ump_event_output_direct",
             Self::EventInput => "snd_seq_event_input",
             Self::EventOutputDirect => "snd_seq_event_output_direct",
             Self::GetClientPool => "snd_seq_get_client_pool",
             Self::AllocQueue => "snd_seq_alloc_queue",
+            Self::FreeQueue => "snd_seq_free_queue",
             Self::ControlQueue => "snd_seq_control_queue",
             Self::DrainOutput => "snd_seq_drain_output",
             Self::GetPortInfo => "snd_seq_get_port_info",

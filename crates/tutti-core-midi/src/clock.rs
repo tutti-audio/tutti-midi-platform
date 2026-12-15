@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 mod coremidi {
+    use crate::error::{Error, Operation};
     use mach2::kern_return::KERN_SUCCESS;
     use mach2::mach_time::{mach_absolute_time, mach_timebase_info, mach_timebase_info_data_t};
     use std::sync::OnceLock;
@@ -76,22 +77,35 @@ mod coremidi {
             (denom != 0).then_some(Self { numer, denom })
         }
 
-        /// The machine's, read once (`mach_timebase_info`). Read it before the first
-        /// callback of a receiver if the callback converts, since the first read is a
-        /// system call.
-        #[must_use]
-        pub fn get() -> Self {
-            static BASE: OnceLock<Timebase> = OnceLock::new();
-            *BASE.get_or_init(|| {
+        /// The machine's, read once (`mach_timebase_info`), the first result kept for the
+        /// life of the process. Read it before the first callback of a receiver if the
+        /// callback converts, since the first read is a system call.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Os`] with `mach_timebase_info`'s `kern_return_t` when it is not
+        /// `KERN_SUCCESS`, and [`Error::NoObject`] when it succeeds with a denominator
+        /// of 0. No ratio is assumed in their place.
+        pub fn get() -> Result<Self, Error> {
+            static BASE: OnceLock<Result<Timebase, Error>> = OnceLock::new();
+            BASE.get_or_init(|| {
                 let mut info = mach_timebase_info_data_t { numer: 0, denom: 0 };
                 // SAFETY: `info` is a valid out-pointer.
                 let rc = unsafe { mach_timebase_info(&mut info) };
-                // The call cannot fail on a supported macOS; 1:1 is an Intel Mac's base.
-                if rc != KERN_SUCCESS {
-                    return Timebase { numer: 1, denom: 1 };
-                }
-                Timebase::new(info.numer, info.denom).unwrap_or(Timebase { numer: 1, denom: 1 })
+                Timebase::read(rc, info.numer, info.denom)
             })
+            .clone()
+        }
+
+        /// What `mach_timebase_info` returned: its `kern_return_t` and the ratio it wrote.
+        fn read(rc: i32, numer: u32, denom: u32) -> Result<Self, Error> {
+            if rc != KERN_SUCCESS {
+                return Err(Error::Os {
+                    operation: Operation::MachTimebaseInfo,
+                    code: rc,
+                });
+            }
+            Self::new(numer, denom).ok_or(Error::NoObject(Operation::MachTimebaseInfo))
         }
 
         /// `time` as a duration since the host clock's origin, rounded down to a
@@ -189,10 +203,33 @@ mod coremidi {
             assert_eq!(Timebase::new(1, 0), None);
         }
 
+        // A failed call is its status, and a ratio with no denominator is no ratio: no
+        // base is assumed in their place.
+        #[test]
+        fn a_failed_read_is_an_error_and_no_assumed_ratio() {
+            // `KERN_FAILURE` is 5.
+            assert_eq!(
+                Timebase::read(5, 125, 3),
+                Err(Error::Os {
+                    operation: Operation::MachTimebaseInfo,
+                    code: 5
+                })
+            );
+            assert_eq!(
+                Timebase::read(0, 125, 0),
+                Err(Error::NoObject(Operation::MachTimebaseInfo))
+            );
+            assert_eq!(
+                Timebase::read(0, 125, 3),
+                Ok(Timebase::new(125, 3).unwrap())
+            );
+        }
+
         // The machine's base reads a positive duration for the clock's reading.
         #[test]
         fn the_machines_base_is_usable() {
-            assert!(Timebase::get().duration(HostTime::now()) > Duration::ZERO);
+            let base = Timebase::get().expect("mach_timebase_info");
+            assert!(base.duration(HostTime::now()) > Duration::ZERO);
         }
     }
 }

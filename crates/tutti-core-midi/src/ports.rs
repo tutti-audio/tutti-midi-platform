@@ -226,15 +226,23 @@ mod coremidi {
             self.id
         }
 
-        /// What a user sees in Audio MIDI Setup (`kMIDIPropertyDisplayName`), else the
-        /// bare endpoint name (`kMIDIPropertyName`); `None` when neither is a
-        /// non-empty string.
+        /// The endpoint's name (`kMIDIPropertyName`); `None` when it is not a
+        /// non-empty string. `MIDIServices.h` recommends displaying only this name when
+        /// it is unique among the endpoints, and prepending the device's when it is not;
+        /// [`display_name`](Self::display_name) is that combination.
         #[must_use]
         pub fn name(&self) -> Option<String> {
-            // SAFETY: the property names are constant CFStrings CoreMIDI exports.
-            let (display, name) = unsafe { (kMIDIPropertyDisplayName, kMIDIPropertyName) };
-            string_property(self.reference, display)
-                .or_else(|| string_property(self.reference, name))
+            // SAFETY: the property name is a constant CFString CoreMIDI exports.
+            string_property(self.reference, unsafe { kMIDIPropertyName })
+        }
+
+        /// The user-visible name Apple recommends (`kMIDIPropertyDisplayName`: "by
+        /// combining the device and endpoint names"); `None` when it is not a non-empty
+        /// string.
+        #[must_use]
+        pub fn display_name(&self) -> Option<String> {
+            // SAFETY: the property name is a constant CFString CoreMIDI exports.
+            string_property(self.reference, unsafe { kMIDIPropertyDisplayName })
         }
 
         /// The Protocol `kMIDIPropertyProtocolID` names: 1 (`kMIDIProtocol_1_0`) is
@@ -272,6 +280,10 @@ mod coremidi {
 
     /// The sources CoreMIDI lists now. A device that comes or goes while this runs
     /// may be missing from the list, never paired with another's id.
+    ///
+    /// A source whose [`UniqueId`] cannot be read is left out. `MIDIServices.h` says
+    /// for `kMIDIPropertyUniqueID` that "the system assigns unique ID's to all objects",
+    /// so a failed read means the object was removed since `MIDIGetSource` returned it.
     #[must_use]
     pub fn sources() -> Vec<Endpoint<Source>> {
         // SAFETY: a plain query.
@@ -286,7 +298,8 @@ mod coremidi {
             .collect()
     }
 
-    /// The destinations CoreMIDI lists now, as [`sources`] lists sources.
+    /// The destinations CoreMIDI lists now, as [`sources`] lists sources, and a destination
+    /// whose [`UniqueId`] cannot be read is left out for the same reason.
     #[must_use]
     pub fn destinations() -> Vec<Endpoint<Destination>> {
         // SAFETY: a plain query.
@@ -391,6 +404,16 @@ mod coremidi {
                 assert_eq!(find_source(id).map(drop), Err(missing.clone()));
                 assert_eq!(find_destination(id).map(drop), Err(missing.clone()));
             }
+        }
+
+        /// `name` reads `kMIDIPropertyName`, the name the endpoint was created with, and
+        /// `display_name` reads `kMIDIPropertyDisplayName`, which is some string.
+        #[test]
+        fn an_endpoint_reads_the_name_it_was_created_with() {
+            let name = unique_name();
+            let made = VirtualSource::new(test_client(), &name, Protocol::Midi2).expect("CoreMIDI");
+            assert_eq!(made.endpoint().name(), Some(name));
+            assert!(made.endpoint().display_name().is_some());
         }
 
         /// An endpoint is found again by its id as the same endpoint, and as the kind

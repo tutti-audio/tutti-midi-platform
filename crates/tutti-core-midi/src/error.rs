@@ -5,7 +5,7 @@ use crate::ports::UniqueId;
 use crate::virtual_endpoint::BlockRefusal;
 use std::fmt;
 
-/// The CoreMIDI function that failed, by its own name.
+/// The CoreMIDI (or, for the host clock, Mach) function that failed, by its own name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Operation {
@@ -29,6 +29,8 @@ pub enum Operation {
     MIDIObjectFindByUniqueID,
     /// `MIDIFlushOutput`.
     MIDIFlushOutput,
+    /// `mach_timebase_info`, whose status is a `kern_return_t`.
+    MachTimebaseInfo,
     /// `-[MIDIUMPMutableEndpoint initWithName:...]`.
     MIDIUMPMutableEndpointInit,
     /// `-[MIDIUMPMutableFunctionBlock initWithName:...]`.
@@ -60,6 +62,7 @@ impl fmt::Display for Operation {
             Self::MIDISendEventList => "MIDISendEventList",
             Self::MIDIObjectFindByUniqueID => "MIDIObjectFindByUniqueID",
             Self::MIDIFlushOutput => "MIDIFlushOutput",
+            Self::MachTimebaseInfo => "mach_timebase_info",
             Self::MIDIUMPMutableEndpointInit => "MIDIUMPMutableEndpoint init",
             Self::MIDIUMPMutableFunctionBlockInit => "MIDIUMPMutableFunctionBlock init",
             Self::MIDIUMPMutableEndpointRegisterFunctionBlocks => {
@@ -119,7 +122,8 @@ pub enum Error {
         /// The exception's `reason`, empty when it has none.
         reason: String,
     },
-    /// An Objective-C call returned no object and no error.
+    /// An Objective-C call returned no object and no error, or `mach_timebase_info`
+    /// succeeded and reported a denominator of 0.
     #[error("{0} returned no object")]
     NoObject(Operation),
     /// The process's client was made, or another thread is making it: a process has

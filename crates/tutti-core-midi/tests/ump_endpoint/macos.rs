@@ -601,6 +601,7 @@ pub(crate) fn flush_output_unschedules_the_destination_it_is_called_on() {
         HostTime::new(
             HostTime::now().get()
                 + Timebase::get()
+                    .expect("mach_timebase_info")
                     .host_time(Duration::from_millis(millis))
                     .get(),
         )
@@ -631,6 +632,7 @@ pub(crate) fn flush_all_output_unschedules_every_destination() {
         HostTime::new(
             HostTime::now().get()
                 + Timebase::get()
+                    .expect("mach_timebase_info")
                     .host_time(Duration::from_millis(millis))
                     .get(),
         )

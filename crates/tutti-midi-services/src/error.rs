@@ -34,7 +34,7 @@ pub enum Error {
         /// The WinRT member that refused.
         operation: Operation,
     },
-    /// The connection is closed: by `close`, by its session closing, or by the service.
+    /// The connection is closed: by its session closing or by the service.
     #[error("the endpoint connection is closed")]
     Closed,
     /// The service's message queue for the connection is full.

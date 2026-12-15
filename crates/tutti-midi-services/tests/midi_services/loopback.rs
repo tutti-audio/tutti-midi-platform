@@ -230,17 +230,31 @@ fn a_send_just_inside_the_maximum_future_ticks_is_taken() {
         .expect("a time inside the limit is scheduled");
 }
 
-/// **A closed connection refuses a send**, and closing it again does nothing.
+/// **Closing an open connection succeeds**: its handler is removed and the session
+/// disconnects it.
 #[test]
-fn a_closed_connection_refuses_a_send() {
-    let pair = pair(Loopback::A);
+fn closing_an_open_connection_succeeds() {
+    let Pair {
+        session, sender, ..
+    } = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
-    pair.sender
-        .send(None, &ump)
-        .expect("an open connection sends");
-    pair.sender.close();
-    pair.sender.close();
-    assert_eq!(pair.sender.send(None, &ump), Err(Error::Closed));
+    sender.send(None, &ump).expect("an open connection sends");
+    sender.close().expect("an open connection closes");
+    session.close().expect("the session closes");
+}
+
+/// **A connection whose session closed refuses a send as closed**
+/// (`MidiSendMessageResults.EndpointConnectionClosedOrInvalid`: the connection was closed,
+/// or stopped being valid).
+#[test]
+fn a_send_on_a_connection_of_a_closed_session_is_refused_as_closed() {
+    let Pair {
+        session, sender, ..
+    } = pair(Loopback::A);
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    sender.send(None, &ump).expect("an open connection sends");
+    session.close().expect("the session closes");
+    assert_eq!(sender.send(None, &ump), Err(Error::Closed));
 }
 
 /// **The service lists both loopback endpoints once, each with a name.**

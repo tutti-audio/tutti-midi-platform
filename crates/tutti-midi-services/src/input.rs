@@ -2,7 +2,6 @@
 //! One type does both, so it lives here.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tutti_rt_lock::Mutex;
 use tutti_rt_panic::Fuse;
@@ -25,8 +24,9 @@ use crate::{Error, Operation};
 /// One connection both receives (through the handler `Session::connect` registers) and sends, so it
 /// is one type with the service's word for it, not an input and an output.
 ///
-/// Dropping it closes it: its message handler is removed and the session disconnects it.
-/// A handler call already running finishes, and the handler is released after it.
+/// [`close`](Self::close) closes it and reports how that went; dropping it closes it too, and
+/// drops what fails: its message handler is removed and the session disconnects it. A
+/// handler call already running finishes, and the handler is released after it.
 #[derive(Debug)]
 pub struct Connection {
     /// The session the connection was made on, which disconnects it.
@@ -40,7 +40,8 @@ pub struct Connection {
     token: Option<i64>,
     /// Contains a panic of the message handler: the first one ends the delivery.
     fuse: Arc<Fuse>,
-    closed: AtomicBool,
+    /// Whether `close` already undid the connection, so the drop has nothing left to do.
+    closed: bool,
 }
 
 impl Connection {
@@ -61,7 +62,7 @@ impl Connection {
             Ok(token) => Self::open(session, clock, connection, id, Some((token, fuse))),
             Err(e) => {
                 // The registration's error is the one to report.
-                disconnect(session, id);
+                let _ = disconnect(session, id);
                 Err(e)
             }
         }
@@ -98,7 +99,7 @@ impl Connection {
             id,
             token,
             fuse,
-            closed: AtomicBool::new(false),
+            closed: false,
         };
         // A failure returns with `this` dropped, which undoes the registration.
         if call!(Operation::Open, this.connection, Open() -> bool)? {
@@ -126,9 +127,6 @@ impl Connection {
     /// refuses, `Error::BufferFull` when the service cannot take the message now and
     /// `Error::MessageRefused` for any other refusal.
     pub fn send(&self, at: Option<u64>, ump: &Ump) -> Result<(), Error> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
         let timestamp = self.clock.timestamp(at);
         let words = ump.words();
         // `Ump::words` is one to four words, so both counts fit. Only the word count saturates,
@@ -164,9 +162,6 @@ impl Connection {
     /// As [`send`](Self::send), and `Error::TransmissionWordCountExceeded` for a message that is
     /// longer than one transmission. `Error::Os` when the limit cannot be read.
     pub fn send_all(&self, at: Option<u64>, umps: &[Ump]) -> Result<(), Error> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
         if umps.is_empty() {
             return Ok(());
         }
@@ -206,28 +201,43 @@ impl Connection {
         )
     }
 
-    /// Closes the connection: its handler is removed and the session disconnects it. A
-    /// second close does nothing, and a closed connection refuses a send.
-    pub fn close(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        // Failures are dropped on purpose. `close` runs from `Drop`, possibly while unwinding and
-        // possibly after the session closed or the service went away, where there is nothing
-        // left to undo and a failure must neither panic nor be reported. A handler whose removal
-        // failed receives nothing once the session has disconnected the connection.
-        if let Some(token) = self.token {
-            let source: Result<IMidiMessageReceivedEventSource, _> =
-                windows_core::Interface::cast(&self.connection);
-            if let Ok(source) = source {
-                let _ = call!(
-                    Operation::RemoveMessageReceived,
-                    source,
-                    RemoveMessageReceived(token)
-                );
+    /// Closes the connection: its handler is removed and the session disconnects it. The
+    /// connection is gone after the call, whether it succeeds or not.
+    ///
+    /// A send on a connection the session or the service closed first is refused as
+    /// `Error::Closed` by the service.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Os` for the first step that fails (the handler's removal, then the
+    /// session's disconnect). Both steps are tried, so the connection is closed as far as it
+    /// can be.
+    pub fn close(mut self) -> Result<(), Error> {
+        self.closed = true;
+        self.undo()
+    }
+
+    /// Removes the handler and has the session disconnect the connection, trying both and
+    /// returning the first failure.
+    fn undo(&self) -> Result<(), Error> {
+        let removed = match self.token {
+            Some(token) => {
+                let source: Result<IMidiMessageReceivedEventSource, _> =
+                    windows_core::Interface::cast(&self.connection);
+                match source {
+                    Ok(source) => call!(
+                        Operation::RemoveMessageReceived,
+                        source,
+                        RemoveMessageReceived(token)
+                    ),
+                    Err(e) => Err(crate::error::call(Operation::QueryInterface)(e)),
+                }
             }
-        }
-        disconnect(&self.session, self.id);
+            None => Ok(()),
+        };
+        // A handler whose removal failed receives nothing once the session has disconnected
+        // the connection.
+        removed.and(disconnect(&self.session, self.id))
     }
 }
 
@@ -310,19 +320,23 @@ where
     )
 }
 
-/// Has the session disconnect the connection `id`. A failure is dropped: it runs on paths
-/// that are already ending, where there is nothing left to undo.
-fn disconnect(session: &MidiSession, id: windows_core::GUID) {
-    let _ = call!(
+/// Has the session disconnect the connection `id`.
+fn disconnect(session: &MidiSession, id: windows_core::GUID) -> Result<(), Error> {
+    call!(
         Operation::DisconnectEndpointConnection,
         *session,
         DisconnectEndpointConnection(id)
-    );
+    )
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.close();
+        if !self.closed {
+            // A drop runs possibly while unwinding and possibly after the session closed or
+            // the service went away: there is nothing left to undo, and a failure must neither
+            // panic nor be reported.
+            let _ = self.undo();
+        }
     }
 }
 

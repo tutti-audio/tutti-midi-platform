@@ -260,7 +260,7 @@ impl EndpointDeviceWatcher {
 
 impl Drop for EndpointDeviceWatcher {
     fn drop(&mut self) {
-        // Failures are dropped on purpose, as in `Connection::close`: a drop has nothing left
+        // Failures are dropped on purpose, as in the drop of a `Connection`: a drop has nothing left
         // to undo and must neither panic nor report. The handlers go first, so the stop's own
         // `Stopped` event reaches nobody.
         for token in &self.tokens {

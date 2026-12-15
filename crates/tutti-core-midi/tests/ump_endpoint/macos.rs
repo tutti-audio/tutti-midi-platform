@@ -1047,7 +1047,14 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     )
     .expect("macOS 15 creates the endpoint with non-static blocks");
     let block = &blocks[0];
-    assert_eq!(block.set_name("before"), Ok(()));
+    // CoreMIDI refuses a block's first change with `kMIDINotPermitted` until the
+    // registration has settled, as it does `create_with`'s steps.
+    attempts(
+        Duration::from_secs(2),
+        |e| e.raw_os_error() == Some(-10844),
+        || block.set_name("before"),
+    )
+    .expect("a block is renamed");
     let number = block.number();
     drop(endpoint);
     assert_eq!(block.set_name("after"), Err(Error::EndpointGone));

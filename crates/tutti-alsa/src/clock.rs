@@ -40,9 +40,7 @@ impl Queue {
                 .ok_or(Error::NoRealTime)?;
         Ok(Duration::new(u64::from(time.tv_sec), time.tv_nsec))
     }
-}
 
-impl Queue {
     /// How many events the queue holds now (`snd_seq_queue_status_get_events`): those scheduled
     /// on it that it has not yet delivered. `client` is any open client, as for
     /// [`now`](Self::now).

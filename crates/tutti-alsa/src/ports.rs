@@ -180,9 +180,72 @@ impl TryFrom<u64> for Address {
     }
 }
 
+/// Prints `bits` as the names of the flags in `table` it holds, then the bits with no name as
+/// one hex number: `Name(READ | WRITE | 0x8000)`, and `Name(0x0)` for the empty set.
+fn debug_flags(
+    f: &mut std::fmt::Formatter<'_>,
+    type_name: &str,
+    table: &[(&str, u32)],
+    bits: u32,
+) -> std::fmt::Result {
+    write!(f, "{type_name}(")?;
+    let mut rest = bits;
+    let mut first = true;
+    for &(name, flag) in table {
+        if bits & flag == flag {
+            if !first {
+                f.write_str(" | ")?;
+            }
+            f.write_str(name)?;
+            first = false;
+            rest &= !flag;
+        }
+    }
+    if rest != 0 || first {
+        if !first {
+            f.write_str(" | ")?;
+        }
+        write!(f, "{rest:#x}")?;
+    }
+    f.write_str(")")
+}
+
+const CAP_NAMES: [(&str, u32); 10] = [
+    ("READ", sys::SND_SEQ_PORT_CAP_READ),
+    ("WRITE", sys::SND_SEQ_PORT_CAP_WRITE),
+    ("SYNC_READ", sys::SND_SEQ_PORT_CAP_SYNC_READ),
+    ("SYNC_WRITE", sys::SND_SEQ_PORT_CAP_SYNC_WRITE),
+    ("DUPLEX", sys::SND_SEQ_PORT_CAP_DUPLEX),
+    ("SUBS_READ", sys::SND_SEQ_PORT_CAP_SUBS_READ),
+    ("SUBS_WRITE", sys::SND_SEQ_PORT_CAP_SUBS_WRITE),
+    ("NO_EXPORT", sys::SND_SEQ_PORT_CAP_NO_EXPORT),
+    ("INACTIVE", sys::SND_SEQ_PORT_CAP_INACTIVE),
+    ("UMP_ENDPOINT", sys::SND_SEQ_PORT_CAP_UMP_ENDPOINT),
+];
+
+const TYPE_NAMES: [(&str, u32); 16] = [
+    ("SPECIFIC", sys::SND_SEQ_PORT_TYPE_SPECIFIC),
+    ("MIDI_GENERIC", sys::SND_SEQ_PORT_TYPE_MIDI_GENERIC),
+    ("MIDI_GM", sys::SND_SEQ_PORT_TYPE_MIDI_GM),
+    ("MIDI_GS", sys::SND_SEQ_PORT_TYPE_MIDI_GS),
+    ("MIDI_XG", sys::SND_SEQ_PORT_TYPE_MIDI_XG),
+    ("MIDI_MT32", sys::SND_SEQ_PORT_TYPE_MIDI_MT32),
+    ("MIDI_GM2", sys::SND_SEQ_PORT_TYPE_MIDI_GM2),
+    ("MIDI_UMP", sys::SND_SEQ_PORT_TYPE_MIDI_UMP),
+    ("SYNTH", sys::SND_SEQ_PORT_TYPE_SYNTH),
+    ("DIRECT_SAMPLE", sys::SND_SEQ_PORT_TYPE_DIRECT_SAMPLE),
+    ("SAMPLE", sys::SND_SEQ_PORT_TYPE_SAMPLE),
+    ("HARDWARE", sys::SND_SEQ_PORT_TYPE_HARDWARE),
+    ("SOFTWARE", sys::SND_SEQ_PORT_TYPE_SOFTWARE),
+    ("SYNTHESIZER", sys::SND_SEQ_PORT_TYPE_SYNTHESIZER),
+    ("PORT", sys::SND_SEQ_PORT_TYPE_PORT),
+    ("APPLICATION", sys::SND_SEQ_PORT_TYPE_APPLICATION),
+];
+
 /// What a port allows (`SND_SEQ_PORT_CAP_*`), a set of flags.
-/// `Default` is the empty set.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// `Default` is the empty set. `Debug` prints the names of the flags in the set, and the bits
+/// with no name as one hex number.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PortCaps(u32);
 
 impl PortCaps {
@@ -240,6 +303,12 @@ impl PortCaps {
     }
 }
 
+impl std::fmt::Debug for PortCaps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        debug_flags(f, "PortCaps", &CAP_NAMES, self.0)
+    }
+}
+
 impl BitOr for PortCaps {
     type Output = Self;
 
@@ -263,8 +332,9 @@ impl BitAnd for PortCaps {
 }
 
 /// What a port is (`SND_SEQ_PORT_TYPE_*`), a set of flags.
-/// `Default` is the empty set.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// `Default` is the empty set. `Debug` prints the names of the flags in the set, and the bits
+/// with no name as one hex number.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PortType(u32);
 
 impl PortType {
@@ -316,6 +386,12 @@ impl PortType {
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+}
+
+impl std::fmt::Debug for PortType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        debug_flags(f, "PortType", &TYPE_NAMES, self.0)
     }
 }
 
@@ -864,6 +940,37 @@ mod tests {
         assert_eq!(address.port().to_string(), "9");
         assert_eq!(address.to_string(), "130:9");
         assert_eq!(Address::ANNOUNCE.to_string(), "0:1");
+    }
+
+    /// `Debug` names the flags a set holds, then the bits that have no name.
+    #[test]
+    fn debug_prints_flag_names_not_a_number() {
+        assert_eq!(format!("{:?}", PortCaps::default()), "PortCaps(0x0)");
+        assert_eq!(
+            format!("{:?}", PortCaps::READ | PortCaps::SUBS_READ),
+            "PortCaps(READ | SUBS_READ)"
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                PortCaps::from_bits(PortCaps::UMP_ENDPOINT.bits() | 0x8000)
+            ),
+            "PortCaps(UMP_ENDPOINT | 0x8000)"
+        );
+        assert_eq!(
+            format!("{:?}", PortCaps::from_bits(0x8000)),
+            "PortCaps(0x8000)"
+        );
+        assert_eq!(
+            format!("{:?}", PortType::MIDI_UMP | PortType::APPLICATION),
+            "PortType(MIDI_UMP | APPLICATION)"
+        );
+        assert_eq!(format!("{:?}", PortType::default()), "PortType(0x0)");
+        // Every name in the tables is a distinct flag of the kernel's.
+        for (names, width) in [(&CAP_NAMES[..], 10), (&TYPE_NAMES[..], 16)] {
+            assert_eq!(names.len(), width);
+            assert!(names.iter().all(|&(_, flag)| flag.count_ones() == 1));
+        }
     }
 
     #[test]

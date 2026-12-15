@@ -42,7 +42,14 @@
 //! clock. An explicit close waits up to [`CLOSE_TIMEOUT`] for each; a drop gives
 //! both a zero timeout, so each is looked at once and never waited on.
 //!
-//! The models in `loom_model` and the tests above run this code.
+//! The models in `loom_model` and the tests above run this code. They cover the
+//! registry, the slot, the closing flag and the two waits. They do not cover the
+//! buffer protocol in `input`: the callback's `Buffer::done` hand-back (`MarkDone`)
+//! and the worker's `driver_closed()` check followed by `midiInAddBuffer`. That
+//! protocol is not modelled, because it is built from the OS's `MIDIHDR`, `Buffer`
+//! and `Shared`, which exist only on Windows; its soundness is argued by the close's
+//! order (the worker is joined before `midiInClose`) and the `driver_closed()`
+//! check before each queueing, not checked by an exhaustive schedule.
 
 #![deny(unsafe_code)]
 

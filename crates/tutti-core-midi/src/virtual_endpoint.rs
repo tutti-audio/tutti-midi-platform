@@ -754,7 +754,7 @@ mod coremidi {
         {
             let protocol = protocol_id(protocol);
             let client = client.get();
-            let receiver = Receiver::ump(on_ump);
+            let mut receiver = Receiver::ump(on_ump);
             let name = CFString::new(name);
             let mut endpoint: MIDIEndpointRef = 0;
             // SAFETY: `client` is a live client, `name` outlives the call, `endpoint`
@@ -771,6 +771,7 @@ mod coremidi {
                 )
             };
             Error::check(Operation::MIDIDestinationCreateWithProtocol, status)?;
+            receiver.handed_over();
             Ok(Self { endpoint, receiver })
         }
 
@@ -962,8 +963,9 @@ mod coremidi {
             }
             // Declared before the endpoint, so it drops after the endpoint is taken
             // down: the endpoint's callback reads it.
-            let receiver = Receiver::ump(on_ump);
+            let mut receiver = Receiver::ump(on_ump);
             let endpoint = catch_in_pool(|| allocate(name, protocol, device, instance, &receiver))?;
+            receiver.handed_over();
             Ok(Self {
                 endpoint: DisposeOnDrop::new(endpoint, disable_and_release),
                 protocol,
@@ -1236,8 +1238,8 @@ mod coremidi {
         // arguments, the strings and `info` live across their calls, and the callback
         // block is the receiver's, which CoreMIDI copies before `init` returns. The
         // block outlives the endpoint: the receiver outlives it (`VirtualEndpoint`
-        // takes the endpoint down first), and `Receiver::new` also leaks one
-        // reference to the block.
+        // takes the endpoint down first), and the receiver's drop also leaks one
+        // reference to the block once this call has succeeded.
         unsafe {
             let info = MIDI2DeviceInfo::initWithManufacturerID_family_modelNumber_revisionLevel(
                 MIDI2DeviceInfo::alloc(),

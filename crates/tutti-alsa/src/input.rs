@@ -5,11 +5,15 @@ use std::time::Duration;
 use crate::client::{Client, EAGAIN};
 use crate::error::{Error, Operation, check};
 use crate::notification::Notification;
+use crate::ports::{Address, route_of};
 use crate::sys;
 use tutti_ump::Ump;
 
 /// One event read from a port, owned: alsa-lib's buffer is valid only until
 /// the next read, so nothing here borrows it.
+///
+/// Every event names the port that sent it (`source`) and the port it was delivered to
+/// (`dest`), as `snd_seq_ump_event_t` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Event {
@@ -20,17 +24,60 @@ pub enum Event {
         /// When the port timestamped the event, as the time since its queue
         /// started; `None` when the port is not timestamping.
         timestamp: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// What the system announce port says.
-    Notification(Notification),
+    Notification {
+        /// The announcement.
+        notification: Notification,
+        /// The sending port: the announce port, for the system's own notices.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
+    },
     /// Any other event: one the sequencer sends that is no message and no
     /// [`Notification`]. Its words are not given.
-    Other,
+    Other {
+        /// The event's type (`snd_seq_ump_event_t::type`, `SND_SEQ_EVENT_*`).
+        event_type: u8,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
+    },
 }
 
 impl Event {
+    /// The port that sent the event.
+    #[must_use]
+    pub fn source(&self) -> Address {
+        match self {
+            Self::Ump { source, .. }
+            | Self::Notification { source, .. }
+            | Self::Other { source, .. } => *source,
+        }
+    }
+
+    /// The port the event was delivered to.
+    #[must_use]
+    pub fn dest(&self) -> Address {
+        match self {
+            Self::Ump { dest, .. } | Self::Notification { dest, .. } | Self::Other { dest, .. } => {
+                *dest
+            }
+        }
+    }
+
     /// Copies what the backend needs out of `ev`.
-    pub(crate) fn from_event(ev: &sys::snd_seq_ump_event_t) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Number`] when the event's source or destination is no address.
+    pub(crate) fn from_event(ev: &sys::snd_seq_ump_event_t) -> Result<Self, Error> {
+        let (source, dest) = route_of(ev.source, ev.dest)?;
         // A UMP packet is the event whose `flags` carry `SND_SEQ_EVENT_UMP`
         // (`snd_seq_ev_is_ump`); an event without it is a sequencer event whatever its
         // `type` and words.
@@ -38,15 +85,28 @@ impl Event {
             // The fixed field holds four words, which every message fits, so
             // the read always finds one.
             if let Ok(ump) = Ump::from_words(&ev.ump) {
-                return Self::Ump {
+                return Ok(Self::Ump {
                     ump,
                     timestamp: ev
                         .real_time()
                         .map(|t| Duration::new(u64::from(t.tv_sec), t.tv_nsec)),
-                };
+                    source,
+                    dest,
+                });
             }
         }
-        Notification::of(ev.type_, ev.ump[0].to_ne_bytes()).map_or(Self::Other, Self::Notification)
+        Ok(Notification::of(ev.type_, ev.ump[0].to_ne_bytes()).map_or(
+            Self::Other {
+                event_type: ev.type_,
+                source,
+                dest,
+            },
+            |notification| Self::Notification {
+                notification,
+                source,
+                dest,
+            },
+        ))
     }
 }
 
@@ -55,6 +115,7 @@ impl Client {
     ///
     /// # Errors
     ///
+    /// [`Error::Number`] for an event whose source or destination is no address, and
     /// `snd_seq_ump_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
     /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
     /// lost"; the FIFO is cleared), which [`Error::overrun`] names.
@@ -76,7 +137,7 @@ impl Client {
         let ev = unsafe { ev.as_ref() }.ok_or(Error::NullPointer {
             operation: Operation::UmpEventInput,
         })?;
-        Ok(Some(Event::from_event(ev)))
+        Event::from_event(ev).map(Some)
     }
 }
 
@@ -90,12 +151,40 @@ mod tests {
         event_data(kind, [client, port, 0, 0])
     }
 
+    /// The route every test event travels: sent by 130:1, delivered to 4:2.
+    const SOURCE: sys::snd_seq_addr_t = sys::snd_seq_addr_t {
+        client: 130,
+        port: 1,
+    };
+    const DEST: sys::snd_seq_addr_t = sys::snd_seq_addr_t { client: 4, port: 2 };
+
     fn event_data(kind: u8, data: [u8; 4]) -> Event {
         Event::from_event(&sys::snd_seq_ump_event_t {
             type_: kind,
             ump: [u32::from_ne_bytes(data), 0, 0, 0],
+            source: SOURCE,
+            dest: DEST,
             ..Default::default()
         })
+        .expect("the test route is two addresses")
+    }
+
+    /// What an announcement of `notification` over the test route reads as.
+    fn notified(notification: Notification) -> Event {
+        Event::Notification {
+            notification,
+            source: address(130, 1),
+            dest: address(4, 2),
+        }
+    }
+
+    /// What an event of type `event_type` that says nothing reads as.
+    fn other(event_type: u8) -> Event {
+        Event::Other {
+            event_type,
+            source: address(130, 1),
+            dest: address(4, 2),
+        }
     }
 
     fn address(client: u8, port: u8) -> Address {
@@ -109,25 +198,25 @@ mod tests {
     fn a_subscription_and_a_ump_change_carry_their_payloads() {
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_PORT_SUBSCRIBED, [130, 1, 4, 2]),
-            Event::Notification(Notification::PortSubscribed {
+            notified(Notification::PortSubscribed {
                 sender: address(130, 1),
                 dest: address(4, 2),
             })
         );
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_PORT_UNSUBSCRIBED, [4, 2, 130, 1]),
-            Event::Notification(Notification::PortUnsubscribed {
+            notified(Notification::PortUnsubscribed {
                 sender: address(4, 2),
                 dest: address(130, 1),
             })
         );
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_UMP_EP_CHANGE, [130, 0, 0, 0]),
-            Event::Notification(Notification::UmpEpChange(ClientId::new(130).unwrap()))
+            notified(Notification::UmpEpChange(ClientId::new(130).unwrap()))
         );
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_UMP_BLOCK_CHANGE, [130, 31, 0, 0]),
-            Event::Notification(Notification::UmpBlockChange {
+            notified(Notification::UmpBlockChange {
                 client: ClientId::new(130).unwrap(),
                 block: Number::new(31).unwrap(),
             })
@@ -135,19 +224,19 @@ mod tests {
         // A destination or block no table has is no announcement.
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_PORT_SUBSCRIBED, [130, 1, 255, 2]),
-            Event::Other
+            other(sys::SND_SEQ_EVENT_PORT_SUBSCRIBED)
         );
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_PORT_UNSUBSCRIBED, [130, 1, 4, 254]),
-            Event::Other
+            other(sys::SND_SEQ_EVENT_PORT_UNSUBSCRIBED)
         );
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_UMP_BLOCK_CHANGE, [130, 32, 0, 0]),
-            Event::Other
+            other(sys::SND_SEQ_EVENT_UMP_BLOCK_CHANGE)
         );
         assert_eq!(
             event_data(sys::SND_SEQ_EVENT_UMP_EP_CHANGE, [192, 0, 0, 0]),
-            Event::Other
+            other(sys::SND_SEQ_EVENT_UMP_EP_CHANGE)
         );
     }
 
@@ -156,33 +245,33 @@ mod tests {
     fn an_announcement_names_its_client_and_port() {
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_START, 130, 9),
-            Event::Notification(Notification::ClientStart(ClientId::new(130).unwrap()))
+            notified(Notification::ClientStart(ClientId::new(130).unwrap()))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_START, 130, 9),
-            Event::Notification(Notification::PortStart(Address::new(
+            notified(Notification::PortStart(Address::new(
                 ClientId::new(130).unwrap(),
                 PortId::new(9).unwrap()
             )))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_EXIT, 4, 1),
-            Event::Notification(Notification::PortExit(Address::new(
+            notified(Notification::PortExit(Address::new(
                 ClientId::new(4).unwrap(),
                 PortId::new(1).unwrap()
             )))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_CHANGE, 4, 0),
-            Event::Notification(Notification::ClientChange(ClientId::new(4).unwrap()))
+            notified(Notification::ClientChange(ClientId::new(4).unwrap()))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_EXIT, 4, 0),
-            Event::Notification(Notification::ClientExit(ClientId::new(4).unwrap()))
+            notified(Notification::ClientExit(ClientId::new(4).unwrap()))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_CHANGE, 4, 2),
-            Event::Notification(Notification::PortChange(Address::new(
+            notified(Notification::PortChange(Address::new(
                 ClientId::new(4).unwrap(),
                 PortId::new(2).unwrap()
             )))
@@ -193,17 +282,26 @@ mod tests {
     /// holds, and `Other` carries no words to read as music.
     #[test]
     fn another_event_is_other_never_a_message() {
-        assert_eq!(event(sys::SND_SEQ_EVENT_NOTEON, 130, 9), Event::Other);
-        assert_eq!(event(70, 130, 9), Event::Other);
+        assert_eq!(
+            event(sys::SND_SEQ_EVENT_NOTEON, 130, 9),
+            other(sys::SND_SEQ_EVENT_NOTEON)
+        );
+        assert_eq!(event(70, 130, 9), other(70));
         // An announcement whose bytes are no client or port says nothing.
-        assert_eq!(event(sys::SND_SEQ_EVENT_PORT_START, 255, 255), Event::Other);
-        assert_eq!(event(sys::SND_SEQ_EVENT_PORT_START, 5, 254), Event::Other);
+        assert_eq!(
+            event(sys::SND_SEQ_EVENT_PORT_START, 255, 255),
+            other(sys::SND_SEQ_EVENT_PORT_START)
+        );
+        assert_eq!(
+            event(sys::SND_SEQ_EVENT_PORT_START, 5, 254),
+            other(sys::SND_SEQ_EVENT_PORT_START)
+        );
         for kind in [
             sys::SND_SEQ_EVENT_CLIENT_START,
             sys::SND_SEQ_EVENT_CLIENT_EXIT,
             sys::SND_SEQ_EVENT_CLIENT_CHANGE,
         ] {
-            assert_eq!(event(kind, 192, 0), Event::Other, "{kind}");
+            assert_eq!(event(kind, 192, 0), other(kind), "{kind}");
         }
     }
 
@@ -215,9 +313,11 @@ mod tests {
             type_: 0,
             flags: 0,
             ump: [0x2090_4040, 0, 0, 0],
+            source: SOURCE,
+            dest: DEST,
             ..Default::default()
         };
-        assert_eq!(Event::from_event(&ev), Event::Other);
+        assert_eq!(Event::from_event(&ev).unwrap(), other(0));
     }
 
     /// A UMP packet event carries its message, and the timestamp is its real time as
@@ -227,19 +327,28 @@ mod tests {
         let mut ev = sys::snd_seq_ump_event_t {
             flags: sys::SND_SEQ_EVENT_UMP,
             ump: [0x2090_4040, 0, 0, 0],
+            source: SOURCE,
+            dest: DEST,
             ..Default::default()
         };
         ev.time[..4].copy_from_slice(&3u32.to_ne_bytes());
         ev.time[4..].copy_from_slice(&500u32.to_ne_bytes());
         ev.flags = sys::SND_SEQ_EVENT_UMP | sys::SND_SEQ_TIME_STAMP_REAL;
-        let Event::Ump { ump, timestamp } = Event::from_event(&ev) else {
+        let Event::Ump {
+            ump,
+            timestamp,
+            source,
+            dest,
+        } = Event::from_event(&ev).unwrap()
+        else {
             panic!("a UMP packet event is a message");
         };
         assert_eq!(ump, Ump::masked([0x2090_4040, 0, 0, 0]));
         assert_eq!(timestamp, Some(Duration::new(3, 500)));
+        assert_eq!((source, dest), (address(130, 1), address(4, 2)));
         ev.flags = sys::SND_SEQ_EVENT_UMP;
         assert!(matches!(
-            Event::from_event(&ev),
+            Event::from_event(&ev).unwrap(),
             Event::Ump {
                 timestamp: None,
                 ..
@@ -256,9 +365,77 @@ mod tests {
             ump: [0x4090_3C00, 0x8000_0000, 0xDEAD_BEEF, 0xFFFF_FFFF],
             ..Default::default()
         };
-        let Event::Ump { ump, .. } = Event::from_event(&ev) else {
+        let Event::Ump { ump, .. } = Event::from_event(&ev).unwrap() else {
             panic!("a UMP packet event is a message");
         };
         assert_eq!(ump, Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]));
+    }
+
+    /// A source or destination outside the sequencer's tables is no address, and the
+    /// event is refused with the number named, never read with a made-up route.
+    #[test]
+    fn a_route_that_is_no_address_is_refused() {
+        let bad = |source, dest| {
+            Event::from_event(&sys::snd_seq_ump_event_t {
+                source,
+                dest,
+                ..Default::default()
+            })
+        };
+        let good = sys::snd_seq_addr_t { client: 1, port: 1 };
+        assert!(matches!(
+            bad(
+                sys::snd_seq_addr_t {
+                    client: 192,
+                    port: 0
+                },
+                good
+            ),
+            Err(crate::Error::Number {
+                what: "source client",
+                id: 192
+            })
+        ));
+        assert!(matches!(
+            bad(
+                sys::snd_seq_addr_t {
+                    client: 1,
+                    port: 254
+                },
+                good
+            ),
+            Err(crate::Error::Number {
+                what: "source port",
+                id: 254
+            })
+        ));
+        assert!(matches!(
+            bad(
+                good,
+                sys::snd_seq_addr_t {
+                    client: 255,
+                    port: 0
+                }
+            ),
+            Err(crate::Error::Number {
+                what: "destination client",
+                id: 255
+            })
+        ));
+        assert!(matches!(
+            bad(
+                good,
+                sys::snd_seq_addr_t {
+                    client: 1,
+                    port: 255
+                }
+            ),
+            Err(crate::Error::Number {
+                what: "destination port",
+                id: 255
+            })
+        ));
+        let ev = bad(good, good).unwrap();
+        assert_eq!((ev.source(), ev.dest()), (address(1, 1), address(1, 1)));
     }
 }

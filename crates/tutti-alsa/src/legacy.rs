@@ -16,7 +16,7 @@ use tutti_midi1::{MidiChannel, U7, U14};
 use crate::client::{Client, EAGAIN};
 use crate::error::{Error, Operation, check};
 use crate::notification::Notification;
-use crate::ports::PortId;
+use crate::ports::{Address, PortId, route_of};
 use crate::sys;
 use tutti_midi1::data_format::system_exclusive;
 
@@ -41,6 +41,10 @@ pub enum LegacyEvent {
         message: channel_voice::Message,
         /// The port's timestamp.
         at: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// A system common or real time message: `SND_SEQ_EVENT_QFRAME`, `SONGPOS`, `SONGSEL`,
     /// `TUNE_REQUEST`, `CLOCK`, `START`, `CONTINUE`, `STOP`, `SENSING` or `RESET`.
@@ -49,6 +53,10 @@ pub enum LegacyEvent {
         message: system::Message,
         /// The port's timestamp.
         at: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// `SND_SEQ_EVENT_SYSEX`: the bytes alsa-lib delivered, `0xF0` first and `0xF7` last. A
     /// message longer than the kernel's buffer arrives in consecutive events, the first with the
@@ -58,6 +66,10 @@ pub enum LegacyEvent {
         bytes: Vec<u8>,
         /// The port's timestamp.
         at: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// `SND_SEQ_EVENT_NOTE`: a note on and off with a duration (`snd_seq_ev_note_t`).
     Note {
@@ -74,6 +86,10 @@ pub enum LegacyEvent {
         duration: u32,
         /// The port's timestamp.
         at: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// `SND_SEQ_EVENT_CONTROL14`: a 14 bit controller value (`snd_seq_ev_ctrl_t`).
     Control14 {
@@ -85,6 +101,10 @@ pub enum LegacyEvent {
         value: U14,
         /// The port's timestamp.
         at: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// `SND_SEQ_EVENT_NONREGPARAM`: a 14 bit NRPN (`snd_seq_ev_ctrl_t`).
     NonRegParam {
@@ -96,6 +116,10 @@ pub enum LegacyEvent {
         value: U14,
         /// The port's timestamp.
         at: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// `SND_SEQ_EVENT_REGPARAM`: a 14 bit RPN (`snd_seq_ev_ctrl_t`).
     RegParam {
@@ -107,33 +131,97 @@ pub enum LegacyEvent {
         value: U14,
         /// The port's timestamp.
         at: Option<Duration>,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
     },
     /// What the system announce port says.
-    Notification(Notification),
+    Notification {
+        /// The announcement.
+        notification: Notification,
+        /// The sending port: the announce port, for the system's own notices.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
+    },
     /// Any other event: a queue control, an SMF meta event, or one whose
     /// fields are outside what its message holds. Its data is not given.
-    Other,
+    Other {
+        /// The event's type (`snd_seq_event_t::type`, `SND_SEQ_EVENT_*`).
+        event_type: u8,
+        /// The sending port.
+        source: Address,
+        /// The receiving port.
+        dest: Address,
+    },
 }
 
 impl LegacyEvent {
+    /// The port that sent the event.
+    #[must_use]
+    pub fn source(&self) -> Address {
+        match self {
+            Self::ChannelVoice { source, .. }
+            | Self::System { source, .. }
+            | Self::SysEx { source, .. }
+            | Self::Note { source, .. }
+            | Self::Control14 { source, .. }
+            | Self::NonRegParam { source, .. }
+            | Self::RegParam { source, .. }
+            | Self::Notification { source, .. }
+            | Self::Other { source, .. } => *source,
+        }
+    }
+
+    /// The port the event was delivered to.
+    #[must_use]
+    pub fn dest(&self) -> Address {
+        match self {
+            Self::ChannelVoice { dest, .. }
+            | Self::System { dest, .. }
+            | Self::SysEx { dest, .. }
+            | Self::Note { dest, .. }
+            | Self::Control14 { dest, .. }
+            | Self::NonRegParam { dest, .. }
+            | Self::RegParam { dest, .. }
+            | Self::Notification { dest, .. }
+            | Self::Other { dest, .. } => *dest,
+        }
+    }
+
     /// Copies the event `ev` out of alsa-lib's buffer.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Number`] when the event's source or destination is no address.
     ///
     /// # Safety
     ///
     /// A variable-length event (`SND_SEQ_EVENT_LENGTH_VARIABLE`) has its `data.ext.len` bytes
     /// readable at `data.ext.ptr`, as alsa-lib's `snd_seq_event_input` leaves them until its next
     /// call.
-    pub(crate) unsafe fn from_event(ev: &sys::snd_seq_event_t) -> Self {
+    pub(crate) unsafe fn from_event(ev: &sys::snd_seq_event_t) -> Result<Self, Error> {
         let at = ev
             .real_time()
             .map(|t| Duration::new(u64::from(t.tv_sec), t.tv_nsec));
+        let (source, dest) = route_of(ev.source, ev.dest)?;
         // SAFETY: the caller's contract is `decode`'s.
-        unsafe { decode(ev, at) }
+        Ok(unsafe { decode(ev, at, source, dest) }
             .or_else(|| {
-                Notification::of(ev.type_, [ev.data[0], ev.data[1], ev.data[2], ev.data[3]])
-                    .map(Self::Notification)
+                Notification::of(ev.type_, [ev.data[0], ev.data[1], ev.data[2], ev.data[3]]).map(
+                    |notification| Self::Notification {
+                        notification,
+                        source,
+                        dest,
+                    },
+                )
             })
-            .unwrap_or(Self::Other)
+            .unwrap_or(Self::Other {
+                event_type: ev.type_,
+                source,
+                dest,
+            }))
     }
 }
 
@@ -201,9 +289,21 @@ fn u14(value: i32) -> Option<U14> {
 /// # Safety
 ///
 /// As [`LegacyEvent::from_event`].
-unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<LegacyEvent> {
+unsafe fn decode(
+    ev: &sys::snd_seq_event_t,
+    at: Option<Duration>,
+    source: Address,
+    dest: Address,
+) -> Option<LegacyEvent> {
     use channel_voice::Message as Voice;
-    let system = |message| Some(LegacyEvent::System { message, at });
+    let system = |message| {
+        Some(LegacyEvent::System {
+            message,
+            at,
+            source,
+            dest,
+        })
+    };
     match ev.type_ {
         sys::SND_SEQ_EVENT_NOTEON | sys::SND_SEQ_EVENT_NOTEOFF | sys::SND_SEQ_EVENT_KEYPRESS => {
             let data = NoteData::read(&ev.data);
@@ -222,6 +322,8 @@ unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<Lega
                 channel: MidiChannel::new(data.channel)?,
                 message,
                 at,
+                source,
+                dest,
             })
         }
         sys::SND_SEQ_EVENT_NOTE => {
@@ -233,6 +335,8 @@ unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<Lega
                 off_velocity: U7::new(data.off_velocity)?,
                 duration: data.duration,
                 at,
+                source,
+                dest,
             })
         }
         sys::SND_SEQ_EVENT_CONTROLLER
@@ -253,6 +357,8 @@ unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<Lega
                 channel: MidiChannel::new(data.channel)?,
                 message,
                 at,
+                source,
+                dest,
             })
         }
         sys::SND_SEQ_EVENT_CONTROL14 => {
@@ -262,6 +368,8 @@ unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<Lega
                 controller: ControllerNumber::new(u8::try_from(data.param).ok()?)?,
                 value: u14(data.value)?,
                 at,
+                source,
+                dest,
             })
         }
         sys::SND_SEQ_EVENT_NONREGPARAM | sys::SND_SEQ_EVENT_REGPARAM => {
@@ -275,6 +383,8 @@ unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<Lega
                     parameter,
                     value,
                     at,
+                    source,
+                    dest,
                 }
             } else {
                 LegacyEvent::RegParam {
@@ -282,6 +392,8 @@ unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<Lega
                     parameter,
                     value,
                     at,
+                    source,
+                    dest,
                 }
             })
         }
@@ -315,7 +427,12 @@ unsafe fn decode(ev: &sys::snd_seq_event_t, at: Option<Duration>) -> Option<Lega
                 // copied out before the next call into alsa-lib.
                 unsafe { std::slice::from_raw_parts(ptr, usize::try_from(len).ok()?) }.to_vec()
             };
-            Some(LegacyEvent::SysEx { bytes, at })
+            Some(LegacyEvent::SysEx {
+                bytes,
+                at,
+                source,
+                dest,
+            })
         }
         _ => None,
     }
@@ -463,6 +580,7 @@ impl Client {
     ///
     /// # Errors
     ///
+    /// [`Error::Number`] for an event whose source or destination is no address, and
     /// `snd_seq_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
     /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
     /// lost"; the FIFO is cleared), which [`Error::overrun`] names.
@@ -484,7 +602,7 @@ impl Client {
             operation: Operation::EventInput,
         })?;
         // SAFETY: as above.
-        Ok(Some(unsafe { LegacyEvent::from_event(ev) }))
+        unsafe { LegacyEvent::from_event(ev) }.map(Some)
     }
 
     /// Sends a channel voice `message` on `channel` to everything subscribed to
@@ -551,6 +669,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ClientId;
     use tutti_midi1::data_format::{Parser, system_exclusive};
 
     fn ch(n: u8) -> MidiChannel {
@@ -587,10 +706,37 @@ mod tests {
         ev
     }
 
+    /// The route every decoded test event travels: sent by 130:1, delivered to 4:2.
+    fn source() -> Address {
+        Address::new(ClientId::new(130).unwrap(), PortId::new(1).unwrap())
+    }
+    fn dest() -> Address {
+        Address::new(ClientId::new(4).unwrap(), PortId::new(2).unwrap())
+    }
+
+    /// `ev` sent over the test route, as the sequencer delivers it, and decoded.
     fn decoded(ev: &sys::snd_seq_event_t) -> LegacyEvent {
+        let mut ev = *ev;
+        ev.source = sys::snd_seq_addr_t {
+            client: 130,
+            port: 1,
+        };
+        ev.dest = sys::snd_seq_addr_t { client: 4, port: 2 };
         // SAFETY: no test event is variable-length but `sysex_is_the_bytes_alsa_delivers`'s,
         // whose bytes outlive the call.
-        unsafe { LegacyEvent::from_event(ev) }
+        unsafe { LegacyEvent::from_event(&ev) }.expect("the test route is two addresses")
+    }
+
+    /// `ev` decodes to no message: it is `Other`, with its type and route kept.
+    fn assert_other(ev: &sys::snd_seq_event_t) {
+        assert_eq!(
+            decoded(ev),
+            LegacyEvent::Other {
+                event_type: ev.type_,
+                source: source(),
+                dest: dest(),
+            }
+        );
     }
 
     /// The alsa-lib event `ev` is the channel voice `message` on `channel` both ways, and
@@ -602,7 +748,9 @@ mod tests {
             LegacyEvent::ChannelVoice {
                 channel: ch(channel),
                 message,
-                at: None
+                at: None,
+                source: source(),
+                dest: dest()
             }
         );
         let sent = channel_voice_event(ch(channel), &message);
@@ -617,7 +765,15 @@ mod tests {
     /// As [`voice`], for a system message.
     fn system(ev: &sys::snd_seq_event_t, message: system::Message, spec: &[u8]) {
         assert_eq!(message.to_bytes().as_slice(), spec);
-        assert_eq!(decoded(ev), LegacyEvent::System { message, at: None });
+        assert_eq!(
+            decoded(ev),
+            LegacyEvent::System {
+                message,
+                at: None,
+                source: source(),
+                dest: dest()
+            }
+        );
         let sent = system_event(&message);
         assert_eq!((sent.type_, sent.data), (ev.type_, ev.data));
         assert_eq!(
@@ -738,8 +894,8 @@ mod tests {
             &[0xE1, 0x23, 0x02],
         );
         // One past either end is no pitch bend.
-        assert_eq!(decoded(&bend(8192)), LegacyEvent::Other);
-        assert_eq!(decoded(&bend(-8193)), LegacyEvent::Other);
+        assert_other(&bend(8192));
+        assert_other(&bend(-8193));
     }
 
     /// `SND_SEQ_EVENT_QFRAME` is MTC Quarter Frame (`F1 0nnndddd`): `value` the data byte.
@@ -839,7 +995,9 @@ mod tests {
                 velocity: u7(100),
                 off_velocity: u7(40),
                 duration: 480,
-                at: None
+                at: None,
+                source: source(),
+                dest: dest()
             }
         );
     }
@@ -854,7 +1012,9 @@ mod tests {
                 channel: ch(2),
                 controller: ControllerNumber::new(1).unwrap(),
                 value: u14(0x3FFF),
-                at: None
+                at: None,
+                source: source(),
+                dest: dest()
             }
         );
         assert_eq!(
@@ -868,7 +1028,9 @@ mod tests {
                 channel: ch(2),
                 parameter: u14(0x1234),
                 value: u14(0x0567),
-                at: None
+                at: None,
+                source: source(),
+                dest: dest()
             }
         );
         assert_eq!(
@@ -877,14 +1039,13 @@ mod tests {
                 channel: ch(2),
                 parameter: u14(0),
                 value: u14(0x0200),
-                at: None
+                at: None,
+                source: source(),
+                dest: dest()
             }
         );
         // A value past 14 bits is no controller value.
-        assert_eq!(
-            decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROL14, 2, 1, 0x4000)),
-            LegacyEvent::Other
-        );
+        assert_other(&ctrl_event(sys::SND_SEQ_EVENT_CONTROL14, 2, 1, 0x4000));
     }
 
     /// `SND_SEQ_EVENT_SYSEX` is the bytes alsa-lib delivers, `F0` to `F7` (MIDI 1.0 Table VII),
@@ -904,46 +1065,27 @@ mod tests {
             decoded(&ev),
             LegacyEvent::SysEx {
                 bytes: framed,
-                at: None
+                at: None,
+                source: source(),
+                dest: dest()
             }
         );
         // A fixed-length SYSEX event has no bytes to read.
         let mut fixed = blank_event();
         fixed.type_ = sys::SND_SEQ_EVENT_SYSEX;
-        assert_eq!(decoded(&fixed), LegacyEvent::Other);
+        assert_other(&fixed);
     }
 
     /// A field a message cannot hold makes the event `Other`, never a clamped message.
     #[test]
     fn a_field_out_of_range_is_other() {
-        assert_eq!(
-            decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 16, 60, 100)),
-            LegacyEvent::Other
-        );
-        assert_eq!(
-            decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 128, 100)),
-            LegacyEvent::Other
-        );
-        assert_eq!(
-            decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 60, 128)),
-            LegacyEvent::Other
-        );
-        assert_eq!(
-            decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 0, 128, 0)),
-            LegacyEvent::Other
-        );
-        assert_eq!(
-            decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 0, 7, -1)),
-            LegacyEvent::Other
-        );
-        assert_eq!(
-            decoded(&ctrl_event(sys::SND_SEQ_EVENT_PGMCHANGE, 0, 0, 128)),
-            LegacyEvent::Other
-        );
-        assert_eq!(
-            decoded(&ctrl_event(sys::SND_SEQ_EVENT_SONGPOS, 0, 0, 0x4000)),
-            LegacyEvent::Other
-        );
+        assert_other(&note_event(sys::SND_SEQ_EVENT_NOTEON, 16, 60, 100));
+        assert_other(&note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 128, 100));
+        assert_other(&note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 60, 128));
+        assert_other(&ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 0, 128, 0));
+        assert_other(&ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 0, 7, -1));
+        assert_other(&ctrl_event(sys::SND_SEQ_EVENT_PGMCHANGE, 0, 0, 128));
+        assert_other(&ctrl_event(sys::SND_SEQ_EVENT_SONGPOS, 0, 0, 0x4000));
     }
 
     /// A queue control or an SMF event is no MIDI 1.0 message: `TICK`, `TEMPO` and `TIMESIGN`
@@ -953,7 +1095,15 @@ mod tests {
         for kind in [23, 24, 35, 37] {
             let mut ev = blank_event();
             ev.type_ = kind;
-            assert_eq!(decoded(&ev), LegacyEvent::Other, "{kind}");
+            assert_eq!(
+                decoded(&ev),
+                LegacyEvent::Other {
+                    event_type: kind,
+                    source: source(),
+                    dest: dest()
+                },
+                "{kind}"
+            );
         }
     }
 
@@ -979,25 +1129,68 @@ mod tests {
         announce.data[..2].copy_from_slice(&[130, 9]);
         assert_eq!(
             decoded(&announce),
-            LegacyEvent::Notification(Notification::PortStart(crate::Address::new(
-                crate::ClientId::new(130).unwrap(),
-                crate::PortId::new(9).unwrap()
-            )))
+            LegacyEvent::Notification {
+                notification: Notification::PortStart(crate::Address::new(
+                    crate::ClientId::new(130).unwrap(),
+                    crate::PortId::new(9).unwrap()
+                )),
+                source: source(),
+                dest: dest(),
+            }
         );
         announce.type_ = sys::SND_SEQ_EVENT_PORT_SUBSCRIBED;
         announce.data[..4].copy_from_slice(&[130, 9, 4, 1]);
         assert_eq!(
             decoded(&announce),
-            LegacyEvent::Notification(Notification::PortSubscribed {
-                sender: crate::Address::new(
-                    crate::ClientId::new(130).unwrap(),
-                    crate::PortId::new(9).unwrap()
-                ),
-                dest: crate::Address::new(
-                    crate::ClientId::new(4).unwrap(),
-                    crate::PortId::new(1).unwrap()
-                ),
-            })
+            LegacyEvent::Notification {
+                notification: Notification::PortSubscribed {
+                    sender: crate::Address::new(
+                        crate::ClientId::new(130).unwrap(),
+                        crate::PortId::new(9).unwrap()
+                    ),
+                    dest: crate::Address::new(
+                        crate::ClientId::new(4).unwrap(),
+                        crate::PortId::new(1).unwrap()
+                    ),
+                },
+                source: source(),
+                dest: dest(),
+            }
         );
+    }
+
+    /// An event keeps its type (`TEMPO` is 35 in `seq_event.h`) and the route it travelled,
+    /// whatever it is; a route outside the sequencer's tables refuses the event.
+    #[test]
+    fn every_event_names_its_route_and_other_its_type() {
+        let mut ev = blank_event();
+        ev.type_ = 35;
+        let event = decoded(&ev);
+        assert!(matches!(event, LegacyEvent::Other { event_type: 35, .. }));
+        assert_eq!((event.source(), event.dest()), (source(), dest()));
+        let note = decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 60, 1));
+        assert_eq!((note.source(), note.dest()), (source(), dest()));
+
+        ev.source.client = 192;
+        // SAFETY: the event is fixed length.
+        let refused = unsafe { LegacyEvent::from_event(&ev) };
+        assert!(matches!(
+            refused,
+            Err(Error::Number {
+                what: "source client",
+                id: 192
+            })
+        ));
+        ev.source.client = 0;
+        ev.dest.port = 255;
+        // SAFETY: the event is fixed length.
+        let refused = unsafe { LegacyEvent::from_event(&ev) };
+        assert!(matches!(
+            refused,
+            Err(Error::Number {
+                what: "destination port",
+                id: 255
+            })
+        ));
     }
 }

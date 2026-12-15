@@ -119,6 +119,14 @@ impl Pair {
         }
     }
 
+    fn legacy_address(&self) -> Address {
+        Address::new(self.legacy.id(), self.legacy_port)
+    }
+
+    fn ump_address(&self) -> Address {
+        Address::new(self.ump.id(), self.ump_port)
+    }
+
     /// The UMP packet the UMP client reads next. It waits only once a read finds the client
     /// empty: a read takes everything the kernel had, which alsa-lib holds.
     fn next_ump(&self) -> Ump {
@@ -135,7 +143,7 @@ impl Pair {
     fn next_legacy(&self) -> LegacyEvent {
         loop {
             match self.legacy.read_legacy_event().expect("a read") {
-                Some(LegacyEvent::Notification(_) | LegacyEvent::Other) => {}
+                Some(LegacyEvent::Notification { .. } | LegacyEvent::Other { .. }) => {}
                 Some(event) => return event,
                 None => assert!(
                     wait_input(&self.legacy),
@@ -287,7 +295,9 @@ fn a_midi_1_ump_packet_is_a_legacy_channel_voice_message() {
             LegacyEvent::ChannelVoice {
                 channel: channel(n),
                 message,
-                at: None
+                at: None,
+                source: pair.ump_address(),
+                dest: pair.legacy_address(),
             }
         );
     }
@@ -305,7 +315,12 @@ fn a_system_ump_packet_is_a_legacy_system_message() {
             .expect("a send");
         assert_eq!(
             pair.next_legacy(),
-            LegacyEvent::System { message, at: None }
+            LegacyEvent::System {
+                message,
+                at: None,
+                source: pair.ump_address(),
+                dest: pair.legacy_address(),
+            }
         );
     }
 }
@@ -323,7 +338,9 @@ fn a_sysex7_ump_packet_is_the_legacy_sysex_bytes() {
         pair.next_legacy(),
         LegacyEvent::SysEx {
             bytes: vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7],
-            at: None
+            at: None,
+            source: pair.ump_address(),
+            dest: pair.legacy_address(),
         }
     );
 }
@@ -379,9 +396,17 @@ fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
     loop {
         match pair.ump.read_event().expect("a read") {
             // The subscription made in `Pair::new` is announced to the client first.
-            Some(Event::Notification(_)) => {}
+            Some(Event::Notification { .. }) => {}
             Some(event) => {
-                assert_eq!(event, Event::Other);
+                // `SND_SEQ_EVENT_NOTEON` is 6 in `seq_event.h`.
+                assert_eq!(
+                    event,
+                    Event::Other {
+                        event_type: 6,
+                        source: pair.legacy_address(),
+                        dest: pair.ump_address(),
+                    }
+                );
                 break;
             }
             None => assert!(wait_input(&pair.ump), "no event reached the UMP client"),
@@ -635,7 +660,7 @@ impl Announced {
     fn until(&self, wanted: impl Fn(Notification) -> bool) {
         loop {
             match self.client.read_event().expect("a read") {
-                Some(Event::Notification(notice)) if wanted(notice) => return,
+                Some(Event::Notification { notification, .. }) if wanted(notification) => return,
                 Some(_) => {}
                 None => assert!(
                     wait_input(&self.client),
@@ -753,5 +778,53 @@ fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
     client.free_queue(again).expect("a free");
     for queue in held {
         client.free_queue(queue).expect("a free");
+    }
+}
+
+/// A received event names the port that sent it and the port it was delivered to, both for a
+/// UMP packet and for the system's own announcement.
+#[test]
+fn a_received_event_names_its_source_and_dest() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    let note = Voice::NoteOn {
+        note: key(60),
+        velocity: u7(100),
+    };
+    pair.legacy
+        .send_channel_voice(pair.legacy_port, channel(0), &note)
+        .expect("a send");
+    let event = loop {
+        match pair.ump.read_event().expect("a read") {
+            Some(event @ Event::Ump { .. }) => break event,
+            Some(_) => {}
+            None => assert!(wait_input(&pair.ump), "no event reached the UMP client"),
+        }
+    };
+    assert_eq!(event.source(), pair.legacy_address());
+    assert_eq!(event.dest(), pair.ump_address());
+
+    // The announcement comes from the system client's Announce port, to the subscriber.
+    let watcher = Announced::new("route");
+    let late = Client::open(
+        &format!("tutti-alsa-late-{}", std::process::id()),
+        UmpVersion::Midi2,
+    )
+    .expect("a client");
+    let id = late.id();
+    loop {
+        match watcher.client.read_event().expect("a read") {
+            Some(
+                event @ Event::Notification {
+                    notification: Notification::ClientStart(started),
+                    ..
+                },
+            ) if started == id => {
+                assert_eq!(event.source(), Address::ANNOUNCE);
+                assert_eq!(event.dest().client(), watcher.client.id());
+                break;
+            }
+            Some(_) => {}
+            None => assert!(wait_input(&watcher.client), "no announcement arrived"),
+        }
     }
 }

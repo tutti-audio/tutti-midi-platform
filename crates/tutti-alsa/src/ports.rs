@@ -242,6 +242,29 @@ const TYPE_NAMES: [(&str, u32); 16] = [
     ("APPLICATION", sys::SND_SEQ_PORT_TYPE_APPLICATION),
 ];
 
+/// An event's `source` and `dest` as addresses: a received event names real ports, so a
+/// number outside the sequencer's tables is [`Error::Number`].
+pub(crate) fn route_of(
+    source: sys::snd_seq_addr_t,
+    dest: sys::snd_seq_addr_t,
+) -> Result<(Address, Address), Error> {
+    let address = |addr: sys::snd_seq_addr_t, client: &'static str, port: &'static str| {
+        let client = ClientId::new(addr.client).ok_or(Error::Number {
+            what: client,
+            id: i32::from(addr.client),
+        })?;
+        let port = PortId::new(addr.port).ok_or(Error::Number {
+            what: port,
+            id: i32::from(addr.port),
+        })?;
+        Ok(Address::new(client, port))
+    };
+    Ok((
+        address(source, "source client", "source port")?,
+        address(dest, "destination client", "destination port")?,
+    ))
+}
+
 /// What a port allows (`SND_SEQ_PORT_CAP_*`), a set of flags.
 /// `Default` is the empty set. `Debug` prints the names of the flags in the set, and the bits
 /// with no name as one hex number.

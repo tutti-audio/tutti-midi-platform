@@ -69,7 +69,8 @@ pub(crate) fn unpack(packed: u32) -> Option<Short> {
         reason = "exported and constructed by the callback on Windows; other targets build it for the tests"
     )
 )]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Event<'a> {
     /// A channel voice short message (`MIM_DATA`). Running status is already
     /// expanded.
@@ -314,6 +315,7 @@ mod call {
     ///
     /// The handler is dropped with the input's state, which can be on winmm's
     /// thread after the `Input` is gone, so it must be fit to run there.
+    #[must_use = "dropping an input closes the port"]
     pub struct Input {
         /// Taken by `close` or `Drop`.
         owner: Option<Owner<'static, Shared>>,

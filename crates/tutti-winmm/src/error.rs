@@ -8,6 +8,7 @@ use windows_sys::Win32::Media::MMSYSERR_NOERROR;
 /// A `midi*` function's code is an `MMRESULT` (the `MMSYSERR_*` and `MIDIERR_*`
 /// space); the others' is `GetLastError`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Operation {
     /// `midiInOpen`.
     MidiInOpen,
@@ -92,6 +93,7 @@ impl std::fmt::Display for Operation {
 
 /// What winmm did not do.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// A winmm or Win32 function failed. `code` is what the OS returned, cast
     /// to `i32` as std does for a Windows error: an `MMRESULT` for a `midi*`
@@ -182,6 +184,20 @@ impl Error {
 }
 
 /// How long winmm's error text may be, in UTF-16 units (`MAXERRORLENGTH`).
+/// An error of a call that sets the Win32 last error is the OS error of that code. Every
+/// other error, and a winmm `MMRESULT` (which is not a Win32 code), is `ErrorKind::Other`
+/// carrying this error.
+impl From<Error> for std::io::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Os { operation, code } if !operation.returns_mmresult() => {
+                Self::from_raw_os_error(code)
+            }
+            other => Self::other(other),
+        }
+    }
+}
+
 const TEXT_UNITS: usize = 256;
 
 /// The OS's text for `code` as `operation` returns it, or the code when it has
@@ -219,5 +235,45 @@ pub(crate) fn last_os(operation: Operation) -> Error {
     Error::Os {
         operation,
         code: std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call that sets the Win32 last error converts to that OS error.
+    #[test]
+    fn a_win32_code_converts_to_the_io_error_of_that_code() {
+        let error = std::io::Error::from(Error::Os {
+            operation: Operation::CreateEvent,
+            code: 5,
+        });
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    /// A winmm `MMRESULT` is not a Win32 code: it converts to `Other` and keeps the text.
+    #[test]
+    fn an_mmresult_converts_to_an_other_error_that_keeps_the_text() {
+        for error in [
+            Error::Os {
+                operation: Operation::MidiOutOpen,
+                code: 4,
+            },
+            Error::CloseInHandler,
+        ] {
+            let text = error.to_string();
+            let converted = std::io::Error::from(error);
+            assert_eq!(converted.kind(), std::io::ErrorKind::Other);
+            assert_eq!(converted.raw_os_error(), None);
+            assert_eq!(converted.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn an_operation_prints_the_winmm_function() {
+        assert_eq!(Operation::MidiInOpen.to_string(), "midiInOpen");
+        assert_eq!(Operation::CreateEvent.to_string(), "CreateEventW");
     }
 }

@@ -26,7 +26,7 @@ use crate::input::Input;
 use crate::output::Output;
 
 /// What a driver reports of one port.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Caps {
     /// The manufacturer id (`wMid`).
     pub manufacturer: u16,
@@ -211,7 +211,7 @@ fn interface(send: impl Fn(u32, usize, usize) -> u32) -> Option<String> {
 }
 
 /// What names a port's device: the driver's report at one position.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Device {
     caps: Caps,
     interface: Option<String>,
@@ -334,6 +334,20 @@ impl<D: PortKind> PartialEq for Port<D> {
 }
 
 impl<D: PortKind> Eq for Port<D> {}
+
+impl<D: PortKind> std::hash::Hash for Port<D> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.index.hash(state);
+        self.device.hash(state);
+    }
+}
+
+/// The port's [`name`](Port::name).
+impl<D: PortKind> std::fmt::Display for Port<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
 
 impl<D: PortKind> Clone for Port<D> {
     fn clone(&self) -> Self {
@@ -610,5 +624,36 @@ mod tests {
         );
         assert_eq!(interface(driver(0, 22, 1, &path)), None);
         assert_eq!(interface(driver(0, 2, 0, &units("\0"))), None);
+    }
+
+    fn port(interface: Option<&str>, name: &str, friendly: Option<&str>) -> InputPort {
+        Port {
+            index: 0,
+            device: device(interface, name),
+            friendly: OnceLock::from(friendly.map(str::to_string)),
+            kind: PhantomData,
+        }
+    }
+
+    /// A port prints as its name: the friendly name when the device has one, else the driver's.
+    #[test]
+    fn a_port_prints_as_its_name() {
+        assert_eq!(port(None, "driver name", None).to_string(), "driver name");
+        assert_eq!(
+            port(None, "driver name", Some("Friendly")).to_string(),
+            "Friendly"
+        );
+    }
+
+    /// Ports that compare equal hash equal.
+    #[test]
+    fn equal_ports_hash_equal() {
+        use std::hash::{BuildHasher, RandomState};
+        let state = RandomState::new();
+        let a = port(Some("a"), "x", None);
+        let b = port(Some("a"), "x", Some("Friendly"));
+        assert_eq!(a, b);
+        assert_eq!(state.hash_one(&a), state.hash_one(&b));
+        assert_ne!(a, port(Some("b"), "x", None));
     }
 }

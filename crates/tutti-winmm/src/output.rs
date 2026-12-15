@@ -49,8 +49,9 @@ mod call {
     /// An open MIDI output: winmm's `HMIDIOUT`, from `midiOutOpen`. [`close`](Self::close)
     /// or dropping it silences the port (which returns a queued SysEx
     /// message), frees the message and closes the port, except when the driver does
-    /// not give a header back (see [`long`](Self::long)): the port is then silenced
+    /// not give a header back (see [`send_sysex`](Self::send_sysex)): the port is then silenced
     /// and left open. Only `close` reports a failure.
+    #[must_use = "dropping an output closes the port"]
     pub struct Output {
         handle: HMIDIOUT,
         /// The auto-reset event the driver sets when it finishes a buffer
@@ -81,7 +82,7 @@ mod call {
         /// # Safety
         ///
         /// The driver holds neither (an unprepare returned 0), and `self` is the
-        /// pair `long` allocated, freed once.
+        /// pair `send_sysex` allocated, freed once.
         unsafe fn free(self) {
             // SAFETY: by the caller's contract, each pointer made by `Box::into_raw`
             // and freed once.
@@ -204,7 +205,7 @@ mod call {
         }
 
         /// Sends a system common or real time `message` as one short message. A System
-        /// Exclusive message goes to [`long`](Self::long).
+        /// Exclusive message goes to [`send_sysex`](Self::send_sysex).
         ///
         /// The call may block, as [`send_channel_voice`](Self::send_channel_voice) may.
         ///
@@ -239,7 +240,7 @@ mod call {
         /// code but `MIDIERR_STILLPLAYING` or success) stays allocated for good,
         /// because the driver may still read it. The port is then never closed:
         /// dropping it only resets it.
-        pub fn long(&mut self, payload: &[U7]) -> Result<(), Error> {
+        pub fn send_sysex(&mut self, payload: &[U7]) -> Result<(), Error> {
             let message: Vec<u8> = system_exclusive(payload).collect();
             let length = u32::try_from(message.len()).map_err(|source| Error::TooLong {
                 len: message.len(),
@@ -293,7 +294,7 @@ mod call {
         }
 
         /// Whether the driver has given back the System Exclusive message
-        /// [`long`](Self::long) queued, freeing it (`midiOutUnprepareHeader`):
+        /// [`send_sysex`](Self::send_sysex) queued, freeing it (`midiOutUnprepareHeader`):
         /// `true` when none is queued, `false` while the driver still plays it
         /// (`MIDIERR_STILLPLAYING`).
         ///

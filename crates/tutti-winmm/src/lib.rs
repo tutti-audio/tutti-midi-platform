@@ -18,7 +18,9 @@
 //! multimedia functions from inside the callback function, as doing so can cause a deadlock"). Each
 //! `Input` also starts one worker thread, which gives its buffers back to winmm with
 //! `midiInAddBuffer`, a call the callback may not make; `Input::close` and dropping the input
-//! end it. An `Output` has no callback and starts no thread.
+//! end it. An `Output` has no callback and starts no thread. An `Input` and an `Output` are `Send`
+//! and not `Sync`: one thread uses each at a time. A listed port, its `Caps`, an `Event` and the
+//! `Error` are `Send` and `Sync`.
 //!
 //! # What is here
 //!
@@ -117,3 +119,25 @@ pub use input::{Event, Input};
 pub use output::Output;
 #[cfg(windows)]
 pub use ports::{Caps, InputPort, OutputPort, Port, PortKind, ports};
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn send<T: Send>() {}
+    fn send_sync<T: Send + Sync>() {}
+
+    /// An open port moves between threads and is not shared; a listed port, its
+    /// description, an event and the error are shared freely.
+    #[test]
+    fn handles_are_send_and_values_are_send_and_sync() {
+        send::<Input>();
+        send::<Output>();
+        send_sync::<InputPort>();
+        send_sync::<OutputPort>();
+        send_sync::<Caps>();
+        send_sync::<Event<'static>>();
+        send_sync::<Error>();
+        send_sync::<Operation>();
+    }
+}

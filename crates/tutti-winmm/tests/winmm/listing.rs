@@ -25,3 +25,17 @@ fn an_interface_path_is_a_device_path_or_absent() {
         assert!(path.starts_with(r"\\?\"), "{path}");
     }
 }
+
+#[test]
+fn only_an_output_has_the_synthesizer_fields() {
+    for port in ports::<Input>() {
+        let caps = port.caps();
+        assert!(caps.technology.is_none() && caps.voices.is_none());
+        assert!(caps.notes.is_none() && caps.channel_mask.is_none());
+    }
+    for port in ports::<Output>() {
+        let caps = port.caps();
+        assert!(caps.technology.is_some() && caps.voices.is_some());
+        assert!(caps.notes.is_some() && caps.channel_mask.is_some());
+    }
+}

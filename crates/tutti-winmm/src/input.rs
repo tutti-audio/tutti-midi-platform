@@ -117,12 +117,11 @@ pub enum Event<'a> {
         /// The time since the input started.
         at: Duration,
     },
-    /// The driver closed the port (`MIM_CLOSE`): the device was removed, or
-    /// the driver was stopped. Nothing is delivered after it. WaitForCallbacks or
-    /// dropping the input then makes no call on the handle, which may be reused,
-    /// and leaks its state (the buffers and the handler) for the life of the
-    /// process, because the driver may still hold them: once per unplug of an
-    /// open port. Not sent for the close that [`Input::close`] or a drop makes.
+    /// The port was closed (`MIM_CLOSE`, "sent ... when a MIDI input device is closed"). The
+    /// handle is no longer valid after this message. Nothing is delivered after it. Closing or
+    /// dropping the input then makes no call on the handle, which may be reused, and leaks the
+    /// input's state (the buffers and the handler) for the life of the process, because the
+    /// driver may still hold them. Not sent for the close that [`Input::close`] or a drop makes.
     Closed,
 }
 
@@ -298,7 +297,7 @@ mod call {
     /// `midiInStart`. [`close`](Self::close) stops it and waits for the driver to
     /// record_mim_close; dropping it does the same without waiting.
     ///
-    /// A `Input` exists only once its port is open, and the port is closed by
+    /// An `Input` exists only once its port is open, and the port is closed by
     /// `close` or `Drop` and nowhere else, so every path out of `open` after the
     /// port opened closes it exactly once.
     ///
@@ -478,9 +477,9 @@ mod call {
 
     impl Input {
         /// Resets and closes the port, then waits for the driver's `MIM_CLOSE`: the
-        /// driver saying it holds nothing of the input's buffers. The shape of std's
-        /// `File::sync_all`: an explicit call that blocks for the OS, and tells what
-        /// went wrong.
+        /// driver saying it holds nothing of the input's buffers. Unlike a drop, it reports
+        /// what went wrong, as [`File::sync_all`](std::fs::File::sync_all) does for a write that
+        /// failed.
         ///
         /// The wait is bounded, because winmm documents no timeout and a driver that
         /// never answers must not hang the caller: it waits up to two seconds for the

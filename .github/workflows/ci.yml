@@ -12,7 +12,7 @@ env:
 jobs:
   # tutti-alsa builds against alsa-lib's headers; the other three crates are empty on Linux
   # apart from their OS-free checks, which the tests here run. The macOS and Windows crates are
-  # also linted for their own target from Linux (`DOCS_RS` skips a C build script that needs
+  # also linted for their own target from Linux (`DOCS_RS` skips the C build script of objc2-exception-helper, which needs
   # Apple's toolchain; the Windows crates are pure Rust).
   check:
     runs-on: ubuntu-latest

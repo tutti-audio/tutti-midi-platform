@@ -148,10 +148,9 @@ pub enum Error {
 }
 
 impl Error {
-    /// The OS's code, as `std::io::Error::raw_os_error` gives it: an
-    /// `MMRESULT` or a `GetLastError` value cast to `i32` (see
-    /// [`Error::Os`]), and for a thread that did not start the code std read.
-    /// `None` for a failure the binding found itself.
+    /// The OS's code, as [`std::io::Error::raw_os_error`] gives it: an `MMRESULT` or a
+    /// `GetLastError` value cast to `i32` (see [`Error::Os`]). For [`Error::Thread`] it is the
+    /// code of the `io::Error`. `None` for a failure the binding found itself.
     #[must_use]
     pub fn raw_os_error(&self) -> Option<i32> {
         match self {
@@ -166,7 +165,8 @@ impl Error {
         }
     }
 
-    /// The function that failed, for [`Error::Os`].
+    /// The function that failed: for [`Error::Os`] the one that returned the code, and for
+    /// [`Error::PortMoved`] the open that found the port moved. `None` for the others.
     #[must_use]
     pub fn operation(&self) -> Option<Operation> {
         match self {

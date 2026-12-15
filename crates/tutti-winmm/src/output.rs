@@ -334,9 +334,8 @@ mod call {
 
     impl Output {
         /// Silences and closes the port: `midiOutReset` (which returns a queued SysEx
-        /// message), the message's unprepare, then `midiOutClose`, the shape of
-        /// [`Input::close`](crate::Input::close) and std's `File::sync_all`: an explicit
-        /// call that tells what went wrong. It does not wait for the driver.
+        /// message), the message's unprepare, then `midiOutClose`. Unlike a drop, it reports what went
+        /// wrong, as [`Input::close`](crate::Input::close) does. It does not wait for the driver.
         ///
         /// Each step is tried even when an earlier one failed, and the first failure
         /// is returned. A close that fails leaves the port open: Microsoft's

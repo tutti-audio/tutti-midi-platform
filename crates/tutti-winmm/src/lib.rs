@@ -1,40 +1,89 @@
-#![doc = include_str!("../README.md")]
-//! Safe bindings to the Windows Multimedia MIDI functions (winmm). Every `unsafe`
-//! call into winmm lives here, behind safe handles; the code above is free of
-//! `unsafe` and holds the logic (enumeration identity, SysEx reassembly, timestamp
-//! placement).
+//! Safe bindings to the Windows Multimedia MIDI functions (`midiIn*` and `midiOut*`, in
+//! `winmm.dll`): listing MIDI ports and reading and writing MIDI 1.0 messages through them.
 //!
-//! The crate starts one thread, on each `Input`: the worker that gives buffers
-//! back to winmm, which its callback may not do. winmm calls the open input's
-//! callback on a thread of its own; an output has no callback.
+//! The crate is empty off Windows, except for the parts that make no OS call. Every `unsafe`
+//! call into winmm is inside the crate, behind safe handles.
 //!
-//! Units are winmm's own: a short message is a `DWORD` (status byte first, low
-//! byte first), a timestamp is milliseconds since the input started in a `u32` that
-//! wraps after 49.7 days, a port is a device index.
+//! # Units
 //!
-//! The crate is empty off Windows, except the parts with no OS call, which are
-//! tested on every target: `lifetime` (the open-callback-close protocol, also
-//! modelled under loom), `clock` (the timestamp's wrap), and the packing of a short
-//! message in `input` and `output`. Each file holds one concept, with its winmm
-//! calls behind `cfg(windows)`: `ports`, `input`, `output`, `clock`, `error`.
+//! A message crosses the crate as a `tutti_midi1` type. winmm's own forms stay inside: a short
+//! message is a `DWORD` with the status byte in the low byte, a port is a device index, and a
+//! timestamp is the `DWORD` of milliseconds since [`midiInStart`] that wraps after 49.7 days. An
+//! [`Event`]'s `at` is that time as a [`Duration`](std::time::Duration), with the wraps counted.
 //!
-//! ## What is here
+//! # Threads
 //!
-//! | | |
-//! |---|---|
-//! | `ports::<Input>()`, `ports::<Output>()`, `Port`, `InputPort`, `OutputPort` | the ports winmm lists now, each owning its list position privately, with what the driver reports of it, the device interface path that names it across a replug, and its friendly name (which the ports of one multi-port device share, so the caller tells them apart by the driver's name) |
-//! | `Input` | an open input (`HMIDIIN`), opened from an `InputPort`: short messages (`Event::ChannelVoice` and `Event::System`, in `tutti_midi1`'s types), SysEx buffers, and the driver's notices of an invalid short message (`Event::Error`, `MIM_ERROR`, also an unparsable `MIM_DATA` word) and an invalid or incomplete SysEx message (`Event::LongError`, `MIM_LONGERROR`) delivered to a closure on the driver's thread, each with its time since the input started; a panic of the closure is contained and ends the delivery (`panicked`). `close(self) -> Result<(), Error>` is std's `File` shape: it resets, closes the port and waits up to two seconds (each for the worker thread, the callbacks inside, then for the driver's `MIM_CLOSE`) for the driver to confirm, and names a failure (`CloseInHandler`, `HandlerBusy`, `WorkerBusy`, `CloseNotConfirmed`, or `Os` with `midiInClose`'s code), leaking the state to stay sound when the driver may still hold it. `Drop` resets and closes without waiting, and leaks only a state a callback is still inside or the driver has not yet confirmed |
-//! | `Error`, `Operation` | one error: the winmm or Win32 function that failed (`Operation`, named as winmm names it) and its code (`raw_os_error`, an `MMRESULT` or a `GetLastError` value cast to `i32` as std does), plus the two checks the binding makes itself: a listed port whose position now holds another device (`PortMoved`), a SysEx message too long for a buffer (`TooLong`), and the ways an input's `close` ends without closing (`CloseInHandler`, `HandlerBusy`, `WorkerBusy`, `CloseNotConfirmed`) |
-//! | `Output` | an open output (`HMIDIOUT`), opened from an `OutputPort`: a channel voice or system message sent as a short message (`send_channel_voice`, `send_system`), or a System Exclusive payload (`&[U7]`) queued whole between `0xF0` and `0xF7` (`long`; `free_long` says when the driver has given it back, and the output's raw handle is the event the driver sets as each buffer finishes). `close(self) -> Result<(), Error>` resets (`midiOutReset`) and closes (`midiOutClose`) the port and names the first failure; `Drop` does the same without a result |
+//! winmm calls an open input's callback on a thread of its own, and [`Input`] runs its handler
+//! there: the handler may call no winmm function (`MIDIINPROC`: "Applications should not call any
+//! multimedia functions from inside the callback function, as doing so can cause a deadlock"). Each
+//! `Input` also starts one worker thread, which gives its buffers back to winmm with
+//! `midiInAddBuffer`, a call the callback may not make; [`Input::close`] and dropping the input
+//! end it. An [`Output`] has no callback and starts no thread.
 //!
-//! Each `unsafe` block carries one `// SAFETY:` argument where it is introduced;
-//! `undocumented_unsafe_blocks` and `missing_safety_doc` are denied.
+//! # What is here
 //!
-//! ## Features
+//! - [`ports`] lists the ports winmm reports now, as [`InputPort`]s or [`OutputPort`]s, each
+//!   with the driver's [`Caps`], its device interface path, which names the device across a
+//!   replug, and its friendly name.
+//! - [`Input`] is an open input (`HMIDIIN`). It delivers short messages, System Exclusive
+//!   buffers and the driver's notices of invalid messages to a closure, each as an [`Event`].
+//! - [`Output`] is an open output (`HMIDIOUT`). It sends short messages and whole System
+//!   Exclusive messages.
+//! - [`Error`] names the winmm or Win32 function that failed ([`Operation`]) and its code.
 //!
-//! - `synth-tests`: the suite that opens the GS Wavetable Synth. It needs an
-//!   audio endpoint, which a machine with no sound hardware gets from a virtual
-//!   audio driver. Off by default.
+//! # Examples
+//!
+//! Listing the input ports and printing what the first one receives:
+//!
+//! ```no_run
+//! # #[cfg(windows)]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use tutti_winmm::{Event, Input, InputPort, ports};
+//!
+//! let ports: Vec<InputPort> = ports();
+//! let Some(port) = ports.first() else {
+//!     return Ok(());
+//! };
+//! println!("opening {}", port.name());
+//! let input = Input::open(port, |event: Event<'_>| println!("{event:?}"))?;
+//! std::thread::sleep(std::time::Duration::from_secs(10));
+//! input.close()?;
+//! # Ok(())
+//! # }
+//! # #[cfg(not(windows))]
+//! # fn main() {}
+//! ```
+//!
+//! Sending a note to the first output port:
+//!
+//! ```no_run
+//! # #[cfg(windows)]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use tutti_midi1::channel_voice::{Message, NoteNumber};
+//! use tutti_midi1::{MidiChannel, U7};
+//! use tutti_winmm::{Output, OutputPort, ports};
+//!
+//! let ports: Vec<OutputPort> = ports();
+//! let Some(port) = ports.first() else {
+//!     return Ok(());
+//! };
+//! let mut output = Output::open(port)?;
+//! let channel = MidiChannel::new(1).unwrap();
+//! let note = NoteNumber::new(60).unwrap();
+//! output.send_channel_voice(channel, &Message::note_on(note, U7::new(100).unwrap()))?;
+//! output.close()?;
+//! # Ok(())
+//! # }
+//! # #[cfg(not(windows))]
+//! # fn main() {}
+//! ```
+//!
+//! # Features
+//!
+//! - `synth-tests`: the test suite that opens the GS Wavetable Synth, which needs an audio
+//!   endpoint. Off by default.
+//!
+//! [`midiInStart`]: https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-midiinstart
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]

@@ -25,23 +25,13 @@
 //! `libasound2-dev` the runner has. A `panic!` here would break the build for
 //! every such machine over a feature they may not use, so an old (or absent)
 //! alsa-lib emits a `cargo::warning` and emits no metadata, and the dependent compiles the
-//! same empty stub Windows gets: zero endpoints, and `Error::Unsupported` naming the reason.
+//! same empty stub it gets on other targets.
 //!
 //! Deliberately **not** `dlopen` + weak symbols. That would turn a build-time
 //! diagnosis into a runtime NULL deref on the MIDI thread.
 
-use std::process::Command;
-
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    for var in [
-        "PKG_CONFIG_PATH",
-        "PKG_CONFIG_SYSROOT_DIR",
-        "PKG_CONFIG_LIBDIR",
-        "PKG_CONFIG_ALLOW_CROSS",
-    ] {
-        println!("cargo::rerun-if-env-changed={var}");
-    }
     // This crate's own gate: the externs exist only when the probe succeeded,
     // so a missing alsa-lib means absent symbols, not a link error.
     println!("cargo::rustc-check-cfg=cfg(alsa_ump)");
@@ -49,15 +39,21 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
         return;
     }
-    let Some(version) = alsa_version() else {
-        println!(
-            "cargo::warning=alsa-lib not found via pkg-config; building without the Linux \
-             MIDI backend. Install libasound2-dev >= 1.2.10 for native UMP."
-        );
-        return;
+    // `cargo_metadata(false)`: the link directives are printed below, only for a version that has
+    // the UMP API. The crate reads `PKG_CONFIG_*` and refuses a cross build with no sysroot.
+    let library = match pkg_config::Config::new().cargo_metadata(false).probe("alsa") {
+        Ok(library) => library,
+        Err(err) => {
+            println!(
+                "cargo::warning=alsa-lib not found via pkg-config ({err}); building without the \
+                 Linux MIDI backend. Install libasound2-dev >= 1.2.10 for native UMP."
+            );
+            return;
+        }
     };
+    let version = library.version.as_str();
 
-    let Some((major, minor, patch)) = parse_version(&version) else {
+    let Some((major, minor, patch)) = parse_version(version) else {
         println!("cargo::warning=could not parse alsa-lib version {version:?}; assuming too old");
         return;
     };
@@ -65,16 +61,17 @@ fn main() {
     if (major, minor, patch) < (1, 2, 10) {
         println!(
             "cargo::warning=alsa-lib {version} is older than 1.2.10, which is where the UMP \
-             sequencer API landed; building without the Linux MIDI backend. MIDI files and \
-             the software MIDI bus are unaffected."
+             sequencer API landed; building without the Linux MIDI backend."
         );
         return;
     }
 
     println!("cargo::rustc-cfg=alsa_ump");
-    println!("cargo::rustc-link-lib=asound");
-    if let Some(dir) = pkg_config_var("libdir") {
-        println!("cargo::rustc-link-search=native={dir}");
+    for dir in &library.link_paths {
+        println!("cargo::rustc-link-search=native={}", dir.display());
+    }
+    for lib in &library.libs {
+        println!("cargo::rustc-link-lib={lib}");
     }
     println!("cargo::metadata=alsa_ump=1");
 
@@ -84,27 +81,10 @@ fn main() {
     } else {
         println!(
             "cargo::warning=alsa-lib {version} has the UMP sequencer API but not \
-             snd_seq_create_ump_endpoint (1.2.13+); tutti can use MIDI endpoints but not \
-             publish its own."
+             snd_seq_create_ump_endpoint (1.2.13+); MIDI endpoints can be used but not \
+             published."
         );
     }
-}
-
-fn alsa_version() -> Option<String> {
-    pkg_config_output(&["--modversion", "alsa"])
-}
-
-fn pkg_config_var(var: &str) -> Option<String> {
-    pkg_config_output(&[&format!("--variable={var}"), "alsa"])
-}
-
-fn pkg_config_output(args: &[&str]) -> Option<String> {
-    let out = Command::new("pkg-config").args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (!s.is_empty()).then_some(s)
 }
 
 /// `"1.2.14"` → `(1, 2, 14)`. A missing patch reads as 0, which is right:

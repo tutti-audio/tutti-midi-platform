@@ -46,10 +46,11 @@ mod call {
     use crate::error::{Error, Operation, check, last_os};
     use crate::ports::OutputPort;
 
-    /// An open MIDI output: winmm's `HMIDIOUT`, from `midiOutOpen`. Dropping it silences the port (which returns a queued SysEx
+    /// An open MIDI output: winmm's `HMIDIOUT`, from `midiOutOpen`. [`close`](Self::close)
+    /// or dropping it silences the port (which returns a queued SysEx
     /// message), frees the message and closes the port, except when the driver does
     /// not give a header back (see [`long`](Self::long)): the port is then silenced
-    /// and left open.
+    /// and left open. Only `close` reports a failure.
     pub struct Output {
         handle: HMIDIOUT,
         /// The auto-reset event the driver sets when it finishes a buffer
@@ -58,9 +59,10 @@ mod call {
         done: HANDLE,
         /// The System Exclusive message the driver has not yet returned.
         pending: Option<Pending>,
-        /// Set when a SysEx send left its header and bytes with the driver for
-        /// good: the port is then reset on drop but never closed.
-        leaked: bool,
+        /// The code of the `midiOutUnprepareHeader` that left a SysEx header and its
+        /// bytes with the driver for good: the port is then reset on drop but never
+        /// closed.
+        leaked: Option<u32>,
     }
 
     const HEADER_SIZE: u32 = size_of::<MIDIHDR>() as u32;
@@ -115,7 +117,7 @@ mod call {
                 handle: self.handle,
                 done: self.done,
                 pending: None,
-                leaked: false,
+                leaked: None,
             };
             std::mem::forget(self);
             out
@@ -280,7 +282,7 @@ mod call {
             } else {
                 // The driver may still read the header and the bytes: they are
                 // never freed.
-                self.leaked = true;
+                self.leaked = Some(code);
             }
             sent
         }
@@ -314,7 +316,7 @@ mod call {
                     // The driver may still read the header and the bytes: they are
                     // never freed.
                     self.pending = None;
-                    self.leaked = true;
+                    self.leaked = Some(other);
                     check(Operation::MidiOutUnprepareHeader, other).map(|()| false)
                 }
             }
@@ -330,11 +332,37 @@ mod call {
         }
     }
 
-    impl Drop for Output {
-        fn drop(&mut self) {
+    impl Output {
+        /// Silences and closes the port: `midiOutReset` (which returns a queued SysEx
+        /// message), the message's unprepare, then `midiOutClose`, the shape of
+        /// [`Input::close`](crate::Input::close) and std's `File::sync_all`: an explicit
+        /// call that tells what went wrong. It does not wait for the driver.
+        ///
+        /// Each step is tried even when an earlier one failed, and the first failure
+        /// is returned. A close that fails leaves the port open: Microsoft's
+        /// `midiOutClose` page says "If there are output buffers that have been sent
+        /// by using the midiOutLongMsg function and have not been returned to the
+        /// application, the close operation will fail", and the reset returns them.
+        /// The output is gone either way; a port left open (and the event the driver
+        /// may still set) stays for the life of the process.
+        ///
+        /// # Errors
+        ///
+        /// `midiOutReset`'s, `midiOutUnprepareHeader`'s (the SysEx message then stays
+        /// allocated and the port open) or `midiOutClose`'s.
+        pub fn close(self) -> Result<(), Error> {
+            // `finish` is all `Drop` does, so the drop is skipped.
+            let mut output = std::mem::ManuallyDrop::new(self);
+            output.finish()
+        }
+
+        /// Resets, frees the queued SysEx message and closes the port.
+        fn finish(&mut self) -> Result<(), Error> {
             // SAFETY: `handle` is the open output, reset (all notes off); the reset
             // returns every buffer the driver holds.
-            unsafe { midiOutReset(self.handle) };
+            let first = check(Operation::MidiOutReset, unsafe {
+                midiOutReset(self.handle)
+            });
             if let Some(pending) = self.pending.take() {
                 // SAFETY: `pending` is the header prepared by the last send, with
                 // its bytes, still allocated.
@@ -345,23 +373,34 @@ mod call {
                     // allocation.
                     unsafe { pending.free() };
                 } else {
-                    self.leaked = true;
+                    self.leaked = Some(code);
                 }
             }
-            if self.leaked {
+            if let Some(code) = self.leaked {
                 // The driver may still hold a header that a send leaked; the port
                 // stays open so that header is never closed under it.
-                return;
+                return first.and(check(Operation::MidiOutUnprepareHeader, code));
             }
             // SAFETY: `handle` is the open output, closed once. The event is closed
             // only after a successful close, once, when the driver has no port to set
             // it for; after a failed close the port may still be open and the event
             // is left open.
-            unsafe {
-                if midiOutClose(self.handle) == 0 {
-                    CloseHandle(self.done);
-                }
+            let code = unsafe { midiOutClose(self.handle) };
+            if code == 0 {
+                // SAFETY: the port is closed, so the driver has nothing to set the
+                // event for; closed once.
+                unsafe { CloseHandle(self.done) };
             }
+            first.and(check(Operation::MidiOutClose, code))
+        }
+    }
+
+    impl Drop for Output {
+        /// Resets, frees the queued message and closes the port without waiting; a
+        /// failure has nowhere to go, so a port that stays open stays. Use
+        /// [`close`](Self::close) to learn of one.
+        fn drop(&mut self) {
+            let _ = self.finish();
         }
     }
 }

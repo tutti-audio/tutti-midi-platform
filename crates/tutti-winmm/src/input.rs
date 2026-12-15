@@ -497,7 +497,9 @@ mod call {
         /// [`Error::CloseInHandler`] when called inside the handler (the input is
         /// then left to a drop, which leaks it); [`Error::HandlerBusy`] when a
         /// callback has not returned within the timeout (the port stays open);
-        /// [`Error::Os`] with `midiInClose`'s code when the close fails, or
+        /// [`Error::Os`] with the code of the first of `midiInReset`,
+        /// `midiInUnprepareHeader` and `midiInClose` that failed (the close
+        /// is still tried), or
         /// `SetEvent`'s when the worker could not be woken (the port stays open);
         /// [`Error::CloseNotConfirmed`] when the driver sent no `MIM_CLOSE` within the
         /// timeout.
@@ -581,7 +583,7 @@ mod call {
             let mut mim_close_wait = mim_close_wait;
             loop {
                 match mim_close_wait.poll(origin.elapsed()) {
-                    MimClosePoll::Received => return Ok(()),
+                    MimClosePoll::Received => return failed.map_or(Ok(()), Err),
                     MimClosePoll::Pending(again) => {
                         mim_close_wait = again;
                         std::thread::sleep(CLOSE_POLL);
@@ -590,7 +592,7 @@ mod call {
                         // The port is closed but the driver has not said it holds
                         // nothing of the buffers: the allocation is kept.
                         drop(leaked);
-                        return Err(Error::CloseNotConfirmed);
+                        return Err(failed.unwrap_or(Error::CloseNotConfirmed));
                     }
                 }
             }
@@ -609,19 +611,23 @@ mod call {
     }
 
     impl Input {
-        /// Resets and closes the port, once no callback is inside. `midiInClose`'s
-        /// failure is left in `failed`.
+        /// Resets and closes the port, once no callback is inside. The first failure
+        /// of `midiInReset`, `midiInUnprepareHeader` or `midiInClose` is left in
+        /// `failed`; `true` when winmm holds nothing of the buffers.
         fn reset_and_close(&self, closed: &Slot<Shared>, failed: &mut Option<Error>) -> bool {
             // `NoCallbacks::reset_and_close` skips this closure after a driver `MIM_CLOSE`: the
             // handle is then invalid (Microsoft's `MIM_CLOSE` page) and the state is
             // leaked.
             // SAFETY: `handle` is the open input. A reset stops recording and
             // returns every queued buffer to its owner.
-            unsafe { midiInReset(self.handle) };
+            let code = unsafe { midiInReset(self.handle) };
+            note(failed, Operation::MidiInReset, code);
             for buffer in &closed.buffers {
                 // SAFETY: the header was prepared by `open`; a header that was
                 // never prepared is accepted, and one still queued is refused.
-                unsafe { midiInUnprepareHeader(self.handle, buffer.header(), header_size()) };
+                let code =
+                    unsafe { midiInUnprepareHeader(self.handle, buffer.header(), header_size()) };
+                note(failed, Operation::MidiInUnprepareHeader, code);
             }
             // SAFETY: `handle` is the open input, closed once.
             let code = unsafe { midiInClose(self.handle) };
@@ -632,10 +638,21 @@ mod call {
                 Ok(()) => true,
                 Err(_) if code == MMSYSERR_INVALHANDLE => true,
                 Err(error) => {
-                    *failed = Some(error);
+                    failed.get_or_insert(error);
                     false
                 }
             }
+        }
+    }
+
+    /// Keeps the first failure of the close in `failed`. A port already gone
+    /// (`MMSYSERR_INVALHANDLE`, the device was removed) is not one.
+    fn note(failed: &mut Option<Error>, operation: Operation, code: u32) {
+        if code == MMSYSERR_INVALHANDLE {
+            return;
+        }
+        if let Err(error) = check(operation, code) {
+            failed.get_or_insert(error);
         }
     }
 

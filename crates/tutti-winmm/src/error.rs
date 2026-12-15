@@ -17,6 +17,10 @@ pub enum Operation {
     MidiInAddBuffer,
     /// `midiInStart`.
     MidiInStart,
+    /// `midiInReset`.
+    MidiInReset,
+    /// `midiInUnprepareHeader`.
+    MidiInUnprepareHeader,
     /// `midiInClose`.
     MidiInClose,
     /// `midiInGetDevCaps`.
@@ -31,6 +35,10 @@ pub enum Operation {
     MidiOutPrepareHeader,
     /// `midiOutUnprepareHeader`.
     MidiOutUnprepareHeader,
+    /// `midiOutReset`.
+    MidiOutReset,
+    /// `midiOutClose`.
+    MidiOutClose,
     /// `midiOutGetDevCaps`.
     MidiOutGetDevCaps,
     /// `CreateEventW`.
@@ -49,6 +57,8 @@ impl Operation {
             Self::MidiInPrepareHeader => "midiInPrepareHeader",
             Self::MidiInAddBuffer => "midiInAddBuffer",
             Self::MidiInStart => "midiInStart",
+            Self::MidiInReset => "midiInReset",
+            Self::MidiInUnprepareHeader => "midiInUnprepareHeader",
             Self::MidiInClose => "midiInClose",
             Self::MidiInGetDevCaps => "midiInGetDevCaps",
             Self::MidiOutOpen => "midiOutOpen",
@@ -56,6 +66,8 @@ impl Operation {
             Self::MidiOutLongMsg => "midiOutLongMsg",
             Self::MidiOutPrepareHeader => "midiOutPrepareHeader",
             Self::MidiOutUnprepareHeader => "midiOutUnprepareHeader",
+            Self::MidiOutReset => "midiOutReset",
+            Self::MidiOutClose => "midiOutClose",
             Self::MidiOutGetDevCaps => "midiOutGetDevCaps",
             Self::CreateEvent => "CreateEventW",
             Self::SetEvent => "SetEvent",

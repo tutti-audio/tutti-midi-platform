@@ -64,3 +64,19 @@ fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
         // as allocated.
     }
 }
+
+/// `close` resets and closes the port and says `Ok`; the port is then free to
+/// open again (an open port is refused with `MMSYSERR_ALLOCATED`), including with
+/// a System Exclusive message still queued, which the reset returns.
+#[test]
+fn close_returns_ok_with_a_sysex_queued_and_the_port_opens_again() {
+    let port = synth();
+    for round in 0..2 {
+        let mut out = Output::open(&port)
+            .unwrap_or_else(|e| panic!("the synth opens in round {round}: {e:?}"));
+        let reset = GS_RESET.map(|byte| U7::new(byte).expect("a 7-bit byte"));
+        out.long(&reset).expect("the GS reset is queued whole");
+        out.close()
+            .unwrap_or_else(|e| panic!("close in round {round}: {e:?}"));
+    }
+}

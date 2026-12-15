@@ -38,6 +38,10 @@ pub struct Session {
 impl Session {
     /// Creates a session named `name` with the service.
     ///
+    /// It does not start the service: call [`ensure_service_available`] first when it may be
+    /// stopped. The first call into the API on a thread that has not initialised COM joins
+    /// the process's multithreaded apartment.
+    ///
     /// # Errors
     ///
     /// `Error::ApiMissing` when the API is not present, `Error::Os` when a read fails,

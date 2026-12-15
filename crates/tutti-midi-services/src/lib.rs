@@ -1,46 +1,72 @@
-#![doc = include_str!("../README.md")]
-//! Safe bindings to the Windows MIDI Services API. Every `unsafe` call into
-//! `Windows.Devices.Midi2` lives here, behind safe handles; the code above is free of
-//! `unsafe` and holds the logic.
+//! Safe bindings to Windows MIDI Services, the `Windows.Devices.Midi2` WinRT API: listing
+//! MIDI endpoints, watching them come and go, and sending and receiving UMP through a
+//! connection.
 //!
-//! The crate takes and returns `tutti-ump`'s `Ump` for a message and the service's own
-//! ticks for a time: the service carries UMP words as they are, and its timestamps are
-//! `QueryPerformanceCounter` ticks, whose rate is `Session::timestamp_frequency`. Pairing them
-//! with another clock is the caller's.
+//! The crate is empty off Windows, except for the parts that make no OS call: the timestamp
+//! arithmetic (`TimestampFrequency`) and the reading of an endpoint's Endpoint Info and
+//! Function Block Info numbers. Every `unsafe` call into the API is inside the crate, behind
+//! safe handles; the bindings are generated from the API's metadata.
 //!
-//! The OS API is `Windows.Devices.Midi2` (Windows MIDI Services). Its units are UMP words
-//! and `QueryPerformanceCounter` ticks. The API calls back on a thread it owns, not the
-//! caller's: the message handler of a `Connection` ("a thread to process messages", in
-//! Microsoft's words, one per connection) and the change handler of an `EndpointDeviceWatcher`
-//! each run one call at a time, because the API waits for a handler to finish before it
-//! calls it again. Which thread a call runs on is the API's to choose and may differ from
-//! one call to the next. The crate starts no thread.
+//! # Units
 //!
-//! Off Windows only the OS-free parts build, for their tests: the timestamp arithmetic
-//! (`clock.rs`) and the reading of an endpoint's Endpoint Info and Function Block Info numbers (`endpoint_info.rs`).
+//! A message is a `tutti_ump::Ump`: the service carries UMP words as they are. A time is the
+//! service's own tick, `QueryPerformanceCounter`'s, whose rate is
+//! `Session::timestamp_frequency` and which `TimestampFrequency` converts to and from
+//! nanoseconds. Pairing them with another clock is the caller's.
 //!
-//! ## What is here
+//! # Threads
 //!
-//! | | |
-//! |---|---|
-//! | `ensure_service_available` | starts the MIDI service if it is stopped and answers whether it is running: `Error::ServiceUnavailable` when it is not, `Error::ApiMissing` when the API itself is not present |
-//! | `endpoints`, `Endpoint`, `Loopback` | the endpoints the service lists now with their device id and name, which of the two diagnostic loopback endpoints (A, B) one is, and what each declares (`Endpoint::info`) |
-//! | `EndpointInfo`, `FunctionBlockInfo` | what an endpoint declares, as its Endpoint Info Notification and Function Block Info Notifications (M2-104) report it: its Endpoint Info, its Function Blocks and the protocol the service and the endpoint agreed on, read as `tutti-ump`'s fields; a number outside a field's table is kept as the reserved raw |
-//! | `Session` | the app's session with the service, closed by `close` or by dropping it |
-//! | `Connection` | the service's `MidiEndpointConnection`, one object that both receives and sends, so one type: an open connection to an endpoint, made by `Session::connect` (or `Session::connect_send_only`, which registers no handler; `connect_with` and `connect_send_only_with` take `ConnectionSettings` (`AutoReconnect`) and report `EndpointDeviceEvent`s, the endpoint device's disconnect and reconnect): `send` a `Ump` now or at a timestamp in ticks (`send_all` a run of them, split between whole messages at `max_words_per_transmission`), and a callback that receives each `Ump` with its timestamp, or the `Error` that kept a message from being read, on a thread the API owns; `close` (which takes the connection and reports how it went), or dropping it, removes the handler and disconnects it, and a connection its session or the service closed refuses a send with `Error::Closed` |
-//! | `EndpointDeviceWatcher`, `Notification` | the service's `MidiEndpointDeviceWatcher` and the device changes it reports: each endpoint added, removed or updated and the end of the first pass of finding them (`EnumerationCompleted`), on a thread the API owns, and the watcher stopping on its own as an `Error`; dropping it removes its handlers and stops it |
-//! | `Error`, `Operation` | the named causes, with `Error::raw_os_error` giving the `HRESULT`: the API missing, the service unavailable, a call (an `Operation`, named by the WinRT member) that failed or was refused, a closed connection, a full buffer, a time that is not a timestamp or is further ahead than the service schedules, a message that is not whole, a watcher that stopped |
+//! The crate starts no thread. The API calls back on a thread it owns: the message handler of a
+//! `Connection` ("a thread to process messages", in Microsoft's words, one per connection) and
+//! the change handler of an `EndpointDeviceWatcher` each run one call at a time, because the API
+//! waits for a handler to finish before it calls it again. Which thread a call runs on is the
+//! API's to choose and may differ from one call to the next.
 //!
-//! The bindings in `sys.rs` are generated from the API's metadata by
-//! `regenerate-bindings.sh`. Each `unsafe` block here carries one `// SAFETY:`
-//! argument where it is introduced; `undocumented_unsafe_blocks` and `missing_safety_doc`
-//! are denied.
+//! The first call into the API on a thread that has not initialised COM joins the process's
+//! multithreaded apartment (`windows-core` calls `CoIncrementMTAUsage`).
 //!
-//! ## Features
+//! # What is here
 //!
-//! - `services-tests`: the suites that open the diagnostic loopback endpoints. They need
-//!   the MIDI service running and `Windows.Devices.Midi2.dll` beside the test binaries.
-//!   Off by default.
+//! - `ensure_service_available` starts the MIDI service if it is stopped and says whether it
+//!   is running.
+//! - `endpoints` lists the endpoints the service reports, as `Endpoint`s with what each
+//!   declares (`EndpointInfo` and `FunctionBlockInfo`).
+//! - `Session` is the app's session with the service. `Session::connect` opens a
+//!   `Connection` to an endpoint, which sends and receives UMP.
+//! - `EndpointDeviceWatcher` reports the endpoints added, removed and updated as
+//!   `Notification`s.
+//! - `Error` names the cause, and `Operation` the WinRT member that failed.
+//!
+//! # Examples
+//!
+//! Opening a connection to the first endpoint, receiving from it and sending a Note On:
+//!
+//! ```no_run
+//! # #[cfg(windows)]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use tutti_midi_services::{Session, endpoints, ensure_service_available};
+//! use tutti_ump::Ump;
+//!
+//! ensure_service_available()?;
+//! let session = Session::create("example")?;
+//! let Some(endpoint) = endpoints()?.into_iter().next() else {
+//!     return Ok(());
+//! };
+//! let connection = session.connect(&endpoint.id, |message| println!("{message:?}"))?;
+//! connection.send(None, &Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]))?;
+//! connection.close()?;
+//! session.close()?;
+//! # Ok(())
+//! # }
+//! # #[cfg(not(windows))]
+//! # fn main() {}
+//! ```
+//!
+//! # Features
+//!
+//! - `services-tests`: the test suites that open the diagnostic loopback endpoints. They need
+//!   the MIDI service running and `Windows.Devices.Midi2.dll` beside the test binaries. Off by
+//!   default.
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -55,7 +81,7 @@
     clippy::all,
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc,
-    reason = "generated by `regenerate-bindings.sh`"
+    reason = "generated by windows-bindgen"
 )]
 mod sys;
 

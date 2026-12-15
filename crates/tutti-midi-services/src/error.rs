@@ -89,10 +89,16 @@ impl Error {
 /// call of `Windows.Devices.Midi2` it came from. A variant is named for its member, with the
 /// class added where the member's name alone is not one WinRT member's
 /// (`MidiSessionCreate` is `MidiSession.Create`).
+///
+/// A variant named for an event (`Added`) is the registration of its handler, and the one
+/// named `Remove` and the event (`RemoveAdded`) is its removal; `Display` adds
+/// `(registering the handler)` or `(removing the handler)` to the event's name.
+/// `EventArguments` and `MessageArguments` are not members of the API: they are the reads of
+/// the arguments an event handler is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Operation {
-    /// `MidiEndpointDeviceWatcher.Added` (registering the handler).
+    /// `MidiEndpointDeviceWatcher.Added`, registering the handler.
     Added,
     /// `MidiEndpointDeviceInformationAddedEventArgs.AddedDevice`.
     AddedDevice,
@@ -110,13 +116,13 @@ pub enum Operation {
     Direction,
     /// `MidiSession.DisconnectEndpointConnection`.
     DisconnectEndpointConnection,
-    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected` (registering the handler).
+    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected`, registering the handler.
     EndpointDeviceDisconnected,
-    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected` (registering the handler).
+    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected`, registering the handler.
     EndpointDeviceReconnected,
     /// `MidiEndpointDeviceInformation.EndpointDeviceId`.
     EndpointDeviceId,
-    /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (registering the handler).
+    /// `MidiEndpointDeviceWatcher.EnumerationCompleted`, registering the handler.
     EnumerationCompleted,
     /// `MidiApi.EnsureServiceAvailable`.
     EnsureServiceAvailable,
@@ -152,7 +158,7 @@ pub enum Operation {
     MaxSystemExclusive8Streams,
     /// The arguments of the `MidiEndpointConnection.MessageReceived` handler.
     MessageArguments,
-    /// `MidiEndpointConnection.MessageReceived` (registering the handler).
+    /// `MidiEndpointConnection.MessageReceived`, registering the handler.
     MessageReceived,
     /// `MidiFunctionBlock.MidiCIMessageVersionFormat`.
     MidiCIMessageVersionFormat,
@@ -174,23 +180,23 @@ pub enum Operation {
     Protocol,
     /// `QueryInterface`.
     QueryInterface,
-    /// `MidiEndpointDeviceWatcher.Removed` (registering the handler).
+    /// `MidiEndpointDeviceWatcher.Removed`, registering the handler.
     Removed,
-    /// `MidiEndpointDeviceWatcher.Added` (removing the handler).
+    /// `MidiEndpointDeviceWatcher.Added`, removing the handler.
     RemoveAdded,
-    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected` (removing the handler).
+    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected`, removing the handler.
     RemoveEndpointDeviceDisconnected,
-    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected` (removing the handler).
+    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected`, removing the handler.
     RemoveEndpointDeviceReconnected,
-    /// `MidiEndpointConnection.MessageReceived` (removing the handler).
+    /// `MidiEndpointConnection.MessageReceived`, removing the handler.
     RemoveMessageReceived,
-    /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (removing the handler).
+    /// `MidiEndpointDeviceWatcher.EnumerationCompleted`, removing the handler.
     RemoveEnumerationCompleted,
-    /// `MidiEndpointDeviceWatcher.Removed` (removing the handler).
+    /// `MidiEndpointDeviceWatcher.Removed`, removing the handler.
     RemoveRemoved,
-    /// `MidiEndpointDeviceWatcher.Stopped` (removing the handler).
+    /// `MidiEndpointDeviceWatcher.Stopped`, removing the handler.
     RemoveStopped,
-    /// `MidiEndpointDeviceWatcher.Updated` (removing the handler).
+    /// `MidiEndpointDeviceWatcher.Updated`, removing the handler.
     RemoveUpdated,
     /// `MidiEndpointDeviceInformationRemovedEventArgs.RemovedDevice`.
     RemovedDevice,
@@ -208,7 +214,7 @@ pub enum Operation {
     Start,
     /// `MidiEndpointDeviceWatcher.Stop`.
     Stop,
-    /// `MidiEndpointDeviceWatcher.Stopped` (registering the handler).
+    /// `MidiEndpointDeviceWatcher.Stopped`, registering the handler.
     Stopped,
     /// `MidiDeclaredEndpointInfo.SupportsMidi10Protocol`.
     SupportsMidi10Protocol,
@@ -228,7 +234,7 @@ pub enum Operation {
     TimestampFrequency,
     /// `MidiFunctionBlock.UIHint`.
     UIHint,
-    /// `MidiEndpointDeviceWatcher.Updated` (registering the handler).
+    /// `MidiEndpointDeviceWatcher.Updated`, registering the handler.
     Updated,
     /// `MidiEndpointDeviceInformationUpdatedEventArgs.UpdatedDevice`.
     UpdatedDevice,

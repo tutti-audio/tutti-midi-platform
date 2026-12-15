@@ -163,14 +163,14 @@ mod coremidi {
         /// How many packets ended inside a message, whose tail was dropped.
         #[must_use]
         pub fn truncated_packets(&self) -> u64 {
-            self.receiver.truncated_packets()
+            self.receiver.counts().truncated_packets()
         }
 
         /// Whether the callback panicked. The panic was contained, and the callback
         /// is not called again.
         #[must_use]
         pub fn panicked(&self) -> bool {
-            self.receiver.panicked()
+            self.receiver.counts().panicked()
         }
     }
 
@@ -247,7 +247,7 @@ mod coremidi {
     /// Dropping it from inside its own callback deadlocks, since the callback holds that
     /// lock.
     pub(crate) struct Receiver {
-        callback: Arc<Callback>,
+        counts: Counts,
         // Our reference to the block; CoreMIDI holds its own copy once the call that
         // creates the endpoint or port has succeeded.
         block: ReceiveBlock,
@@ -267,12 +267,13 @@ mod coremidi {
     pub(crate) struct Counts(Arc<Callback>);
 
     impl Counts {
-        /// As [`Receiver::truncated`].
+        /// How many packets ended inside a message, whose tail was dropped.
         pub(crate) fn truncated_packets(&self) -> u64 {
             self.0.truncated.load(Ordering::Relaxed)
         }
 
-        /// As [`Receiver::panicked`].
+        /// Whether the callback panicked: the delivery then ended, and no later list
+        /// reaches it.
         pub(crate) fn panicked(&self) -> bool {
             self.0.fuse.is_blown()
         }
@@ -321,7 +322,7 @@ mod coremidi {
                 });
             });
             Self {
-                callback,
+                counts: Counts(callback),
                 block,
                 handed_over: false,
             }
@@ -341,26 +342,15 @@ mod coremidi {
             RcBlock::as_ptr(&self.block).cast::<c_void>() as MIDIReceiveBlock
         }
 
-        /// A handle on this receiver's counters that outlives it.
-        pub(crate) fn counts(&self) -> Counts {
-            Counts(Arc::clone(&self.callback))
-        }
-
-        /// How many packets ended inside a message, whose tail was dropped.
-        pub(crate) fn truncated_packets(&self) -> u64 {
-            self.callback.truncated.load(Ordering::Relaxed)
-        }
-
-        /// Whether the callback panicked: the delivery then ended, and no later list
-        /// reaches it.
-        pub(crate) fn panicked(&self) -> bool {
-            self.callback.fuse.is_blown()
+        /// This receiver's counters; a clone outlives it.
+        pub(crate) fn counts(&self) -> &Counts {
+            &self.counts
         }
     }
 
     impl Drop for Receiver {
         fn drop(&mut self) {
-            let taken = self.callback.on_event.lock().take();
+            let taken = self.counts.0.on_event.lock().take();
             drop(taken);
             // One retained reference to the block is leaked once CoreMIDI held it, and
             // with it the block's clone of the callback: `MIDIServices.h` does not say
@@ -609,12 +599,12 @@ mod coremidi {
         #[test]
         fn a_receiver_leaks_its_block_only_once_coremidi_held_it() {
             let failed = Receiver::new(|_| {});
-            let counts = failed.counts();
+            let counts = failed.counts().clone();
             drop(failed);
             assert_eq!(Arc::strong_count(&counts.0), 1, "nothing is left behind");
             let mut made = Receiver::new(|_| {});
             made.handed_over();
-            let counts = made.counts();
+            let counts = made.counts().clone();
             drop(made);
             assert_eq!(
                 Arc::strong_count(&counts.0),
@@ -635,13 +625,12 @@ mod coremidi {
                     panic!("the callback failed");
                 }
             });
-            assert!(!receiver.panicked());
+            assert!(!receiver.counts().panicked());
             for _ in 0..2 {
                 receiver
                     .block
                     .call((std::ptr::null::<c_void>(), std::ptr::null_mut::<c_void>()));
             }
-            assert!(receiver.panicked());
             assert!(receiver.counts().panicked());
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         }

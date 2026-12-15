@@ -764,14 +764,14 @@ mod coremidi {
         /// How many packets ended inside a message, whose tail was dropped.
         #[must_use]
         pub fn truncated_packets(&self) -> u64 {
-            self.receiver.truncated_packets()
+            self.receiver.counts().truncated_packets()
         }
 
         /// Whether the callback panicked. The panic was contained, and the callback
         /// is not called again.
         #[must_use]
         pub fn panicked(&self) -> bool {
-            self.receiver.panicked()
+            self.receiver.counts().panicked()
         }
     }
 
@@ -970,7 +970,7 @@ mod coremidi {
                 endpoint: ManuallyDrop::new(endpoint),
                 protocol,
                 live: Arc::new(RwLock::new(true)),
-                counts: receiver.counts(),
+                counts: receiver.counts().clone(),
                 _main: main,
                 _receiver: receiver,
             })

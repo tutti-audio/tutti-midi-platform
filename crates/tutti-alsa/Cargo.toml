@@ -28,6 +28,9 @@ thiserror = { workspace = true, features = ["std"] }
 tutti-midi1 = { workspace = true }
 tutti-ump = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["event"] }
+
 [build-dependencies]
 pkg-config = "0.3"
 

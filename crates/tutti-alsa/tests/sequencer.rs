@@ -13,6 +13,8 @@
 
 use std::time::Duration;
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
 use tutti_alsa::{
     Address, Client, ClientId, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, Notification,
     PortCaps, PortId, PortInfo, PortType, Queue, UmpVersion,
@@ -253,6 +255,37 @@ fn a_legacy_channel_voice_message_is_a_midi_1_ump_packet() {
             .expect("a send");
         assert_eq!(pair.next_ump().words(), [word], "{message:?}");
     }
+}
+
+/// A descriptor of `input_descriptors` is readable once a peer has sent, and not before.
+#[test]
+fn an_input_descriptor_is_readable_when_a_peer_sends() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    let ready = |client: &Client, timeout: Duration| {
+        let descriptors = client.input_descriptors().expect("the descriptors");
+        assert!(!descriptors.is_empty(), "no descriptor");
+        let mut polls: Vec<_> = descriptors
+            .iter()
+            .map(|fd| PollFd::new(fd, PollFlags::IN))
+            .collect();
+        let timeout = Timespec::try_from(timeout).expect("a timeout");
+        poll(&mut polls, Some(&timeout)).expect("poll") > 0
+            && polls.iter().any(|p| p.revents().contains(PollFlags::IN))
+    };
+    // The kernel's notices of the new subscriptions are read first.
+    while pair.ump.read_event().expect("a read").is_some() {}
+    assert!(!ready(&pair.ump, Duration::ZERO), "readable before a send");
+    pair.legacy
+        .send_channel_voice(
+            pair.legacy_port,
+            channel(0),
+            &Voice::NoteOn {
+                note: key(60),
+                velocity: u7(100),
+            },
+        )
+        .expect("a send");
+    assert!(ready(&pair.ump, HANG_GUARD), "not readable after a send");
 }
 
 /// A system message a legacy client sends is the type 1 packet of 7.6.

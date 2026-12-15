@@ -19,7 +19,7 @@
 //!
 //! The sequencer calls back on no thread, and the crate starts none. A `Client` is `Send` and
 //! not `Sync`, and it is non-blocking: `Client::read_event` answers `None` when nothing
-//! is queued, and a caller waits with `poll(2)` on `Client::poll_descriptors`.
+//! is queued, and a caller waits with `poll(2)` on `Client::input_descriptors`.
 //!
 //! # What is here
 //!

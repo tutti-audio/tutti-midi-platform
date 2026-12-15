@@ -2,6 +2,7 @@
 //! descriptors.
 
 use std::ffi::CString;
+use std::os::fd::BorrowedFd;
 use std::os::raw::c_uint;
 
 use crate::error::{Error, Operation, check};
@@ -262,6 +263,49 @@ impl Client {
         };
         check(rc, Operation::PollDescriptors)?;
         Ok(polls)
+    }
+
+    /// The client's input descriptors (`snd_seq_poll_descriptors` for `POLLIN`), borrowed
+    /// from the client.
+    ///
+    /// A descriptor is readable when [`read_event`](Self::read_event) has something to
+    /// read. The borrow ends before the client drops, which closes them, so a safe
+    /// `poll(2)` wrapper can take them. [`poll_descriptors`](Self::poll_descriptors)
+    /// answers the same descriptors as `pollfd`s, which
+    /// [`poll_descriptors_revents`](Self::poll_descriptors_revents) needs after a poll.
+    ///
+    /// # Errors
+    ///
+    /// The code of the descriptor query that failed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use rustix::event::{PollFd, PollFlags, poll};
+    /// use tutti_alsa::{Client, UmpVersion};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = Client::open("example", UmpVersion::Midi2)?;
+    /// let descriptors = client.input_descriptors()?;
+    /// let mut polls: Vec<_> = descriptors
+    ///     .iter()
+    ///     .map(|fd| PollFd::new(fd, PollFlags::IN))
+    ///     .collect();
+    /// poll(&mut polls, None)?;
+    /// while let Some(event) = client.read_event()? {
+    ///     println!("{event:?}");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn input_descriptors(&self) -> Result<Vec<BorrowedFd<'_>>, Error> {
+        let polls = self.poll_descriptors()?;
+        Ok(polls
+            .iter()
+            // SAFETY: alsa-lib gave each descriptor and keeps it open until the client
+            // closes in `Drop`, which the `&self` borrow outlasts.
+            .map(|poll| unsafe { BorrowedFd::borrow_raw(poll.fd) })
+            .collect())
     }
 
     /// The events a `poll(2)` on [`poll_descriptors`](Self::poll_descriptors) returned

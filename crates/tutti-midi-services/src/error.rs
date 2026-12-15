@@ -468,6 +468,53 @@ mod tests {
         );
     }
 
+    /// Only the errors that carry an `HRESULT` answer `raw_os_error`; the checks the binding
+    /// makes itself (every other variant) have none.
+    #[test]
+    fn only_an_error_with_an_hresult_has_a_raw_os_error() {
+        assert_eq!(
+            Error::ApiMissing { code: -2147221164 }.raw_os_error(),
+            Some(-2147221164)
+        );
+        assert_eq!(
+            Error::Os {
+                operation: Operation::Open,
+                code: -2147024891,
+            }
+            .raw_os_error(),
+            Some(-2147024891)
+        );
+        for error in [
+            Error::ServiceUnavailable,
+            Error::Refused {
+                operation: Operation::Open,
+            },
+            Error::Closed,
+            Error::BufferFull,
+            Error::ZeroClockFrequency,
+            Error::TimestampOutOfRange,
+            Error::NotAMessage { words: 5 },
+            Error::WatcherStopped,
+            Error::TransmissionWordCountExceeded,
+            Error::MessageRefused { bits: 0x40 },
+        ] {
+            assert_eq!(error.raw_os_error(), None, "{error}");
+        }
+    }
+
+    /// A failed WinRT call becomes the `Os` error of its member, with the call's `HRESULT`.
+    #[test]
+    fn a_failed_call_is_the_os_error_of_its_member_with_its_hresult() {
+        let failed = windows_core::Error::from(windows_core::HRESULT(-2147024891));
+        assert_eq!(
+            Error::os(Operation::Open)(failed),
+            Error::Os {
+                operation: Operation::Open,
+                code: -2147024891,
+            }
+        );
+    }
+
     #[test]
     fn an_error_converts_to_an_other_io_error_that_keeps_the_text() {
         for error in [

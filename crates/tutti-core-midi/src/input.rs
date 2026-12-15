@@ -4,9 +4,9 @@
 mod coremidi {
     use crate::client::Client;
     use crate::clock::HostTime;
+    use crate::endpoint_info::protocol_id;
     use crate::error::{Error, Operation};
     use crate::ports::{Endpoint, Source};
-    use crate::virtual_endpoint::protocol_id;
     use block2::RcBlock;
     use core_foundation::base::TCFType;
     use core_foundation::string::CFString;
@@ -444,8 +444,8 @@ mod coremidi {
     #[cfg(test)]
     mod receive_tests {
         use super::*;
+        use crate::endpoint_info::protocol_id;
         use crate::output::{EventList, capacity};
-        use crate::virtual_endpoint::protocol_id;
         use std::sync::atomic::AtomicUsize;
         use tutti_ump::stream::Protocol;
 

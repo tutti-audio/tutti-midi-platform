@@ -135,7 +135,7 @@ pub use clock::{HostTime, Timebase};
 #[cfg(target_os = "macos")]
 pub use endpoint_info::{EndpointInfo, FunctionBlockInfo, endpoints};
 #[cfg(target_os = "macos")]
-pub use error::{Error, Operation};
+pub use error::{BlockField, BlockRefusal, Error, Operation};
 #[cfg(target_os = "macos")]
 pub use input::{Input, Message};
 #[cfg(target_os = "macos")]
@@ -149,8 +149,8 @@ pub use ports::{
 };
 #[cfg(target_os = "macos")]
 pub use virtual_endpoint::{
-    BlockField, BlockRefusal, FunctionBlock, UmpSender, VirtualDestination, VirtualEndpoint,
-    VirtualEndpointBuilder, VirtualSource,
+    FunctionBlock, UmpSender, VirtualDestination, VirtualEndpoint, VirtualEndpointBuilder,
+    VirtualSource,
 };
 
 #[cfg(all(test, target_os = "macos"))]

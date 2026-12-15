@@ -1,10 +1,10 @@
 //! The endpoints a process creates: a virtual source, a virtual destination, and a
 //! virtual UMP Endpoint that declares Function Blocks.
 
-use tutti_ump::function_block::{
-    Direction, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
-};
+use tutti_ump::function_block::{Direction, Info, Midi1Bandwidth, UserInterfaceHint};
 use tutti_ump::reserved::MaybeReserved;
+
+use crate::error::{BlockField, BlockRefusal};
 
 /// `MIDIUMPFunctionBlockDirection` of `MIDIMessages.h`: the spec's direction field
 /// (M2-104 §7.1.8) `0b01` input, `0b10` output, `0b11` bidirectional.
@@ -26,68 +26,6 @@ pub(crate) const UI_HINT_BOTH: i32 = 3;
 /// The largest value of a `MIDIUInteger7`, the type of the groups spanned and of
 /// the SysEx 8 streams.
 const MAX_UINTEGER7: u8 = 0x7F;
-
-/// A field of a Function Block that holds a reserved value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BlockField {
-    /// The block number.
-    Id,
-    /// The direction.
-    Direction,
-    /// The MIDI 1.0 port status.
-    Midi1,
-    /// The first Group.
-    FirstGroup,
-    /// The number of Groups spanned.
-    GroupSpan,
-}
-
-impl core::fmt::Display for BlockField {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::Id => "block number",
-            Self::Direction => "direction",
-            Self::Midi1 => "MIDI 1.0 port status",
-            Self::FirstGroup => "first Group",
-            Self::GroupSpan => "Groups spanned",
-        })
-    }
-}
-
-/// Why a Function Block cannot be created on a CoreMIDI endpoint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
-#[non_exhaustive]
-pub enum BlockRefusal {
-    /// A field holds a value the spec reserves, which has no CoreMIDI value.
-    #[error("a Function Block's {0} is a reserved value")]
-    Reserved(BlockField),
-    /// CoreMIDI numbers an endpoint's blocks by position, so block `id` is
-    /// the `id`th block and the blocks' numbers run 0, 1, 2 without a gap.
-    #[error("CoreMIDI numbers blocks by position: block {id} is at position {position}")]
-    IdIsNotPosition {
-        /// The block's number.
-        id: u8,
-        /// Its position among the blocks, ordered by number.
-        position: usize,
-    },
-    /// `MIDIUMPMutableFunctionBlock` has no MIDI-CI version, so a block that
-    /// declares one cannot say so.
-    #[error("CoreMIDI cannot declare a MIDI-CI version ({version:?}) on block {id}")]
-    MidiCiVersion {
-        /// The block's number.
-        id: u8,
-        /// The MIDI-CI message version it declares.
-        version: MaybeReserved<MidiCiVersion>,
-    },
-    /// The number of SysEx 8 streams is past the 7 bits CoreMIDI holds.
-    #[error("block {id} declares {streams} SysEx 8 streams, and CoreMIDI holds at most 127")]
-    Sysex8Streams {
-        /// The block's number.
-        id: u8,
-        /// The streams it declares.
-        streams: u8,
-    },
-}
 
 /// One Function Block as `initWithName:direction:firstGroup:totalGroupsSpanned:
 /// maxSysEx8Streams:MIDI1Info:UIHint:isEnabled:` takes it.
@@ -341,7 +279,9 @@ mod blocks_tests {
             platform_blocks(&[(info(block), None)]),
             Err(BlockRefusal::MidiCiVersion {
                 id: 0,
-                version: MaybeReserved::Value(MidiCiVersion::new(2).unwrap())
+                version: MaybeReserved::Value(
+                    tutti_ump::function_block::MidiCiVersion::new(2).unwrap()
+                )
             })
         );
     }
@@ -453,7 +393,7 @@ mod coremidi {
     use super::*;
     use crate::client::Client;
     use crate::clock::HostTime;
-    use crate::endpoint_info::FunctionBlockInfo;
+    use crate::endpoint_info::{FunctionBlockInfo, protocol_id};
     use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Message, Receiver};
     use crate::output::{EventList, capacity};
@@ -463,7 +403,7 @@ mod coremidi {
     use core_foundation::string::CFString;
     use coremidi_sys::{
         MIDIDestinationCreateWithProtocol, MIDIEndpointDispose, MIDIEndpointRef, MIDIProtocolID,
-        MIDIReceivedEventList, MIDISourceCreateWithProtocol, kMIDIProtocol_1_0, kMIDIProtocol_2_0,
+        MIDIReceivedEventList, MIDISourceCreateWithProtocol,
     };
     use objc2::AnyThread;
     use objc2::rc::{Retained, autoreleasepool};
@@ -484,17 +424,6 @@ mod coremidi {
     use tutti_ump::function_block::{Info, Number};
     use tutti_ump::stream::{ProductInstanceId, Protocol};
     use tutti_ump::{Group, Ump};
-
-    /// CoreMIDI's id (`MIDIProtocolID`) for the protocol a virtual endpoint
-    /// carries: `kMIDIProtocol_1_0` for MIDI 1.0 channel voice messages in UMP
-    /// packets, `kMIDIProtocol_2_0` for MIDI 2.0 Protocol messages.
-    pub(crate) fn protocol_id(protocol: Protocol) -> MIDIProtocolID {
-        let id = match protocol {
-            Protocol::Midi1 => kMIDIProtocol_1_0,
-            Protocol::Midi2 => kMIDIProtocol_2_0,
-        };
-        id as MIDIProtocolID
-    }
 
     /// A CoreMIDI virtual source (`MIDISourceCreateWithProtocol`) that speaks the UMP protocol it was created with.
     ///
@@ -613,19 +542,6 @@ mod coremidi {
     mod source_tests {
         use super::*;
         use crate::client::test_client;
-
-        /// The two protocols map to the two CoreMIDI ids.
-        #[test]
-        fn the_two_protocols_map_to_the_two_ids() {
-            assert_eq!(
-                protocol_id(Protocol::Midi1),
-                kMIDIProtocol_1_0 as MIDIProtocolID
-            );
-            assert_eq!(
-                protocol_id(Protocol::Midi2),
-                kMIDIProtocol_2_0 as MIDIProtocolID
-            );
-        }
 
         /// A message of every length reaches the endpoint: a 1-word JR Timestamp, a
         /// 2-word MIDI 2.0 note and a 4-word SysEx8 each fit the event list.

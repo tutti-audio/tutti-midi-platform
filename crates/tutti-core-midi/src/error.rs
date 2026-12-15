@@ -2,8 +2,9 @@
 //! the `OSStatus` it returned.
 
 use crate::ports::UniqueId;
-use crate::virtual_endpoint::BlockRefusal;
 use std::fmt;
+use tutti_ump::function_block::MidiCiVersion;
+use tutti_ump::reserved::MaybeReserved;
 
 /// The CoreMIDI (or, for the host clock, Mach) function that failed, by its own name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -210,6 +211,68 @@ fn made(raw: i32, reference: u32) -> Result<u32, i32> {
         return Ok(reference);
     }
     status(raw).map(|()| reference)
+}
+
+/// A field of a Function Block that holds a reserved value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockField {
+    /// The block number.
+    Id,
+    /// The direction.
+    Direction,
+    /// The MIDI 1.0 port status.
+    Midi1,
+    /// The first Group.
+    FirstGroup,
+    /// The number of Groups spanned.
+    GroupSpan,
+}
+
+impl core::fmt::Display for BlockField {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Id => "block number",
+            Self::Direction => "direction",
+            Self::Midi1 => "MIDI 1.0 port status",
+            Self::FirstGroup => "first Group",
+            Self::GroupSpan => "Groups spanned",
+        })
+    }
+}
+
+/// Why a Function Block cannot be created on a CoreMIDI endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum BlockRefusal {
+    /// A field holds a value the spec reserves, which has no CoreMIDI value.
+    #[error("a Function Block's {0} is a reserved value")]
+    Reserved(BlockField),
+    /// CoreMIDI numbers an endpoint's blocks by position, so block `id` is
+    /// the `id`th block and the blocks' numbers run 0, 1, 2 without a gap.
+    #[error("CoreMIDI numbers blocks by position: block {id} is at position {position}")]
+    IdIsNotPosition {
+        /// The block's number.
+        id: u8,
+        /// Its position among the blocks, ordered by number.
+        position: usize,
+    },
+    /// `MIDIUMPMutableFunctionBlock` has no MIDI-CI version, so a block that
+    /// declares one cannot say so.
+    #[error("CoreMIDI cannot declare a MIDI-CI version ({version:?}) on block {id}")]
+    MidiCiVersion {
+        /// The block's number.
+        id: u8,
+        /// The MIDI-CI message version it declares.
+        version: MaybeReserved<MidiCiVersion>,
+    },
+    /// The number of SysEx 8 streams is past the 7 bits CoreMIDI holds.
+    #[error("block {id} declares {streams} SysEx 8 streams, and CoreMIDI holds at most 127")]
+    Sysex8Streams {
+        /// The block's number.
+        id: u8,
+        /// The streams it declares.
+        streams: u8,
+    },
 }
 
 #[cfg(test)]

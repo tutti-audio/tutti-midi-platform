@@ -4,6 +4,7 @@
 mod coremidi {
     use crate::UniqueId;
     use crate::error::{Error, catch};
+    use coremidi_sys::{MIDIProtocolID, kMIDIProtocol_1_0, kMIDIProtocol_2_0};
     use objc2::rc::autoreleasepool;
     use objc2::runtime::AnyClass;
     use objc2_core_midi::{
@@ -207,6 +208,17 @@ mod coremidi {
         })
     }
 
+    /// CoreMIDI's id (`MIDIProtocolID`) for the protocol a virtual endpoint
+    /// carries: `kMIDIProtocol_1_0` for MIDI 1.0 channel voice messages in UMP
+    /// packets, `kMIDIProtocol_2_0` for MIDI 2.0 Protocol messages.
+    pub(crate) fn protocol_id(protocol: Protocol) -> MIDIProtocolID {
+        let id = match protocol {
+            Protocol::Midi1 => kMIDIProtocol_1_0,
+            Protocol::Midi2 => kMIDIProtocol_2_0,
+        };
+        id as MIDIProtocolID
+    }
+
     pub(crate) fn block_info(block: &MIDIUMPFunctionBlock) -> FunctionBlockInfo {
         // SAFETY: plain getters on a live function block object.
         let (id, active, direction, first_group, groups, midi1, ui_hint, sysex8_streams, name) = unsafe {
@@ -244,6 +256,24 @@ mod coremidi {
                 max_sysex8_streams: MaxStreams::new(sysex8_streams),
             },
             name: (!name.is_empty()).then_some(name),
+        }
+    }
+
+    #[cfg(test)]
+    mod protocol_tests {
+        use super::*;
+
+        /// The two protocols map to the two CoreMIDI ids.
+        #[test]
+        fn the_two_protocols_map_to_the_two_ids() {
+            assert_eq!(
+                protocol_id(Protocol::Midi1),
+                kMIDIProtocol_1_0 as MIDIProtocolID
+            );
+            assert_eq!(
+                protocol_id(Protocol::Midi2),
+                kMIDIProtocol_2_0 as MIDIProtocolID
+            );
         }
     }
 }

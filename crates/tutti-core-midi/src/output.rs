@@ -4,10 +4,10 @@
 mod coremidi {
     use crate::client::Client;
     use crate::clock::HostTime;
+    use crate::endpoint_info::protocol_id;
     use crate::error::{Error, Operation};
     use crate::input::Message;
     use crate::ports::{Destination, Endpoint};
-    use crate::virtual_endpoint::protocol_id;
     use core_foundation::base::TCFType;
     use core_foundation::string::CFString;
     use coremidi_sys::{
@@ -309,7 +309,7 @@ mod coremidi {
     #[cfg(test)]
     mod event_list_tests {
         use super::*;
-        use crate::virtual_endpoint::protocol_id;
+        use crate::endpoint_info::protocol_id;
         use tutti_ump::stream::Protocol;
 
         fn midi2() -> MIDIProtocolID {

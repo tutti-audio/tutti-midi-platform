@@ -70,6 +70,11 @@ pub struct EndpointInfo {
 
 /// The Endpoint Info Notification `info` reads as. A count of Function Blocks above 32
 /// saturates to the most the field holds, as a count read from ALSA does.
+///
+/// M2-104 §7.1.2 reserves a count above 32 (0x21-0x7F), so a service that reports one is
+/// at fault, and the saturated 32 reads as a valid count. Keeping the reserved value needs
+/// `tutti-ump` to build a `MaybeReserved` from an OS's count; `MaybeReserved::from_raw`
+/// takes a `u8` the field cannot be sure of, so until then this saturates.
 pub(crate) fn endpoint_info(info: &PlatformEndpointInfo) -> stream::EndpointInfo {
     stream::EndpointInfo {
         version: UmpVersion {

@@ -7,6 +7,8 @@ description = "Safe bindings to the Windows MIDI Services API (Windows.Devices.M
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
+# The integration tests need the OS's MIDI stack and are not part of the published crate.
+exclude = ["/tests/", "/regen/", "/regenerate-bindings.sh"]
 keywords = ["midi", "midi2", "windows", "ffi"]
 categories = ["external-ffi-bindings", "multimedia::audio", "os::windows-apis"]
 

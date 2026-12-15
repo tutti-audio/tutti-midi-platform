@@ -17,7 +17,7 @@
 //!   holds nothing of the state. Dropping the input is the same without a wait: it
 //!   looks once, and a callback still inside or a `MIM_CLOSE` not yet seen is a
 //!   `Leaked`, which keeps the state allocated (and the port open, if the callbacks
-//!   were never settled);
+//!   were never waited out);
 //! - the callback is not confined to what a `MIDIINPROC` may call. It takes two
 //!   user-mode locks, which are outside that list: the registry's, held only for
 //!   a scan of the open inputs' slots, and the handler's `Mutex` in `dispatch`,
@@ -416,7 +416,7 @@ mod call {
         ///
         /// A close that does not end in `Ok` leaves the state allocated for the life
         /// of the process, because the OS may still reach it: the same leak a drop
-        /// makes when it cannot settle. A close after the driver closed the port
+        /// makes when it cannot finish. A close after the driver closed the port
         /// (`Event::Closed`) makes no call on the handle, which may be reused, leaks
         /// the state likewise, and is `Ok`: the driver has closed it.
         ///
@@ -443,7 +443,7 @@ mod call {
         /// Ends the input: marks it closing, stops the worker, waits up to `timeout`
         /// for the callbacks inside, resets and closes the port, and waits up to
         /// `timeout` for the driver's `MIM_CLOSE`. A zero `timeout` never waits: each
-        /// wait is looked at once, and a state not settled by then is leaked.
+        /// wait is looked at once, and a state not freed by then is leaked.
         fn close_with_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
             let Some(owner) = self.owner.take() else {
                 return Ok(());

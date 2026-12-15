@@ -58,6 +58,17 @@ fn client() -> Client {
     *CLIENT.get_or_init(|| Client::new("tutti-core-midi-test", |_| {}).expect("CoreMIDI client"))
 }
 
+/// Repeats `call` for a bounded time while CoreMIDI refuses it with `kMIDINotPermitted`
+/// (-10844), which it gives for a few milliseconds while other processes create
+/// endpoints and posts no event to wait on. Any other error is returned at once.
+fn not_permitted_wait<T>(call: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    attempts(
+        Duration::from_secs(2),
+        |error: &Error| error.raw_os_error() == Some(-10844),
+        call,
+    )
+}
+
 /// The steps of an endpoint's creation, composed here by the test, which repeats each
 /// step's refusal with `kMIDINotPermitted` for a bounded time, as CoreMIDI accepts the
 /// same call a few milliseconds later: the endpoint, the blocks' registration (static
@@ -935,24 +946,20 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
     let [keys_registered, port_registered] = blocks_of(&registered);
 
     let seen_before = notifications.seen();
-    blocks[0]
-        .reconfigure(
+    not_permitted_wait(|| {
+        blocks[0].reconfigure(
             Group::new(3).unwrap(),
             Direction::Output,
             Some(Midi1Bandwidth::Unrestricted),
             UserInterfaceHint::Receiver,
         )
-        .expect("a non-static block is reconfigured");
-    blocks[1]
-        .set_name("tutti-core-midi-test Renamed")
+    })
+    .expect("a non-static block is reconfigured");
+    not_permitted_wait(|| blocks[1].set_name("tutti-core-midi-test Renamed"))
         .expect("a block is renamed");
-    blocks[1]
-        .set_enabled(false)
-        .expect("a non-static block is disabled");
-    endpoint.set_enabled(false).expect("the endpoint is hidden");
-    endpoint
-        .set_enabled(true)
-        .expect("the endpoint is published");
+    not_permitted_wait(|| blocks[1].set_enabled(false)).expect("a non-static block is disabled");
+    not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
+    not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published");
     let mut listing = None;
     notifications.wait_for("the endpoint's own enable and disable", || {
         listing = endpoints()
@@ -1016,7 +1023,7 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     )
     .expect("macOS 15 creates the endpoint with non-static blocks");
     let block = &blocks[0];
-    assert_eq!(block.set_name("before"), Ok(()));
+    assert_eq!(not_permitted_wait(|| block.set_name("before")), Ok(()));
     let number = block.number();
     drop(endpoint);
     assert_eq!(block.set_name("after"), Err(Error::EndpointGone));
@@ -1046,10 +1053,8 @@ pub(crate) fn a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown() 
         .source_unique_id
         .expect("the endpoint has a source");
     let sender = endpoint.sender().expect("the endpoint reports its source");
-    endpoint.set_enabled(false).expect("the endpoint is hidden");
-    endpoint
-        .set_enabled(true)
-        .expect("the endpoint is published again");
+    not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
+    not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published again");
     let after = listed(&id)
         .source_unique_id
         .expect("the endpoint has a source");

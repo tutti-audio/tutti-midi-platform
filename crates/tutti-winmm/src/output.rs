@@ -189,6 +189,9 @@ mod call {
 
         /// Sends a channel voice `message` on `channel` as one short message.
         ///
+        /// The call may block: `midiOutShortMsg` "might not return until the message has been
+        /// sent to the output device".
+        ///
         /// # Errors
         ///
         /// `midiOutShortMsg`'s.
@@ -202,6 +205,8 @@ mod call {
 
         /// Sends a system common or real time `message` as one short message. A System
         /// Exclusive message goes to [`long`](Self::long).
+        ///
+        /// The call may block, as [`send_channel_voice`](Self::send_channel_voice) may.
         ///
         /// # Errors
         ///
@@ -225,7 +230,7 @@ mod call {
         ///
         /// # Errors
         ///
-        /// [`Error::TooLong`] for a message past `u32::MAX` bytes, with nothing
+        /// [`Error::TooLong`] for a message (the payload and its two framing bytes) past `u32::MAX` bytes, with nothing
         /// sent; `MIDIERR_STILLPLAYING` (`Error::Os` with that code)
         /// from the unprepare of the previous message when the driver has not
         /// returned it yet, with nothing sent; otherwise the failing call.

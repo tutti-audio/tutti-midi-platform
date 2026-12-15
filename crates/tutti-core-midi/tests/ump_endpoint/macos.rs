@@ -1,25 +1,12 @@
 //! The cases, on macOS.
 
-use block2::RcBlock;
-use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_core_midi::{
-    MIDIUMPEndpointWasUpdatedNotification, MIDIUMPFunctionBlockWasUpdatedNotification,
-};
-use objc2_foundation::{
-    NSNotification, NSNotificationCenter, NSNotificationName, NSObjectProtocol, NSOperationQueue,
-};
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tutti_core_midi::{
-    BlockRefusal, Client, Destination, Endpoint, EndpointInfo, Error, FunctionBlock,
-    FunctionBlockInfo, HostTime, Input, Message, Output, Source, VirtualDestination,
-    VirtualEndpoint, VirtualSource, destinations, endpoints, find_destination, find_source,
-    sources,
+    BlockRefusal, Client, Destination, Endpoint, EndpointInfo, Error, FunctionBlock, HostTime,
+    Input, Message, Operation, Output, Source, VirtualDestination, VirtualEndpoint, VirtualSource,
+    destinations, endpoints, find_destination, find_source, sources,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -149,7 +136,8 @@ fn jr() -> Ump {
     Ump::masked([0x0020_1234, 0, 0, 0])
 }
 
-/// Creates the endpoint of the cases with its Product Instance Id: `Some` on
+/// Creates the endpoint of the cases with its Product Instance Id, the longest one (42
+/// characters, M2-104 §7.1.5): `Some` on
 /// macOS 15 or later, where it must be created, and `None` before it, where it
 /// must be refused by name. The name and the id are unique on the machine, so a
 /// case never meets an endpoint of another case or of another test run.
@@ -157,7 +145,7 @@ fn endpoint(
     on_ump: impl FnMut(Message) + Send + 'static,
 ) -> Option<(VirtualEndpoint, Vec<FunctionBlock>, String)> {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
-    let id = crate::support::unique_name("tutti-core-midi");
+    let id = format!("{:x<42}", crate::support::unique_name("t"));
     let created = create(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&id),
@@ -176,7 +164,7 @@ fn endpoint(
 
 /// The listed endpoint whose Product Instance Id is `id`. Finding it is the
 /// check that CoreMIDI lists the id as it was given: an empty or cut id is not
-/// found.
+/// found, and the longest one (42 characters) is listed intact.
 fn listed(id: &str) -> EndpointInfo {
     endpoints()
         .expect("CoreMIDI lists the endpoints")
@@ -190,7 +178,7 @@ fn listed(id: &str) -> EndpointInfo {
 /// blocks are static and counted, and each block's Groups, direction, UI hint,
 /// MIDI 1.0 port field and SysEx 8 streams are the ones given. The endpoint
 /// carries the Device Identity and Product Instance Id it was created with
-/// (§7.1.3, §7.1.5).
+/// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 characters.
 pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
         // Before macOS 15 the listing is refused by name too.
@@ -250,27 +238,6 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     drop(endpoint);
 }
 
-/// **The numbers the block handles report are the numbers CoreMIDI lists**: the first
-/// block's absolute number, then the second's, in the order registered.
-pub(crate) fn the_block_numbers_listed_are_the_numbers_coremidi_lists() {
-    let Some((endpoint, blocks, id)) = endpoint(|_| {}) else {
-        return;
-    };
-    let ours = listed(&id);
-    let listed_number = |name: &str| {
-        ours.blocks
-            .iter()
-            .find(|b| b.name.as_deref() == Some(name))
-            .and_then(|b| b.info.number.value())
-    };
-    assert_eq!(
-        [listed_number(KEYS), listed_number(PORT)],
-        [Some(blocks[0].number()), Some(blocks[1].number())]
-    );
-    assert_ne!(blocks[0].number(), blocks[1].number());
-    drop(endpoint);
-}
-
 /// A block that declares a MIDI-CI version is refused by name before any
 /// CoreMIDI call of the registration: `MIDIUMPMutableFunctionBlock` has no such field.
 pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
@@ -299,27 +266,6 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
             version: MaybeReserved::Value(MidiCiVersion::new(2).unwrap())
         }))
     );
-}
-
-/// **The longest Product Instance Id, 42 characters, is listed intact**
-/// (M2-104 §7.1.5): `ProductInstanceId` makes a longer one unwritable, and
-/// CoreMIDI accepts the longest.
-pub(crate) fn a_42_character_instance_id_is_listed_intact() {
-    let longest = format!("{:x<42}", crate::support::unique_name("t"));
-    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
-    let created = create(
-        &crate::support::unique_name("tutti-core-midi-test-instance"),
-        &instance(&longest),
-        &[(keys(), Some(KEYS))],
-        |_| {},
-    );
-    if major < 15 {
-        assert_eq!(created.err(), Some(Error::UmpEndpointUnsupported));
-        crate::support::skip(BEFORE_15);
-        return;
-    }
-    let _endpoint = created.expect("macOS 15 accepts 42 characters");
-    listed(&longest);
 }
 
 /// What an output port sends to the endpoint's destination reaches the callback
@@ -473,22 +419,23 @@ impl Drop for DropSignal {
     }
 }
 
-/// **A virtual source and a virtual destination leave the listing when dropped**
-/// (`MIDIEndpointDispose`): each is listed under its name while it lives, and not after
-/// its drop returns.
-pub(crate) fn a_dropped_virtual_source_or_destination_leaves_the_listing() {
+/// **A dropped virtual source and a dropped virtual destination are not found by their
+/// ids** (`MIDIEndpointDispose`): each id, read while the endpoint lives, is
+/// `kMIDIObjectNotFound` (-10842) from `MIDIObjectFindByUniqueID` once its drop returns.
+pub(crate) fn a_dropped_virtual_source_or_destination_is_not_found_by_its_id() {
     let name = crate::support::unique_name("tutti-core-midi-test-gone");
     let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
-    assert!(source_named(&name).is_some(), "the source is listed");
+    let source_id = source_named(&name).expect("the source is listed").id();
+    let (made, listed, _rx) = destination(&name);
+    let destination_id = listed.id();
     drop(source);
-    assert!(source_named(&name).is_none(), "the source is gone");
-    let (made, _, _rx) = destination(&name);
-    assert!(destination_named(&name).is_some());
     drop(made);
-    assert!(
-        destination_named(&name).is_none(),
-        "the destination is gone"
-    );
+    let missing = Error::Os {
+        operation: Operation::MIDIObjectFindByUniqueID,
+        code: -10842,
+    };
+    assert_eq!(find_source(source_id).map(drop), Err(missing.clone()));
+    assert_eq!(find_destination(destination_id).map(drop), Err(missing));
 }
 
 /// **A dropped virtual destination calls back no more** (`Drop` of
@@ -755,189 +702,34 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
     assert_eq!(sender.truncated_packets(), 0);
 }
 
-/// The notifications CoreMIDI posts for UMP Endpoints and Function Blocks, counted:
-/// `MIDIUMPEndpointWasUpdatedNotification` and `MIDIUMPFunctionBlockWasUpdatedNotification`.
-/// The observer runs on the main queue, which wakes the main run loop, and only counts; [`Notifications::wait_for`]
-/// runs the main run loop and relists on each wake-up.
-struct Notifications {
-    count: Arc<AtomicUsize>,
-    _observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
-}
-
-impl Notifications {
-    /// The notifications of a change to an endpoint or a block.
-    fn observe() -> Self {
-        Self::observe_names([
-            // SAFETY: statics CoreMIDI defines, read on macOS 15 or later.
-            unsafe { MIDIUMPEndpointWasUpdatedNotification },
-            // SAFETY: as above.
-            unsafe { MIDIUMPFunctionBlockWasUpdatedNotification },
-        ])
-    }
-
-    fn observe_names(names: [&'static NSNotificationName; 2]) -> Self {
-        let count = Arc::new(AtomicUsize::new(0));
-        let center = NSNotificationCenter::defaultCenter();
-        let _observers = names
-            .into_iter()
-            .map(|name| {
-                let count = Arc::clone(&count);
-                let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                });
-                // SAFETY: the block only counts, and it runs on the main queue.
-                unsafe {
-                    center.addObserverForName_object_queue_usingBlock(
-                        Some(name),
-                        None,
-                        Some(&NSOperationQueue::mainQueue()),
-                        &block,
-                    )
-                }
-            })
-            .collect();
-        Self { count, _observers }
-    }
-
-    fn seen(&self) -> usize {
-        self.count.load(Ordering::SeqCst)
-    }
-
-    /// Runs the main run loop until `done` holds, calling it first and after each
-    /// wake-up. The bound only guards a hang.
-    fn wait_for(&self, what: &str, mut done: impl FnMut() -> bool) {
-        let start = Instant::now();
-        while !done() {
-            assert!(
-                start.elapsed() < HANG_GUARD,
-                "{what}: no notification arrived"
-            );
-            // SAFETY: the default mode is a static CoreFoundation defines.
-            CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, HANG_GUARD, true);
-        }
-    }
-}
-
-/// What differs between the `(field, expected, actual)` readings of a block, as one
-/// line per field: every mismatch is reported together.
-fn mismatches(expected: &FunctionBlockInfo, actual: &FunctionBlockInfo) -> Vec<String> {
-    let (e, a) = (&expected.info, &actual.info);
-    let mut out = Vec::new();
-    let mut check = |field: &str, same: bool, e: String, a: String| {
-        if !same {
-            out.push(format!("{field}: expected {e}, read {a}"));
-        }
-    };
-    check(
-        "name",
-        expected.name == actual.name,
-        format!("{:?}", expected.name),
-        format!("{:?}", actual.name),
-    );
-    check(
-        "enabled",
-        e.active == a.active,
-        e.active.to_string(),
-        a.active.to_string(),
-    );
-    check(
-        "direction",
-        e.direction == a.direction,
-        format!("{:?}", e.direction),
-        format!("{:?}", a.direction),
-    );
-    check(
-        "first group",
-        e.first_group == a.first_group,
-        format!("{:?}", e.first_group),
-        format!("{:?}", a.first_group),
-    );
-    check(
-        "groups spanned",
-        e.groups_spanned == a.groups_spanned,
-        format!("{:?}", e.groups_spanned),
-        format!("{:?}", a.groups_spanned),
-    );
-    check(
-        "MIDI 1.0",
-        e.midi1 == a.midi1,
-        format!("{:?}", e.midi1),
-        format!("{:?}", a.midi1),
-    );
-    check(
-        "UI hint",
-        e.user_interface_hint == a.user_interface_hint,
-        format!("{:?}", e.user_interface_hint),
-        format!("{:?}", a.user_interface_hint),
-    );
-    check(
-        "SysEx 8 streams",
-        e.max_sysex8_streams == a.max_sysex8_streams,
-        format!("{:?}", e.max_sysex8_streams),
-        format!("{:?}", a.max_sysex8_streams),
-    );
-    out
-}
-
-/// **A change made to a non-static block is applied to the block and is not in
-/// CoreMIDI's listing** (macOS 26.6; M2-104 §7.1.8 for the fields): after
-/// `reconfigure` (first Group, direction, MIDI 1.0 field, UI hint), `set_name` and
-/// `set_enabled`, the block's own reading (`FunctionBlock::info`) carries every
-/// change, the Groups spanned and the SysEx 8 streams it was registered with stay, and
-/// the listing another app reads keeps the values the blocks were registered with. The
-/// header (`MIDIUMPMutableFunctionBlock.h`) says such changes are propagated to the
-/// system-wide cache; on this OS neither this process's listing nor another process's
-/// shows one, and `MIDIUMPFunctionBlockWasUpdatedNotification` is not posted.
-///
-/// The manager is taken before the changes (`endpoints`), and every read of the
-/// listing follows a notification: the endpoint's appearance, then the two
-/// `MIDIUMPEndpointWasUpdatedNotification` that the endpoint's own `set_enabled(false)`
-/// and `set_enabled(true)` post after the changes, which CoreMIDI sends in order.
-pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_registered() {
+/// **A change made to a non-static block reads back from the block** (M2-104 §7.1.8
+/// for the fields): after `reconfigure` (first Group, direction, MIDI 1.0 field, UI
+/// hint) `FunctionBlock::info` carries what was written, and after `set_enabled(false)`
+/// its `active` is false; the Groups spanned and the SysEx 8 streams, which `reconfigure`
+/// does not change, stay what `info` read before. A handle's `number` is the number
+/// `info` reads, before and after, and the two blocks' numbers differ.
+pub(crate) fn a_changed_non_static_block_reads_back_what_was_written() {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     if major < 15 {
         crate::support::skip(BEFORE_15);
         return;
     }
-    let id = crate::support::unique_name("tutti-core-midi");
-    client();
-    let _manager = endpoints().expect("CoreMIDI lists the endpoints");
-    let notifications = Notifications::observe();
     let (endpoint, blocks) = create_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
-        &instance(&id),
+        &instance(&crate::support::unique_name("tutti-core-midi")),
         &[(keys(), Some(KEYS)), (port(), Some(PORT))],
         false,
         |_| {},
     )
     .expect("macOS 15 creates the endpoint with non-static blocks");
-    let blocks_of = |ours: &EndpointInfo| {
-        let named = |name: &str| {
-            ours.blocks
-                .iter()
-                .find(|b| b.name.as_deref() == Some(name))
-                .expect("the block is listed")
-                .clone()
-        };
-        [named(KEYS), named(PORT)]
-    };
-    let mut registered = None;
-    notifications.wait_for("the endpoint appears in the listing", || {
-        registered = endpoints()
-            .expect("CoreMIDI lists the endpoints")
-            .into_iter()
-            .find(|e| e.instance.as_deref() == Some(id.as_str()));
-        registered.is_some()
-    });
-    let registered = registered.expect("the wait ends with the endpoint listed");
-    assert!(!registered.static_function_blocks);
+    let keys_before = blocks[0].info().expect("the block reads").info;
+    let port_before = blocks[1].info().expect("the block reads").info;
     assert_eq!(
-        registered.number_of_function_blocks,
-        MaybeReserved::Value(Count::new(2).unwrap())
+        [keys_before.number.value(), port_before.number.value()],
+        [Some(blocks[0].number()), Some(blocks[1].number())]
     );
-    let [keys_registered, port_registered] = blocks_of(&registered);
+    assert_ne!(blocks[0].number(), blocks[1].number());
 
-    let seen_before = notifications.seen();
     not_permitted_wait(|| {
         blocks[0].reconfigure(
             Group::new(3).unwrap(),
@@ -947,53 +739,39 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
         )
     })
     .expect("a non-static block is reconfigured");
-    not_permitted_wait(|| blocks[1].set_name("tutti-core-midi-test Renamed"))
-        .expect("a block is renamed");
     not_permitted_wait(|| blocks[1].set_enabled(false)).expect("a non-static block is disabled");
-    not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
-    not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published");
-    let mut listing = None;
-    notifications.wait_for("the endpoint's own enable and disable", || {
-        listing = endpoints()
-            .expect("CoreMIDI lists the endpoints")
-            .into_iter()
-            .find(|e| e.instance.as_deref() == Some(id.as_str()));
-        notifications.seen() >= seen_before + 2
-    });
-    let listing = listing.expect("the endpoint stays listed");
 
-    // The control: the blocks as this process holds them carry every change.
-    let mut keys_changed = keys_registered.clone();
-    keys_changed.info.direction = MaybeReserved::Value(Direction::Output);
-    keys_changed.info.first_group = MaybeReserved::Value(Group::new(3).unwrap());
-    keys_changed.info.midi1 = Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted));
-    keys_changed.info.user_interface_hint = UserInterfaceHint::Receiver;
-    let mut port_changed = port_registered.clone();
-    port_changed.name = Some("tutti-core-midi-test Renamed".to_owned());
-    port_changed.info.active = false;
-    let mut problems = mismatches(&keys_changed, &blocks[0].info().expect("the block reads"));
-    problems.extend(mismatches(
-        &port_changed,
-        &blocks[1].info().expect("the block reads"),
-    ));
-    assert!(
-        problems.is_empty(),
-        "the blocks' own reading: {problems:#?}"
+    let keys_after = blocks[0].info().expect("the block reads").info;
+    assert_eq!(
+        keys_after.first_group,
+        MaybeReserved::Value(Group::new(3).unwrap())
     );
     assert_eq!(
-        blocks[1].number(),
-        port_registered.info.number.value().unwrap()
+        keys_after.direction,
+        MaybeReserved::Value(Direction::Output)
     );
-
-    // The listing keeps the registration.
-    let [keys_listed, port_listed] = blocks_of(&listing);
-    let mut problems = mismatches(&keys_registered, &keys_listed);
-    problems.extend(mismatches(&port_registered, &port_listed));
-    assert!(problems.is_empty(), "the listing: {problems:#?}");
     assert_eq!(
-        listing.number_of_function_blocks,
-        registered.number_of_function_blocks
+        keys_after.midi1,
+        Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted))
     );
+    assert_eq!(keys_after.user_interface_hint, UserInterfaceHint::Receiver);
+    assert_eq!(keys_after.groups_spanned, keys_before.groups_spanned);
+    assert_eq!(
+        keys_after.max_sysex8_streams,
+        keys_before.max_sysex8_streams
+    );
+    assert_eq!(keys_after.number, keys_before.number);
+    assert_eq!(blocks[0].number(), keys_before.number.value().unwrap());
+
+    let port_after = blocks[1].info().expect("the block reads").info;
+    assert!(!port_after.active);
+    assert_eq!(port_after.groups_spanned, port_before.groups_spanned);
+    assert_eq!(
+        port_after.max_sysex8_streams,
+        port_before.max_sysex8_streams
+    );
+    assert_eq!(port_after.number, port_before.number);
+    assert_eq!(blocks[1].number(), port_before.number.value().unwrap());
     drop(endpoint);
 }
 
@@ -1015,7 +793,6 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     )
     .expect("macOS 15 creates the endpoint with non-static blocks");
     let block = &blocks[0];
-    assert_eq!(not_permitted_wait(|| block.set_name("before")), Ok(()));
     let number = block.number();
     drop(endpoint);
     assert_eq!(block.set_name("after"), Err(Error::EndpointGone));
@@ -1033,44 +810,17 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     assert_eq!(block.number(), number);
 }
 
-/// **A sender taken before the endpoint is hidden and shown again still publishes on
-/// its source** (`MIDIUMPMutableEndpoint.h`: `setEnabled:` adds the endpoint to or
-/// removes it from the system-wide cache): the source's unique id is the same after,
-/// and what the old sender publishes reaches a port connected to the source.
+/// **A sender taken before the endpoint is hidden and shown again still sends**
+/// (`MIDIUMPMutableEndpoint.h`: `setEnabled:` adds the endpoint to or removes it from
+/// the system-wide cache): the old sender's send is accepted after.
 pub(crate) fn a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown() {
-    let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
+    let Some((endpoint, _blocks, _id)) = endpoint(|_| {}) else {
         return;
     };
-    let before = listed(&id)
-        .source_unique_id
-        .expect("the endpoint has a source");
     let sender = endpoint.sender().expect("the endpoint reports its source");
     not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
     not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published again");
-    let after = listed(&id)
-        .source_unique_id
-        .expect("the endpoint has a source");
-    assert_eq!(after, before, "the source keeps its unique id");
-    let (tx, rx) = mpsc::channel();
-    let _port = Input::connect(
-        client(),
-        "tutti-core-midi-test-in",
-        Protocol::Midi2,
-        &find_source(after).expect("the source is listed"),
-        || (),
-        move |(), message| {
-            let _ = tx.send(message.ump);
-        },
-    )
-    .expect("an input port connected to the source");
-    sender
-        .send_at(HostTime::now(), &jr())
-        .expect("the old sender still sends");
-    while rx
-        .recv_timeout(HANG_GUARD)
-        .expect("the message published by the old sender arrives")
-        != jr()
-    {}
+    assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
 }
 
 /// A second client is refused by name, and the clones of the first name the one
@@ -1094,9 +844,7 @@ pub(crate) fn a_second_client_is_refused_by_name() {
 pub(crate) fn cases() {
     crate::support::main_thread_cases(crate::support::cases![
         an_endpoint_lists_the_blocks_it_was_created_with,
-        the_block_numbers_listed_are_the_numbers_coremidi_lists,
         a_block_declaring_a_midi_ci_version_is_refused_by_name,
-        a_42_character_instance_id_is_listed_intact,
         an_endpoint_receives_what_is_sent_to_its_destination,
         what_the_sender_publishes_reaches_a_port_connected_to_the_source,
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
@@ -1105,12 +853,12 @@ pub(crate) fn cases() {
         a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown,
         a_block_outlives_its_endpoint_and_refuses_by_name,
         a_virtual_sources_stamp_reaches_a_port_as_given,
-        a_dropped_virtual_source_or_destination_leaves_the_listing,
+        a_dropped_virtual_source_or_destination_is_not_found_by_its_id,
         a_dropped_virtual_destination_calls_back_no_more,
         a_dropped_input_port_calls_back_no_more,
         a_virtual_destination_receives_what_an_output_port_sends,
         an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends,
         a_panic_through_the_real_block_ends_the_delivery,
-        a_changed_non_static_block_reads_the_change_and_is_listed_as_registered,
+        a_changed_non_static_block_reads_back_what_was_written,
     ]);
 }

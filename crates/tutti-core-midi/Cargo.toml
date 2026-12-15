@@ -37,7 +37,7 @@ thiserror = { workspace = true, features = ["std"] }
 tutti-ump = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-foundation = { workspace = true, features = ["NSDictionary", "NSNotification", "NSOperation", "block2"] }
+objc2-foundation = { workspace = true, features = ["NSDictionary"] }
 tutti-midi1 = { workspace = true }
 tutti-rt-main-thread = { workspace = true }
 

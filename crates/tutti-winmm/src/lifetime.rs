@@ -453,6 +453,54 @@ impl<'r, S> WaitForMimClose<'r, S> {
     }
 }
 
+/// A close that waits for the input's worker thread to end, which gives buffers back
+/// to winmm and so must be gone before the port is closed.
+#[must_use = "a wait that is never polled never ends"]
+#[cfg_attr(loom, allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WaitForWorker {
+    timeout: Duration,
+    started_at: Option<Duration>,
+}
+
+/// What one look at a [`WaitForWorker`] found.
+#[must_use]
+#[cfg_attr(loom, allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerPoll {
+    /// The worker has not ended and the timeout has not passed: look again.
+    Pending(WaitForWorker),
+    /// The worker has ended.
+    Ended,
+    /// The worker had not ended `timeout` after the first look.
+    TimedOut,
+}
+
+#[cfg_attr(loom, allow(dead_code))]
+impl WaitForWorker {
+    /// A wait of up to `timeout`.
+    pub(crate) const fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            started_at: None,
+        }
+    }
+
+    /// Looks at the worker: `ended` is whether it has. `now` is a time from any
+    /// origin the caller keeps; the first look starts the wait, so a worker that has
+    /// already ended never times out.
+    pub(crate) fn poll(mut self, now: Duration, ended: bool) -> WorkerPoll {
+        if ended {
+            return WorkerPoll::Ended;
+        }
+        let started_at = *self.started_at.get_or_insert(now);
+        if now.saturating_sub(started_at) >= self.timeout {
+            return WorkerPoll::TimedOut;
+        }
+        WorkerPoll::Pending(self)
+    }
+}
+
 /// How a close ended.
 #[must_use]
 #[derive(Debug)]
@@ -810,6 +858,42 @@ mod tests {
             mim_close_wait.poll(t0 + CLOSE_TIMEOUT),
             MimClosePoll::TimedOut(_)
         ));
+    }
+
+    /// The wait for the worker is [`CLOSE_TIMEOUT`] from the first look, measured by
+    /// the `now` it is given, and a worker that has ended is never timed out.
+    #[test]
+    fn the_wait_for_the_worker_times_out_exactly_at_the_close_timeout() {
+        let t0 = Duration::from_secs(7);
+        let WorkerPoll::Pending(wait) = WaitForWorker::new(CLOSE_TIMEOUT).poll(t0, false) else {
+            panic!("the worker has not ended");
+        };
+        let WorkerPoll::Pending(wait) =
+            wait.poll(t0 + CLOSE_TIMEOUT - Duration::from_nanos(1), false)
+        else {
+            panic!("the close timeout has not passed");
+        };
+        assert_eq!(
+            wait.poll(t0 + CLOSE_TIMEOUT, true),
+            WorkerPoll::Ended,
+            "a worker that ended at the deadline is ended"
+        );
+        assert_eq!(wait.poll(t0 + CLOSE_TIMEOUT, false), WorkerPoll::TimedOut);
+    }
+
+    /// A worker that has ended at the first look is ended, even with a zero timeout;
+    /// one that has not is timed out at once.
+    #[test]
+    fn a_zero_wait_for_the_worker_looks_once() {
+        let now = Duration::from_secs(3);
+        assert_eq!(
+            WaitForWorker::new(Duration::ZERO).poll(now, true),
+            WorkerPoll::Ended
+        );
+        assert_eq!(
+            WaitForWorker::new(Duration::ZERO).poll(now, false),
+            WorkerPoll::TimedOut
+        );
     }
 
     #[test]

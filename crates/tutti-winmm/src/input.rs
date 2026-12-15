@@ -190,6 +190,7 @@ mod call {
     use crate::error::{Error, Operation, check, last_os};
     use crate::lifetime::{
         AfterClose, CLOSE_TIMEOUT, CallbacksPoll, MimClosePoll, Owner, Registry, Slot,
+        WaitForWorker, WorkerPoll,
     };
     use crate::ports::InputPort;
     use std::sync::Arc;
@@ -484,7 +485,9 @@ mod call {
         /// The wait is bounded, because winmm documents no timeout and a driver that
         /// never answers must not hang the caller: it waits up to two seconds for the
         /// callbacks already running to return, then, after `midiInClose`, up to two
-        /// seconds for `MIM_CLOSE`. A driver closes its port in milliseconds.
+        /// seconds for `MIM_CLOSE`; the worker thread that gives buffers back gets up
+        /// to two seconds to end before either. A driver closes its port in
+        /// milliseconds. A drop joins the worker without a limit.
         ///
         /// A close that does not end in `Ok` leaves the state allocated for the life
         /// of the process, because the OS may still reach it: the same leak a drop
@@ -497,6 +500,8 @@ mod call {
         /// [`Error::CloseInHandler`] when called inside the handler (the input is
         /// then left to a drop, which leaks it); [`Error::HandlerBusy`] when a
         /// callback has not returned within the timeout (the port stays open);
+        /// [`Error::WorkerBusy`] when the worker thread has not ended within the
+        /// timeout (the port stays open);
         /// [`Error::Os`] with the code of the first of `midiInReset`,
         /// `midiInUnprepareHeader` and `midiInClose` that failed (the close
         /// is still tried), or
@@ -511,14 +516,20 @@ mod call {
             {
                 return Err(Error::CloseInHandler);
             }
-            self.close_with_timeout(CLOSE_TIMEOUT)
+            self.close_with_timeout(CLOSE_TIMEOUT, Some(CLOSE_TIMEOUT))
         }
 
         /// Ends the input: marks it closing, stops the worker, waits up to `timeout`
         /// for the callbacks inside, resets and closes the port, and waits up to
         /// `timeout` for the driver's `MIM_CLOSE`. A zero `timeout` never waits: each
-        /// wait is looked at once, and a state not freed by then is leaked.
-        fn close_with_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
+        /// wait is looked at once, and a state not freed by then is leaked. The worker
+        /// is waited for up to `worker_timeout`, or without a limit for `None` (a
+        /// drop, which has nowhere to report a worker that does not end).
+        fn close_with_timeout(
+            &mut self,
+            timeout: Duration,
+            worker_timeout: Option<Duration>,
+        ) -> Result<(), Error> {
             let Some(owner) = self.owner.take() else {
                 return Ok(());
             };
@@ -537,8 +548,30 @@ mod call {
                 return Err(error);
             }
             if let Some(worker) = self.worker.take() {
-                // The wake above is what ends the worker. An `Err` means it panicked;
-                // either way it no longer touches the handle.
+                // The wake above is what ends the worker. With a limit, the worker
+                // is looked at until it has ended or the limit passes; one that has
+                // not ended may still queue buffers on the port, so the port stays
+                // open, the worker is detached and nothing is freed.
+                if let Some(limit) = worker_timeout {
+                    let origin = Instant::now();
+                    let mut wait = WaitForWorker::new(limit);
+                    loop {
+                        match wait.poll(origin.elapsed(), worker.is_finished()) {
+                            WorkerPoll::Ended => break,
+                            WorkerPoll::Pending(again) => {
+                                wait = again;
+                                std::thread::sleep(CLOSE_POLL);
+                            }
+                            WorkerPoll::TimedOut => {
+                                drop(worker);
+                                drop(callback_wait.leak());
+                                return Err(Error::WorkerBusy);
+                            }
+                        }
+                    }
+                }
+                // An `Err` means it panicked; either way it no longer touches the
+                // handle.
                 let _ = worker.join();
             }
             // Callbacks that found the input before it was marked finish. This is
@@ -606,7 +639,7 @@ mod call {
         /// the driver has not yet confirmed.
         fn drop(&mut self) {
             // The error of a drop has nowhere to go: the leak is its answer.
-            let _ = self.close_with_timeout(Duration::ZERO);
+            let _ = self.close_with_timeout(Duration::ZERO, None);
         }
     }
 

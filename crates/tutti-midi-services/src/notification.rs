@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tutti_rt_lock::Mutex;
 use tutti_rt_panic::Fuse;
-use windows_core::{IInspectable, Ref, Type};
+use windows_core::{IInspectable, Ref};
 
 use crate::call::{call, statics};
 use crate::ports::{Endpoint, LoopbackIds};
@@ -122,7 +122,6 @@ impl EndpointDeviceWatcher {
     where
         F: FnMut(Result<Notification, Error>) + Send + 'static,
     {
-        let call_error = crate::error::call;
         let added = {
             let (state, loopbacks) = (Arc::clone(state), loopbacks.clone());
             TypedEventHandler::<
@@ -130,7 +129,7 @@ impl EndpointDeviceWatcher {
                 MidiEndpointDeviceInformationAddedEventArgs,
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationAddedEventArgs>| {
-                    deliver_event(&state, args, |args| {
+                    deliver_event(&state, args.as_ref(), |args| {
                         call!(Operation::AddedDevice, *args, AddedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::AddedDevice }))
                             .and_then(|device| loopbacks.describe(&device))
@@ -139,10 +138,11 @@ impl EndpointDeviceWatcher {
                 },
             )
         };
-        let token = self
-            .watcher
-            .Added(&added)
-            .map_err(call_error(Operation::Added))?;
+        let token = call!(
+            Operation::Added,
+            self.watcher,
+            Added(windows_core::Interface::as_raw(&added)) -> i64
+        )?;
         self.tokens.push(Token::Added(token));
         let removed = {
             let state = Arc::clone(state);
@@ -151,7 +151,7 @@ impl EndpointDeviceWatcher {
                 MidiEndpointDeviceInformationRemovedEventArgs,
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationRemovedEventArgs>| {
-                    deliver_event(&state, args, |args| {
+                    deliver_event(&state, args.as_ref(), |args| {
                         // Only the id is read: what else a departed device still answers
                         // is not defined.
                         call!(Operation::RemovedDevice, *args, RemovedDevice() -> Option<MidiEndpointDeviceInformation>)
@@ -159,15 +159,16 @@ impl EndpointDeviceWatcher {
                             .and_then(|device| {
                                 call!(Operation::EndpointDeviceId, device, EndpointDeviceId() -> windows_core::HSTRING)
                             })
-                            .map(|id| Notification::Removed(id.to_string()))
+                            .map(|id| Notification::Removed(id.to_string_lossy()))
                     })
                 },
             )
         };
-        let token = self
-            .watcher
-            .Removed(&removed)
-            .map_err(call_error(Operation::Removed))?;
+        let token = call!(
+            Operation::Removed,
+            self.watcher,
+            Removed(windows_core::Interface::as_raw(&removed)) -> i64
+        )?;
         self.tokens.push(Token::Removed(token));
         let updated = {
             let (state, loopbacks) = (Arc::clone(state), loopbacks.clone());
@@ -176,7 +177,7 @@ impl EndpointDeviceWatcher {
                 MidiEndpointDeviceInformationUpdatedEventArgs,
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationUpdatedEventArgs>| {
-                    deliver_event(&state, args, |args| {
+                    deliver_event(&state, args.as_ref(), |args| {
                         call!(Operation::UpdatedDevice, *args, UpdatedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::UpdatedDevice }))
                             .and_then(|device| loopbacks.describe(&device))
@@ -185,10 +186,11 @@ impl EndpointDeviceWatcher {
                 },
             )
         };
-        let token = self
-            .watcher
-            .Updated(&updated)
-            .map_err(call_error(Operation::Updated))?;
+        let token = call!(
+            Operation::Updated,
+            self.watcher,
+            Updated(windows_core::Interface::as_raw(&updated)) -> i64
+        )?;
         self.tokens.push(Token::Updated(token));
         let stopped = {
             let state = Arc::clone(state);
@@ -197,10 +199,11 @@ impl EndpointDeviceWatcher {
                 Ok(())
             })
         };
-        let token = self
-            .watcher
-            .Stopped(&stopped)
-            .map_err(call_error(Operation::Stopped))?;
+        let token = call!(
+            Operation::Stopped,
+            self.watcher,
+            Stopped(windows_core::Interface::as_raw(&stopped)) -> i64
+        )?;
         self.tokens.push(Token::Stopped(token));
         Ok(())
     }
@@ -222,14 +225,13 @@ fn deliver<F: FnMut(Result<Notification, Error>)>(
 /// `Error::Refused` when the service passes none.
 fn deliver_event<F, A>(
     state: &HandlerState<F>,
-    args: Ref<A>,
+    args: Option<&A>,
     read: impl FnOnce(&A) -> Result<Notification, Error>,
 ) -> windows_core::Result<()>
 where
     F: FnMut(Result<Notification, Error>),
-    A: Type<A>,
 {
-    let change = args.as_ref().map_or(
+    let change = args.map_or(
         Err(Error::Refused {
             operation: Operation::EventArguments,
         }),
@@ -255,10 +257,16 @@ impl Drop for EndpointDeviceWatcher {
         // `Stopped` event reaches nobody.
         for token in &self.tokens {
             let _ = match *token {
-                Token::Added(t) => self.watcher.RemoveAdded(t),
-                Token::Removed(t) => self.watcher.RemoveRemoved(t),
-                Token::Updated(t) => self.watcher.RemoveUpdated(t),
-                Token::Stopped(t) => self.watcher.RemoveStopped(t),
+                Token::Added(t) => call!(Operation::RemoveAdded, self.watcher, RemoveAdded(t)),
+                Token::Removed(t) => {
+                    call!(Operation::RemoveRemoved, self.watcher, RemoveRemoved(t))
+                }
+                Token::Updated(t) => {
+                    call!(Operation::RemoveUpdated, self.watcher, RemoveUpdated(t))
+                }
+                Token::Stopped(t) => {
+                    call!(Operation::RemoveStopped, self.watcher, RemoveStopped(t))
+                }
             };
         }
         let _ = call!(Operation::Stop, self.watcher, Stop());

@@ -170,7 +170,15 @@ impl Connection {
         // left to undo and a failure must neither panic nor be reported. A handler whose removal
         // failed receives nothing once the session has disconnected the connection.
         if let Some(token) = self.token {
-            let _ = self.connection.RemoveMessageReceived(token);
+            let source: Result<IMidiMessageReceivedEventSource, _> =
+                windows_core::Interface::cast(&self.connection);
+            if let Ok(source) = source {
+                let _ = call!(
+                    Operation::RemoveMessageReceived,
+                    source,
+                    RemoveMessageReceived(token)
+                );
+            }
         }
         disconnect(&self.session, self.id);
     }
@@ -228,9 +236,13 @@ where
                 Ok(())
             },
         );
-    connection
-        .MessageReceived(&received)
-        .map_err(crate::error::call(Operation::MessageReceived))
+    let source: IMidiMessageReceivedEventSource = windows_core::Interface::cast(connection)
+        .map_err(crate::error::call(Operation::QueryInterface))?;
+    call!(
+        Operation::MessageReceived,
+        source,
+        MessageReceived(windows_core::Interface::as_raw(&received)) -> i64
+    )
 }
 
 /// Has the session disconnect the connection `id`. A failure is dropped: it runs on paths

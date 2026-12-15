@@ -15,8 +15,9 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 thiserror = { workspace = true, features = ["std"] }
-windows-collections = "0.3"
-windows-core = "0.62"
+windows-collections = "0.101"
+windows-core = "0.101"
+windows-time = "0.101"
 tutti-ump = { workspace = true }
 tutti-rt-lock = { workspace = true }
 tutti-rt-panic = { workspace = true }

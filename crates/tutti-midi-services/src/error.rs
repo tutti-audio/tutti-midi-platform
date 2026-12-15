@@ -154,6 +154,16 @@ pub enum Operation {
     QueryInterface,
     /// `MidiEndpointDeviceWatcher.Removed (registering the handler)`.
     Removed,
+    /// `RemoveAdded`.
+    RemoveAdded,
+    /// `RemoveMessageReceived`.
+    RemoveMessageReceived,
+    /// `RemoveRemoved`.
+    RemoveRemoved,
+    /// `RemoveStopped`.
+    RemoveStopped,
+    /// `RemoveUpdated`.
+    RemoveUpdated,
     /// `RemovedDevice`.
     RemovedDevice,
     /// `RepresentsMidi10Connection`.

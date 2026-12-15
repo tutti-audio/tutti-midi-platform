@@ -79,10 +79,10 @@ impl LoopbackIds {
         information: &MidiEndpointDeviceInformation,
     ) -> Result<Endpoint, Error> {
         let id = call!(Operation::EndpointDeviceId, *information, EndpointDeviceId() -> HSTRING)?
-            .to_string();
-        let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string();
+            .to_string_lossy();
+        let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string_lossy();
         // Device interface paths compare without regard to case.
-        let is = |loopback: &HSTRING| id.eq_ignore_ascii_case(&loopback.to_string());
+        let is = |loopback: &HSTRING| id.eq_ignore_ascii_case(&loopback.to_string_lossy());
         let loopback = if is(&self.a) {
             Some(Loopback::A)
         } else if is(&self.b) {
@@ -229,7 +229,7 @@ fn platform_block(block: &MidiFunctionBlock) -> Result<PlatformFunctionBlockInfo
         })?;
     Ok(PlatformFunctionBlockInfo {
         number: call!(Operation::Number, *block, Number() -> u8)?,
-        name: call!(Operation::Name, *block, Name() -> HSTRING)?.to_string(),
+        name: call!(Operation::Name, *block, Name() -> HSTRING)?.to_string_lossy(),
         active: call!(Operation::IsActive, *block, IsActive() -> bool)?,
         direction: call!(Operation::Direction, *block, Direction() -> MidiFunctionBlockDirection)?
             .0,

@@ -10,6 +10,6 @@ description = "Generates src/sys.rs of tutti-midi-services from the Windows MIDI
 [workspace]
 
 [dependencies]
-# `=0.65.0`: its output is on `windows-core` 0.62, the runtime the crate links. A newer
+# `=0.104.0`: its output is on `windows-core` 0.101, the runtime the crate links. A newer
 # generator brings a second WinRT runtime.
-windows-bindgen = "=0.65.0"
+windows-bindgen = "=0.104.0"

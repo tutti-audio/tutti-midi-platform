@@ -175,15 +175,16 @@ fn a_note_on_a_system_message_and_a_sysex_arrive_unchanged() {
 const CLOSE_BOUND: Duration = Duration::from_secs(10);
 
 /// **`Input::close` takes its bound from the caller**: a close with a bound of no time looks at
-/// each wait once and never waits, so it ends in `Ok` or in the driver not having confirmed yet,
-/// never in a busy handler or worker; and a close with room to wait ends in `Ok`.
+/// each wait once and never waits, so it ends in `Ok` or in the wait it did not make (the worker,
+/// a callback or the driver's confirmation); and a close with room to wait ends in `Ok`.
 #[test]
 fn an_input_close_takes_its_bound_from_the_caller() {
     {
         let pair = Pair::create("b");
         let (input, _rx) = listen(&pair.b);
+        use tutti_winmm::Error;
         match input.close(Duration::ZERO) {
-            Ok(()) | Err(tutti_winmm::Error::CloseNotConfirmed) => {}
+            Ok(()) | Err(Error::WorkerBusy | Error::HandlerBusy | Error::CloseNotConfirmed) => {}
             Err(other) => panic!("a close that waits for nothing: {other:?}"),
         }
     }

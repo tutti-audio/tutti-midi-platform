@@ -1014,26 +1014,14 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
         crate::support::skip(BEFORE_15);
         return;
     }
-    // CoreMIDI refuses a change to a block (`kMIDINotPermitted`) until the endpoint is
-    // listed, so the change follows the notification of its appearance.
-    let id = crate::support::unique_name("tutti-core-midi");
-    client();
-    let _manager = endpoints().expect("CoreMIDI lists the endpoints");
-    let notifications = Notifications::observe();
     let (endpoint, blocks) = create_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
-        &instance(&id),
+        &instance(&crate::support::unique_name("tutti-core-midi")),
         &[(keys(), Some(KEYS))],
         false,
         |_, _| {},
     )
     .expect("macOS 15 creates the endpoint with non-static blocks");
-    notifications.wait_for("the endpoint appears in the listing", || {
-        endpoints()
-            .expect("CoreMIDI lists the endpoints")
-            .iter()
-            .any(|e| e.instance.as_deref() == Some(id.as_str()))
-    });
     let block = &blocks[0];
     assert_eq!(not_permitted_wait(|| block.set_name("before")), Ok(()));
     let number = block.number();

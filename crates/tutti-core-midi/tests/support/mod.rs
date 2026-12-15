@@ -46,7 +46,7 @@ pub fn macos_major() -> Option<u32> {
 /// creation (-304) while it restarts, which it does after the last client of the
 /// system has left, and posts no notification a process with no client could wait on.
 /// The bound only guards a hang.
-pub const SERVER_WAIT: Duration = Duration::from_secs(60);
+pub const SERVER_WAIT: Duration = Duration::from_secs(20);
 
 /// How long [`attempts`] waits between two calls.
 const RETRY_PAUSE: Duration = Duration::from_millis(10);

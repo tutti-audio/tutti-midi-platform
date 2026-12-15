@@ -274,7 +274,7 @@ mod coremidi {
         mut attempt: impl FnMut() -> Result<T, Error>,
     ) -> Result<T, Error> {
         use std::time::{Duration, Instant};
-        const SERVER_WAIT: Duration = Duration::from_secs(60);
+        const SERVER_WAIT: Duration = Duration::from_secs(20);
         const RETRY_PAUSE: Duration = Duration::from_millis(10);
         let start = Instant::now();
         loop {

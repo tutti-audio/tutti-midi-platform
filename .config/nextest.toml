@@ -1,0 +1,11 @@
+# macOS's MIDI server (launchd's `com.apple.midiserver`) exits about six seconds after
+# its last client and is started by the next connection. A process whose one
+# connection to the MIDI server is made as the server exits (every `MIDIClientCreate`
+# or listing call of that process then fails with -304, and CoreMIDI makes no second
+# connection) never recovers, whatever its in-process retry: a fresh process does.
+# nextest runs each test in its own process, so a test that connects at that instant
+# is run again, once the server has settled. A run that retried is reported as FLAKY.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'package(tutti-core-midi)'
+retries = { backoff = "fixed", count = 3, delay = "8s" }

@@ -38,7 +38,9 @@ pub enum Loopback {
 pub struct Endpoint {
     /// The service's endpoint device id, which `Session::connect` takes.
     pub id: String,
-    /// The endpoint's name.
+    /// The endpoint's name, as the service picks the one to show, the user's choice among
+    /// them. It can change at any time (the watcher reports `Notification::Updated`), and it
+    /// is empty until the service has received one: see `EndpointInfo::discovery_complete`.
     pub name: String,
     /// Which diagnostic loopback endpoint it is, if it is one.
     pub loopback: Option<Loopback>,
@@ -148,6 +150,12 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
 /// no Endpoint Info, block list or block group. No stream configuration is no agreed
 /// protocol.
 fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<EndpointInfo, Error> {
+    // Read first: a true answer holds for everything read after it.
+    let discovery_complete = call!(
+        Operation::IsEndpointDiscoveryComplete,
+        *information,
+        IsEndpointDiscoveryComplete() -> bool
+    )?;
     let declared = call!(
         Operation::GetDeclaredEndpointInfo,
         *information,
@@ -219,6 +227,7 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
         info: endpoint_info(&info),
         blocks,
         protocol,
+        discovery_complete,
     })
 }
 

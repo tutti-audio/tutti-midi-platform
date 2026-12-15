@@ -144,6 +144,8 @@ pub enum Operation {
     HasStaticFunctionBlocks,
     /// `MidiGroup.Index`.
     Index,
+    /// `MidiEndpointDeviceInformation.IsEndpointDiscoveryComplete`.
+    IsEndpointDiscoveryComplete,
     /// `MidiFunctionBlock.IsActive`.
     IsActive,
     /// `MidiFunctionBlock.MaxSystemExclusive8Streams`.
@@ -297,6 +299,9 @@ impl core::fmt::Display for Operation {
             }
             Self::HasStaticFunctionBlocks => "MidiDeclaredEndpointInfo.HasStaticFunctionBlocks",
             Self::Index => "MidiGroup.Index",
+            Self::IsEndpointDiscoveryComplete => {
+                "MidiEndpointDeviceInformation.IsEndpointDiscoveryComplete"
+            }
             Self::IsActive => "MidiFunctionBlock.IsActive",
             Self::MaxSystemExclusive8Streams => "MidiFunctionBlock.MaxSystemExclusive8Streams",
             Self::MessageArguments => "MidiEndpointConnection.MessageReceived arguments",

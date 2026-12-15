@@ -206,7 +206,7 @@ fn a_message_sent_at_a_past_instant_arrives() {
 /// further (`MIDI_MAX_ALLOWED_SCHEDULER_SECONDS_INTO_FUTURE`), and the refusal is its own
 /// error, not a refused message.
 #[test]
-fn a_send_far_ahead_is_refused_as_too_far_ahead() {
+fn a_send_far_ahead_is_refused_as_a_timestamp_out_of_range() {
     let pair = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
     let at = ahead(&pair, Duration::from_secs(60));

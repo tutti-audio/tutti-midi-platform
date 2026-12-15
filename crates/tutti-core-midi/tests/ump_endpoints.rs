@@ -47,6 +47,9 @@ fn an_endpoint_lists_its_protocol_and_blocks() {
     assert_eq!(has_class, major >= 15, "the class exists from macOS 15");
     if !has_class {
         assert_eq!(endpoints().err(), Some(Error::UmpEndpointUnsupported));
+        support::skip(
+            "macOS before 15 has no MIDIUMPMutableEndpoint: only the refusal was checked",
+        );
         return;
     }
     // Nothing reads the manager before the endpoint exists: with no run loop in

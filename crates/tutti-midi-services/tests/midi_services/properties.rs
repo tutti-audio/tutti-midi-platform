@@ -27,7 +27,7 @@ fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
     for which in [Loopback::A, Loopback::B] {
         let declared = loopback(which)
             .info
-            .expect("the service answers for a diagnostic loopback endpoint");
+            .expect("the service reads a diagnostic loopback endpoint's info");
         assert!(
             declared.info.protocols == Protocols::from_bits(true, true),
             "{which:?}: {declared:?}"
@@ -41,5 +41,8 @@ fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
             MaybeReserved::Value(Count::new(0).unwrap())
         );
         assert!(declared.blocks.is_empty(), "{which:?}: {declared:?}");
+        // A loopback endpoint runs no discovery, so there is none left to wait for
+        // (`IsEndpointDiscoveryComplete` is true from the moment the endpoint is created).
+        assert!(declared.discovery_complete, "{which:?}: {declared:?}");
     }
 }

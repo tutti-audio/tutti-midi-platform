@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use crate::deadline::Deadline;
 use tutti_midi_services::{
-    Connection, Endpoint, Error, Loopback, Session, endpoints, ensure_service_available,
+    Connection, ConnectionSettings, Endpoint, EndpointDeviceEvent, Error, Loopback, Session,
+    endpoints, ensure_service_available,
 };
 use tutti_ump::Ump;
 
@@ -202,31 +203,106 @@ fn a_message_sent_at_a_past_instant_arrives() {
     );
 }
 
-/// **A send more than 20 s ahead is refused as too far ahead**: the service schedules no
-/// further (`MIDI_MAX_ALLOWED_SCHEDULER_SECONDS_INTO_FUTURE`), and the refusal is its own
-/// error, not a refused message.
+/// **A send further ahead than the service schedules is refused as too far ahead**: the limit
+/// is `MidiClock.TimestampConstantMessageQueueMaximumFutureTicks`, and the refusal is its
+/// own error, not a refused message.
 #[test]
 fn a_send_far_ahead_is_refused_as_a_timestamp_out_of_range() {
     let pair = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
-    let at = ahead(&pair, Duration::from_secs(60));
+    let now = pair.session.now().expect("the service's clock");
+    let at = now + pair.session.maximum_future_ticks() + pair.session.timestamp_frequency().get();
     assert_eq!(
         pair.sender.send(Some(at), &ump),
         Err(Error::TimestampOutOfRange)
     );
 }
 
-/// **A closed connection refuses a send**, and closing it again does nothing.
+/// **A send a second inside the limit is taken**: the limit is where the refusal starts, not
+/// before it. The service holds the message; nothing waits for it.
 #[test]
-fn a_closed_connection_refuses_a_send() {
+fn a_send_just_inside_the_maximum_future_ticks_is_taken() {
     let pair = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let now = pair.session.now().expect("the service's clock");
+    let at = now + pair.session.maximum_future_ticks() - pair.session.timestamp_frequency().get();
     pair.sender
-        .send(None, &ump)
-        .expect("an open connection sends");
-    pair.sender.close();
-    pair.sender.close();
-    assert_eq!(pair.sender.send(None, &ump), Err(Error::Closed));
+        .send(Some(at), &ump)
+        .expect("a time inside the limit is scheduled");
+}
+
+/// **A connection made with settings and a device handler opens, carries messages, and
+/// reports no device event while its endpoint stays**: a diagnostic loopback endpoint lasts
+/// as long as the service, so `EndpointDeviceDisconnected` is not raised. Both values of
+/// `AutoReconnect` are accepted by `MidiEndpointConnectionSettings`.
+#[test]
+fn a_connection_with_settings_carries_messages_and_reports_no_device_event() {
+    for auto_reconnect in [true, false] {
+        let (send_to, receive_on) = (loopback(Loopback::A), loopback(Loopback::B));
+        let session = Session::create("tutti-midi-services settings").expect("a session");
+        let settings = ConnectionSettings {
+            auto_reconnect,
+            ..ConnectionSettings::default()
+        };
+        let (device_tx, device_events) = channel::<EndpointDeviceEvent>();
+        let (tx, received) = channel();
+        let _receiver = session
+            .connect_with(
+                &receive_on.id,
+                settings,
+                move |received| {
+                    if let Ok((_, ump)) = received {
+                        let _ = tx.send(ump);
+                    }
+                },
+                move |event| {
+                    let _ = device_tx.send(event);
+                },
+            )
+            .expect("a connection with settings and a device handler");
+        let sender = session
+            .connect_send_only_with(&send_to.id, settings, |_| {})
+            .expect("a send-only connection with settings");
+        let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+        sender
+            .send(None, &ump)
+            .expect("the service takes the message");
+        let wait = Deadline::start();
+        assert_eq!(wait.recv(&received).expect("the message arrives"), ump);
+        assert!(
+            device_events.try_recv().is_err(),
+            "no device event while the endpoint stays (auto_reconnect {auto_reconnect})"
+        );
+        sender.close().expect("the sender closes");
+        session.close().expect("the session closes");
+    }
+}
+
+/// **Closing an open connection succeeds**: its handler is removed and the session
+/// disconnects it.
+#[test]
+fn closing_an_open_connection_succeeds() {
+    let Pair {
+        session, sender, ..
+    } = pair(Loopback::A);
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    sender.send(None, &ump).expect("an open connection sends");
+    sender.close().expect("an open connection closes");
+    session.close().expect("the session closes");
+}
+
+/// **A connection whose session closed refuses a send as closed**
+/// (`MidiSendMessageResults.EndpointConnectionClosedOrInvalid`: the connection was closed,
+/// or stopped being valid).
+#[test]
+fn a_send_on_a_connection_of_a_closed_session_is_refused_as_closed() {
+    let Pair {
+        session, sender, ..
+    } = pair(Loopback::A);
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    sender.send(None, &ump).expect("an open connection sends");
+    session.close().expect("the session closes");
+    assert_eq!(sender.send(None, &ump), Err(Error::Closed));
 }
 
 /// **The service lists both loopback endpoints once, each with a name.**

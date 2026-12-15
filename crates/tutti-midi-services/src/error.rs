@@ -34,7 +34,7 @@ pub enum Error {
         /// The WinRT member that refused.
         operation: Operation,
     },
-    /// The connection is closed: by `close`, by its session closing, or by the service.
+    /// The connection is closed: by its session closing or by the service.
     #[error("the endpoint connection is closed")]
     Closed,
     /// The service's message queue for the connection is full.
@@ -43,9 +43,10 @@ pub enum Error {
     /// The service's clock reports no frequency.
     #[error("the service's clock reports no frequency")]
     ZeroClockFrequency,
-    /// The time is further ahead than the service schedules: it refuses a time more than 20 s
-    /// ahead of its clock (`MIDI_MAX_ALLOWED_SCHEDULER_SECONDS_INTO_FUTURE`). The refusal is
-    /// final for that message.
+    /// The time is further ahead than the service schedules
+    /// (`MidiSendMessageResults.TimestampOutOfRange`; the limit is
+    /// `Session::maximum_future_ticks` ahead of the clock). The refusal is final for that
+    /// message.
     #[error("the time is too far ahead for the service to schedule")]
     TimestampOutOfRange,
     /// The service delivered words that are not one whole UMP message.
@@ -57,6 +58,11 @@ pub enum Error {
     /// The endpoint watcher stopped on its own: the service went away or the watcher failed.
     #[error("the endpoint device watcher stopped")]
     WatcherStopped,
+    /// The call held more words than the service takes in one transmission
+    /// (`MidiSendMessageResults.TransmissionWordCountExceeded`): nothing was sent. A message
+    /// longer than `Connection::max_words_per_transmission` can never be sent.
+    #[error("the message is longer than the service takes in one transmission")]
+    TransmissionWordCountExceeded,
     /// The service refused the message for a reason that is not a closed connection or a
     /// full buffer.
     #[error("the service refused the message (result {bits:#x})")]
@@ -78,61 +84,77 @@ impl Error {
     }
 }
 
-/// The WinRT member a call failed in or was refused by, named as the API names it.
+/// The WinRT member a call failed in or was refused by. `Display` names it as the API does,
+/// as `Class.Member` (`MidiSession.CreateEndpointConnection`), so an error's text says which
+/// call of `Windows.Devices.Midi2` it came from. A variant is named for its member, with the
+/// class added where the member's name alone is not one WinRT member's
+/// (`MidiSessionCreate` is `MidiSession.Create`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Operation {
-    /// `MidiEndpointDeviceWatcher.Added (registering the handler)`.
+    /// `MidiEndpointDeviceWatcher.Added` (registering the handler).
     Added,
-    /// `AddedDevice`.
+    /// `MidiEndpointDeviceInformationAddedEventArgs.AddedDevice`.
     AddedDevice,
-    /// `ConnectionId`.
+    /// `IMidiEndpointConnectionSource.ConnectionId`.
     ConnectionId,
-    /// `CreateEndpointConnection`.
+    /// `MidiSession.CreateEndpointConnection`.
     CreateEndpointConnection,
-    /// `DeclaredFunctionBlockCount`.
+    /// `MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount`.
     DeclaredFunctionBlockCount,
-    /// `DiagnosticsLoopbackAEndpointDeviceId`.
+    /// `MidiDiagnostics.DiagnosticsLoopbackAEndpointDeviceId`.
     DiagnosticsLoopbackAEndpointDeviceId,
-    /// `DiagnosticsLoopbackBEndpointDeviceId`.
+    /// `MidiDiagnostics.DiagnosticsLoopbackBEndpointDeviceId`.
     DiagnosticsLoopbackBEndpointDeviceId,
-    /// `Direction`.
+    /// `MidiFunctionBlock.Direction`.
     Direction,
-    /// `DisconnectEndpointConnection`.
+    /// `MidiSession.DisconnectEndpointConnection`.
     DisconnectEndpointConnection,
-    /// `EndpointDeviceId`.
+    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected` (registering the handler).
+    EndpointDeviceDisconnected,
+    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected` (registering the handler).
+    EndpointDeviceReconnected,
+    /// `MidiEndpointDeviceInformation.EndpointDeviceId`.
     EndpointDeviceId,
-    /// `EnsureServiceAvailable`.
+    /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (registering the handler).
+    EnumerationCompleted,
+    /// `MidiApi.EnsureServiceAvailable`.
     EnsureServiceAvailable,
-    /// The arguments the service called an event handler with.
+    /// The arguments of the event handlers of `MidiEndpointDeviceWatcher`.
     EventArguments,
-    /// `FillWordArray`.
+    /// `MidiMessageReceivedEventArgs.FillWordArray`.
     FillWordArray,
-    /// `FindAll`.
+    /// `MidiEndpointDeviceInformation.FindAll`.
     FindAll,
-    /// `FirstGroup`.
+    /// `MidiFunctionBlock.FirstGroup`.
     FirstGroup,
-    /// `GetDeclaredEndpointInfo`.
+    /// `MidiEndpointDeviceInformation.GetDeclaredEndpointInfo`.
     GetDeclaredEndpointInfo,
-    /// `GetDeclaredFunctionBlocks`.
+    /// `MidiEndpointDeviceInformation.GetDeclaredFunctionBlocks`.
     GetDeclaredFunctionBlocks,
-    /// `GetDeclaredStreamConfiguration`.
+    /// `MidiEndpointDeviceInformation.GetDeclaredStreamConfiguration`.
     GetDeclaredStreamConfiguration,
-    /// `GroupCount`.
+    /// `MidiFunctionBlock.GroupCount`.
     GroupCount,
-    /// `HasStaticFunctionBlocks`.
+    /// `MidiEndpointConnectionSettings.CreateInstance`.
+    MidiEndpointConnectionSettingsCreateInstance,
+    /// `MidiEndpointConnection.GetSupportedMaxMidiWordsPerTransmission`.
+    GetSupportedMaxMidiWordsPerTransmission,
+    /// `MidiDeclaredEndpointInfo.HasStaticFunctionBlocks`.
     HasStaticFunctionBlocks,
-    /// `Index`.
+    /// `MidiGroup.Index`.
     Index,
-    /// `IsActive`.
+    /// `MidiEndpointDeviceInformation.IsEndpointDiscoveryComplete`.
+    IsEndpointDiscoveryComplete,
+    /// `MidiFunctionBlock.IsActive`.
     IsActive,
-    /// `MaxSystemExclusive8Streams`.
+    /// `MidiFunctionBlock.MaxSystemExclusive8Streams`.
     MaxSystemExclusive8Streams,
-    /// The arguments the service called the message handler with.
+    /// The arguments of the `MidiEndpointConnection.MessageReceived` handler.
     MessageArguments,
-    /// `MessageReceived`.
+    /// `MidiEndpointConnection.MessageReceived` (registering the handler).
     MessageReceived,
-    /// `MidiCIMessageVersionFormat`.
+    /// `MidiFunctionBlock.MidiCIMessageVersionFormat`.
     MidiCIMessageVersionFormat,
     /// `MidiEndpointDeviceWatcher.Create`.
     MidiEndpointDeviceWatcherCreate,
@@ -140,76 +162,201 @@ pub enum Operation {
     MidiSessionClose,
     /// `MidiSession.Create`.
     MidiSessionCreate,
-    /// `Name`.
+    /// `MidiEndpointDeviceInformation.Name` or `MidiFunctionBlock.Name`.
     Name,
-    /// `Now`.
+    /// `MidiClock.Now`.
     Now,
-    /// `Number`.
+    /// `MidiFunctionBlock.Number`.
     Number,
-    /// `Open`.
+    /// `MidiEndpointConnection.Open`.
     Open,
-    /// `Protocol`.
+    /// `MidiDeclaredStreamConfiguration.Protocol`.
     Protocol,
     /// `QueryInterface`.
     QueryInterface,
-    /// `MidiEndpointDeviceWatcher.Removed (registering the handler)`.
+    /// `MidiEndpointDeviceWatcher.Removed` (registering the handler).
     Removed,
-    /// `RemoveAdded`.
+    /// `MidiEndpointDeviceWatcher.Added` (removing the handler).
     RemoveAdded,
-    /// `RemoveMessageReceived`.
+    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected` (removing the handler).
+    RemoveEndpointDeviceDisconnected,
+    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected` (removing the handler).
+    RemoveEndpointDeviceReconnected,
+    /// `MidiEndpointConnection.MessageReceived` (removing the handler).
     RemoveMessageReceived,
-    /// `RemoveRemoved`.
+    /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (removing the handler).
+    RemoveEnumerationCompleted,
+    /// `MidiEndpointDeviceWatcher.Removed` (removing the handler).
     RemoveRemoved,
-    /// `RemoveStopped`.
+    /// `MidiEndpointDeviceWatcher.Stopped` (removing the handler).
     RemoveStopped,
-    /// `RemoveUpdated`.
+    /// `MidiEndpointDeviceWatcher.Updated` (removing the handler).
     RemoveUpdated,
-    /// `RemovedDevice`.
+    /// `MidiEndpointDeviceInformationRemovedEventArgs.RemovedDevice`.
     RemovedDevice,
-    /// `RepresentsMidi10Connection`.
+    /// `MidiFunctionBlock.RepresentsMidi10Connection`.
     RepresentsMidi10Connection,
-    /// `SendSingleMessageWordArray`.
+    /// `MidiEndpointConnection.SendMultipleMessagesWordArray`.
+    SendMultipleMessagesWordArray,
+    /// `MidiEndpointConnection.SendSingleMessageWordArray`.
     SendSingleMessageWordArray,
-    /// `SpecificationVersionMajor`.
+    /// `MidiDeclaredEndpointInfo.SpecificationVersionMajor`.
     SpecificationVersionMajor,
-    /// `SpecificationVersionMinor`.
+    /// `MidiDeclaredEndpointInfo.SpecificationVersionMinor`.
     SpecificationVersionMinor,
-    /// `Start`.
+    /// `MidiEndpointDeviceWatcher.Start`.
     Start,
-    /// `Stop`.
+    /// `MidiEndpointDeviceWatcher.Stop`.
     Stop,
-    /// `MidiEndpointDeviceWatcher.Stopped (registering the handler)`.
+    /// `MidiEndpointDeviceWatcher.Stopped` (registering the handler).
     Stopped,
-    /// `SupportsMidi10Protocol`.
+    /// `MidiDeclaredEndpointInfo.SupportsMidi10Protocol`.
     SupportsMidi10Protocol,
-    /// `SupportsMidi20Protocol`.
+    /// `MidiDeclaredEndpointInfo.SupportsMidi20Protocol`.
     SupportsMidi20Protocol,
-    /// `SupportsReceivingJitterReductionTimestamps`.
+    /// `MidiDeclaredEndpointInfo.SupportsReceivingJitterReductionTimestamps`.
     SupportsReceivingJitterReductionTimestamps,
-    /// `SupportsSendingJitterReductionTimestamps`.
+    /// `MidiDeclaredEndpointInfo.SupportsSendingJitterReductionTimestamps`.
     SupportsSendingJitterReductionTimestamps,
-    /// `Timestamp`.
+    /// `MidiMessageReceivedEventArgs.Timestamp`.
     Timestamp,
-    /// `TimestampConstantSendImmediately`.
+    /// `MidiClock.TimestampConstantMessageQueueMaximumFutureTicks`.
+    TimestampConstantMessageQueueMaximumFutureTicks,
+    /// `MidiClock.TimestampConstantSendImmediately`.
     TimestampConstantSendImmediately,
-    /// `TimestampFrequency`.
+    /// `MidiClock.TimestampFrequency`.
     TimestampFrequency,
-    /// `UIHint`.
+    /// `MidiFunctionBlock.UIHint`.
     UIHint,
-    /// `MidiEndpointDeviceWatcher.Updated (registering the handler)`.
+    /// `MidiEndpointDeviceWatcher.Updated` (registering the handler).
     Updated,
-    /// `UpdatedDevice`.
+    /// `MidiEndpointDeviceInformationUpdatedEventArgs.UpdatedDevice`.
     UpdatedDevice,
-    /// `IVectorView::GetAt`.
+    /// `IVectorView.GetAt`.
     VectorViewGetAt,
-    /// `IVectorView::Size`.
+    /// `IVectorView.Size`.
     VectorViewSize,
 }
 
 impl core::fmt::Display for Operation {
-    /// The member's name.
+    /// The member as `Class.Member`.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        core::fmt::Debug::fmt(self, f)
+        f.write_str(match self {
+            Self::Added => "MidiEndpointDeviceWatcher.Added (registering the handler)",
+            Self::AddedDevice => "MidiEndpointDeviceInformationAddedEventArgs.AddedDevice",
+            Self::ConnectionId => "IMidiEndpointConnectionSource.ConnectionId",
+            Self::CreateEndpointConnection => "MidiSession.CreateEndpointConnection",
+            Self::DeclaredFunctionBlockCount => {
+                "MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount"
+            }
+            Self::DiagnosticsLoopbackAEndpointDeviceId => {
+                "MidiDiagnostics.DiagnosticsLoopbackAEndpointDeviceId"
+            }
+            Self::DiagnosticsLoopbackBEndpointDeviceId => {
+                "MidiDiagnostics.DiagnosticsLoopbackBEndpointDeviceId"
+            }
+            Self::Direction => "MidiFunctionBlock.Direction",
+            Self::DisconnectEndpointConnection => "MidiSession.DisconnectEndpointConnection",
+            Self::EndpointDeviceId => "MidiEndpointDeviceInformation.EndpointDeviceId",
+            Self::EnsureServiceAvailable => "MidiApi.EnsureServiceAvailable",
+            Self::EnumerationCompleted => {
+                "MidiEndpointDeviceWatcher.EnumerationCompleted (registering the handler)"
+            }
+            Self::RemoveEnumerationCompleted => {
+                "MidiEndpointDeviceWatcher.EnumerationCompleted (removing the handler)"
+            }
+            Self::EndpointDeviceDisconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceDisconnected (registering the handler)"
+            }
+            Self::EndpointDeviceReconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceReconnected (registering the handler)"
+            }
+            Self::RemoveEndpointDeviceDisconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceDisconnected (removing the handler)"
+            }
+            Self::RemoveEndpointDeviceReconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceReconnected (removing the handler)"
+            }
+            Self::MidiEndpointConnectionSettingsCreateInstance => {
+                "MidiEndpointConnectionSettings.CreateInstance"
+            }
+            Self::EventArguments => "MidiEndpointDeviceWatcher event arguments",
+            Self::FillWordArray => "MidiMessageReceivedEventArgs.FillWordArray",
+            Self::FindAll => "MidiEndpointDeviceInformation.FindAll",
+            Self::FirstGroup => "MidiFunctionBlock.FirstGroup",
+            Self::GetDeclaredEndpointInfo => {
+                "MidiEndpointDeviceInformation.GetDeclaredEndpointInfo"
+            }
+            Self::GetDeclaredFunctionBlocks => {
+                "MidiEndpointDeviceInformation.GetDeclaredFunctionBlocks"
+            }
+            Self::GetDeclaredStreamConfiguration => {
+                "MidiEndpointDeviceInformation.GetDeclaredStreamConfiguration"
+            }
+            Self::GroupCount => "MidiFunctionBlock.GroupCount",
+            Self::GetSupportedMaxMidiWordsPerTransmission => {
+                "MidiEndpointConnection.GetSupportedMaxMidiWordsPerTransmission"
+            }
+            Self::HasStaticFunctionBlocks => "MidiDeclaredEndpointInfo.HasStaticFunctionBlocks",
+            Self::Index => "MidiGroup.Index",
+            Self::IsEndpointDiscoveryComplete => {
+                "MidiEndpointDeviceInformation.IsEndpointDiscoveryComplete"
+            }
+            Self::IsActive => "MidiFunctionBlock.IsActive",
+            Self::MaxSystemExclusive8Streams => "MidiFunctionBlock.MaxSystemExclusive8Streams",
+            Self::MessageArguments => "MidiEndpointConnection.MessageReceived arguments",
+            Self::MessageReceived => {
+                "MidiEndpointConnection.MessageReceived (registering the handler)"
+            }
+            Self::MidiCIMessageVersionFormat => "MidiFunctionBlock.MidiCIMessageVersionFormat",
+            Self::MidiEndpointDeviceWatcherCreate => "MidiEndpointDeviceWatcher.Create",
+            Self::MidiSessionClose => "MidiSession.Close",
+            Self::MidiSessionCreate => "MidiSession.Create",
+            Self::Name => "Name",
+            Self::Now => "MidiClock.Now",
+            Self::Number => "MidiFunctionBlock.Number",
+            Self::Open => "MidiEndpointConnection.Open",
+            Self::Protocol => "MidiDeclaredStreamConfiguration.Protocol",
+            Self::QueryInterface => "QueryInterface",
+            Self::Removed => "MidiEndpointDeviceWatcher.Removed (registering the handler)",
+            Self::RemoveAdded => "MidiEndpointDeviceWatcher.Added (removing the handler)",
+            Self::RemoveMessageReceived => {
+                "MidiEndpointConnection.MessageReceived (removing the handler)"
+            }
+            Self::RemoveRemoved => "MidiEndpointDeviceWatcher.Removed (removing the handler)",
+            Self::RemoveStopped => "MidiEndpointDeviceWatcher.Stopped (removing the handler)",
+            Self::RemoveUpdated => "MidiEndpointDeviceWatcher.Updated (removing the handler)",
+            Self::RemovedDevice => "MidiEndpointDeviceInformationRemovedEventArgs.RemovedDevice",
+            Self::RepresentsMidi10Connection => "MidiFunctionBlock.RepresentsMidi10Connection",
+            Self::SendMultipleMessagesWordArray => {
+                "MidiEndpointConnection.SendMultipleMessagesWordArray"
+            }
+            Self::SendSingleMessageWordArray => "MidiEndpointConnection.SendSingleMessageWordArray",
+            Self::SpecificationVersionMajor => "MidiDeclaredEndpointInfo.SpecificationVersionMajor",
+            Self::SpecificationVersionMinor => "MidiDeclaredEndpointInfo.SpecificationVersionMinor",
+            Self::Start => "MidiEndpointDeviceWatcher.Start",
+            Self::Stop => "MidiEndpointDeviceWatcher.Stop",
+            Self::Stopped => "MidiEndpointDeviceWatcher.Stopped (registering the handler)",
+            Self::SupportsMidi10Protocol => "MidiDeclaredEndpointInfo.SupportsMidi10Protocol",
+            Self::SupportsMidi20Protocol => "MidiDeclaredEndpointInfo.SupportsMidi20Protocol",
+            Self::SupportsReceivingJitterReductionTimestamps => {
+                "MidiDeclaredEndpointInfo.SupportsReceivingJitterReductionTimestamps"
+            }
+            Self::SupportsSendingJitterReductionTimestamps => {
+                "MidiDeclaredEndpointInfo.SupportsSendingJitterReductionTimestamps"
+            }
+            Self::Timestamp => "MidiMessageReceivedEventArgs.Timestamp",
+            Self::TimestampConstantMessageQueueMaximumFutureTicks => {
+                "MidiClock.TimestampConstantMessageQueueMaximumFutureTicks"
+            }
+            Self::TimestampConstantSendImmediately => "MidiClock.TimestampConstantSendImmediately",
+            Self::TimestampFrequency => "MidiClock.TimestampFrequency",
+            Self::UIHint => "MidiFunctionBlock.UIHint",
+            Self::Updated => "MidiEndpointDeviceWatcher.Updated (registering the handler)",
+            Self::UpdatedDevice => "MidiEndpointDeviceInformationUpdatedEventArgs.UpdatedDevice",
+            Self::VectorViewGetAt => "IVectorView.GetAt",
+            Self::VectorViewSize => "IVectorView.Size",
+        })
     }
 }
 
@@ -218,5 +365,31 @@ pub(crate) fn call(operation: Operation) -> impl FnOnce(windows_core::Error) -> 
     move |e| Error::Os {
         operation,
         code: e.code().0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **An error's text names the WinRT member as `Class.Member`**, the one a reader finds in
+    /// Microsoft's reference, with the `HRESULT` of a failure.
+    #[test]
+    fn an_error_names_the_winrt_member() {
+        let failed = Error::Os {
+            operation: Operation::CreateEndpointConnection,
+            code: 0x8000_4005_u32.cast_signed(),
+        };
+        assert_eq!(
+            failed.to_string(),
+            "MidiSession.CreateEndpointConnection failed (0x80004005)"
+        );
+        let refused = Error::Refused {
+            operation: Operation::Open,
+        };
+        assert_eq!(
+            refused.to_string(),
+            "MidiEndpointConnection.Open was refused"
+        );
     }
 }

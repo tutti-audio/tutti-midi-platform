@@ -43,3 +43,42 @@ fn a_started_watcher_reports_each_listed_endpoint_as_added() {
         }
     }
 }
+
+/// **A started watcher reports the end of its first pass after every endpoint the service
+/// lists**: `EnumerationCompleted` is "raised when the first pass of finding devices is done",
+/// so each loopback endpoint is `Added` before it, and it is reported once.
+#[test]
+fn a_started_watcher_reports_the_end_of_its_first_pass_after_the_listed_endpoints() {
+    ensure_service_available().expect("the MIDI service is available");
+    let mut waiting: BTreeSet<String> = endpoints()
+        .expect("the service lists its endpoints")
+        .iter()
+        .filter(|e| e.loopback.is_some())
+        .map(|e| e.id.to_lowercase())
+        .collect();
+    assert_eq!(waiting.len(), 2, "both loopback endpoints");
+    let (tx, changes) = channel();
+    let _watcher = EndpointDeviceWatcher::start(move |change| {
+        // The test may have ended: a send to a dropped receiver is the end.
+        let _ = tx.send(change);
+    })
+    .expect("the watcher starts");
+    let wait = Deadline::start();
+    loop {
+        let change = wait
+            .recv(&changes)
+            .expect("the first pass ends")
+            .expect("a change that can be read");
+        match change {
+            Notification::Added(endpoint) => {
+                waiting.remove(&endpoint.id.to_lowercase());
+            }
+            Notification::EnumerationCompleted => break,
+            _ => {}
+        }
+    }
+    assert!(
+        waiting.is_empty(),
+        "{waiting:?} not added before the end of the first pass"
+    );
+}

@@ -16,7 +16,8 @@ use tutti_ump::sysex8::MaxStreams;
 pub struct FunctionBlockInfo {
     /// The block's fields, its number included.
     pub info: Info,
-    /// Its name, if it has one.
+    /// Its name, or `None` when the name is blank: the block has none, or its name has not
+    /// been received yet (the endpoint's `discovery_complete` tells which, once it is true).
     pub name: Option<String>,
 }
 
@@ -53,8 +54,9 @@ pub(crate) struct PlatformEndpointInfo {
 /// What the service declares of an endpoint: its Endpoint Info Notification (M2-104 §7.1.2),
 /// its Function Block Info Notifications and the protocol agreed.
 ///
-/// An endpoint whose discovery has not completed declares what the service defaulted from
-/// its transport, and no blocks.
+/// An endpoint whose discovery has not completed (`discovery_complete` is false) declares what
+/// the service defaulted from its transport, and no blocks. When discovery completes the
+/// watcher reports the endpoint as `Notification::Updated`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointInfo {
     /// The protocols it supports, its JR Timestamp capabilities, its UMP version and how
@@ -66,10 +68,22 @@ pub struct EndpointInfo {
     /// negotiation. `None` when they have agreed on none (yet), which is neither MIDI 1.0 nor
     /// MIDI 2.0.
     pub protocol: Option<Protocol>,
+    /// `IsEndpointDiscoveryComplete`: true when the service has finished asking the device
+    /// about itself, or when discovery timed out. For an endpoint that does not use discovery
+    /// in the protocol, such as a MIDI 1.0 device, it is true from the moment the endpoint
+    /// is created. It is read before the rest of the info, so a true here means the rest
+    /// was read after discovery finished.
+    pub discovery_complete: bool,
 }
 
 /// The Endpoint Info Notification `info` reads as. A count of Function Blocks above 32
 /// saturates to the most the field holds, as a count read from ALSA does.
+///
+/// M2-104 §7.1.2 reserves a count of 0x21-0x7F, so a service that reports one is at fault,
+/// and the saturated 32 reads as a valid count. The service's count is a byte and the field
+/// is seven bits, so keeping the reserved value needs `tutti-ump` to build a `MaybeReserved`
+/// from an OS's count (`MaybeReserved::from_raw` is for a raw the field holds); until it does
+/// this saturates.
 pub(crate) fn endpoint_info(info: &PlatformEndpointInfo) -> stream::EndpointInfo {
     stream::EndpointInfo {
         version: UmpVersion {

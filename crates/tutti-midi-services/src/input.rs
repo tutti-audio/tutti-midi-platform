@@ -2,30 +2,72 @@
 //! One type does both, so it lives here.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tutti_rt_lock::Mutex;
 use tutti_rt_panic::Fuse;
 use tutti_ump::Ump;
-use windows_core::{HSTRING, Ref};
+use windows_core::{HSTRING, IInspectable, Ref};
 
 use crate::call::{abi, call};
 use crate::clock::Clock;
 use crate::sys::Windows::Devices::Midi2::IMidiEndpointConnectionSource;
 use crate::sys::Windows::Devices::Midi2::{
-    IMidiMessageReceivedEventSource, MidiEndpointConnection, MidiMessageReceivedEventArgs,
-    MidiSendMessageResults, MidiSession,
+    IMidiMessageReceivedEventSource, MidiEndpointConnection, MidiEndpointConnectionSettings,
+    MidiMessageReceivedEventArgs, MidiSendMessageResults, MidiSession,
 };
 use crate::sys::Windows::Foundation::TypedEventHandler;
+use crate::transmission::transmissions;
 use crate::{Error, Operation};
+
+/// How a connection behaves: the service's `MidiEndpointConnectionSettings`. `Default` is
+/// the service's default settings, which `Session::connect` uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    /// `WaitForEndpointReceiptOnSend`: when true, each send call waits for the service to
+    /// confirm it got the message before returning. Sending gets slower, but in some cases
+    /// it is more reliable. False by default.
+    pub wait_for_endpoint_receipt_on_send: bool,
+    /// `AutoReconnect`: when true, if the endpoint device disconnects and then comes back
+    /// while the connection is still open, the connection reconnects to it automatically
+    /// (and reports `EndpointDeviceEvent::Reconnected`). True by default.
+    pub auto_reconnect: bool,
+}
+
+impl Default for ConnectionSettings {
+    fn default() -> Self {
+        Self {
+            wait_for_endpoint_receipt_on_send: false,
+            auto_reconnect: true,
+        }
+    }
+}
+
+/// What happened to the endpoint device a connection is for, as the service raises it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointDeviceEvent {
+    /// `EndpointDeviceDisconnected`: the endpoint device disconnected.
+    Disconnected,
+    /// `EndpointDeviceReconnected`: the endpoint device reconnected. The service raises it
+    /// only when `ConnectionSettings::auto_reconnect` is on.
+    Reconnected,
+}
+
+/// A registered handler, by the event it is for, with the token its removal takes.
+#[derive(Clone, Copy, Debug)]
+enum Token {
+    MessageReceived(i64),
+    EndpointDeviceDisconnected(i64),
+    EndpointDeviceReconnected(i64),
+}
 
 /// An open connection to an endpoint: the service's `MidiEndpointConnection`.
 ///
 /// One connection both receives (through the handler `Session::connect` registers) and sends, so it
 /// is one type with the service's word for it, not an input and an output.
 ///
-/// Dropping it closes it: its message handler is removed and the session disconnects it.
-/// A handler call already running finishes, and the handler is released after it.
+/// [`close`](Self::close) closes it and reports how that went; dropping it closes it too, and
+/// drops what fails: its handlers are removed and the session disconnects it. A
+/// handler call already running finishes, and the handler is released after it.
 #[derive(Debug)]
 pub struct Connection {
     /// The session the connection was made on, which disconnects it.
@@ -34,60 +76,39 @@ pub struct Connection {
     clock: Clock,
     /// The connection's id, which the session disconnects it by.
     id: windows_core::GUID,
-    /// The token of the registered message handler, `None` for a connection that receives
-    /// into none.
-    token: Option<i64>,
-    /// Contains a panic of the message handler: the first one ends the delivery.
+    /// The registered handlers, in the order they were registered.
+    tokens: Vec<Token>,
+    /// Contains a panic of a handler: the first one ends the delivery.
     fuse: Arc<Fuse>,
-    closed: AtomicBool,
+    /// Whether `close` already undid the connection, so the drop has nothing left to do.
+    closed: bool,
 }
 
 impl Connection {
-    /// Creates the connection, registers `on_message` as its handler, then opens it: the
-    /// service sends nothing before the open.
-    pub(crate) fn open_receiving<F>(
+    /// Creates the connection (with `settings`, or the service's defaults for `None`),
+    /// registers the handlers it is given, then opens it: the service sends nothing before
+    /// the open, and its events are attached before it.
+    pub(crate) fn open<F, G>(
         session: &MidiSession,
         clock: Clock,
         endpoint_id: &str,
-        on_message: F,
+        settings: Option<ConnectionSettings>,
+        on_message: Option<F>,
+        on_device: Option<G>,
     ) -> Result<Self, Error>
     where
         F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+        G: FnMut(EndpointDeviceEvent) + Send + 'static,
     {
-        let (connection, id) = create(session, endpoint_id)?;
+        let (connection, id) = create(session, endpoint_id, settings)?;
         let fuse = Arc::new(Fuse::new());
-        match register(&connection, &fuse, on_message) {
-            Ok(token) => Self::open(session, clock, connection, id, Some((token, fuse))),
+        let tokens = match register(&connection, &fuse, on_message, on_device) {
+            Ok(tokens) => tokens,
             Err(e) => {
                 // The registration's error is the one to report.
-                disconnect(session, id);
-                Err(e)
+                let _ = disconnect(session, id);
+                return Err(e);
             }
-        }
-    }
-
-    /// Creates the connection and opens it with no handler: nothing reads what the endpoint
-    /// sends.
-    pub(crate) fn open_send_only(
-        session: &MidiSession,
-        clock: Clock,
-        endpoint_id: &str,
-    ) -> Result<Self, Error> {
-        let (connection, id) = create(session, endpoint_id)?;
-        Self::open(session, clock, connection, id, None)
-    }
-
-    /// Opens `connection`, whose handler is registered under `token` if it has one.
-    fn open(
-        session: &MidiSession,
-        clock: Clock,
-        connection: MidiEndpointConnection,
-        id: windows_core::GUID,
-        registered: Option<(i64, Arc<Fuse>)>,
-    ) -> Result<Self, Error> {
-        let (token, fuse) = match registered {
-            Some((token, fuse)) => (Some(token), fuse),
-            None => (None, Arc::new(Fuse::new())),
         };
         // From here a drop closes it, so a failed open undoes the registration.
         let this = Self {
@@ -95,9 +116,9 @@ impl Connection {
             connection,
             clock,
             id,
-            token,
+            tokens,
             fuse,
-            closed: AtomicBool::new(false),
+            closed: false,
         };
         // A failure returns with `this` dropped, which undoes the registration.
         if call!(Operation::Open, this.connection, Open() -> bool)? {
@@ -109,8 +130,8 @@ impl Connection {
         }
     }
 
-    /// Whether the message handler panicked. The panic was contained, and the handler is
-    /// not called again.
+    /// Whether a handler panicked. The panic was contained, and the handlers are not called
+    /// again.
     #[must_use]
     pub fn panicked(&self) -> bool {
         self.fuse.is_blown()
@@ -121,13 +142,10 @@ impl Connection {
     ///
     /// # Errors
     ///
-    /// `Error::Closed` for a closed connection, `Error::TimestampOutOfRange` for one more than 20 s ahead, which the service
+    /// `Error::Closed` for a closed connection, `Error::TimestampOutOfRange` for one too far ahead, which the service
     /// refuses, `Error::BufferFull` when the service cannot take the message now and
     /// `Error::MessageRefused` for any other refusal.
     pub fn send(&self, at: Option<u64>, ump: &Ump) -> Result<(), Error> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
         let timestamp = self.clock.timestamp(at);
         let words = ump.words();
         // `Ump::words` is one to four words, so both counts fit. Only the word count saturates,
@@ -146,41 +164,143 @@ impl Connection {
                 words.as_ptr()
             ) -> MidiSendMessageResults
         )?;
-        if result.contains(MidiSendMessageResults::Succeeded) {
-            Ok(())
-        } else if result.contains(MidiSendMessageResults::EndpointConnectionClosedOrInvalid) {
-            Err(Error::Closed)
-        } else if result.contains(MidiSendMessageResults::BufferFull) {
-            Err(Error::BufferFull)
-        } else if result.contains(MidiSendMessageResults::TimestampOutOfRange) {
-            Err(Error::TimestampOutOfRange)
-        } else {
-            Err(Error::MessageRefused { bits: result.0 })
-        }
+        send_result(result)
     }
 
-    /// Closes the connection: its handler is removed and the session disconnects it. A
-    /// second close does nothing, and a closed connection refuses a send.
-    pub fn close(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+    /// Sends every message of `umps` at the timestamp `at`, as `send` does one, in as few calls
+    /// to the service as it takes. A call carries at most
+    /// [`max_words_per_transmission`](Self::max_words_per_transmission) words and holds whole
+    /// messages only: the split falls between messages, never inside one. Every message
+    /// gets the same timestamp.
+    ///
+    /// The calls stop at the first one that fails. The calls before it were sent and have
+    /// reached the endpoint, so a failure can leave a run of messages partly delivered.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Self::send), and `Error::TransmissionWordCountExceeded` for a message that is
+    /// longer than one transmission. `Error::Os` when the limit cannot be read.
+    pub fn send_all(&self, at: Option<u64>, umps: &[Ump]) -> Result<(), Error> {
+        if umps.is_empty() {
+            return Ok(());
         }
-        // Failures are dropped on purpose. `close` runs from `Drop`, possibly while unwinding and
-        // possibly after the session closed or the service went away, where there is nothing
-        // left to undo and a failure must neither panic nor be reported. A handler whose removal
-        // failed receives nothing once the session has disconnected the connection.
-        if let Some(token) = self.token {
-            let source: Result<IMidiMessageReceivedEventSource, _> =
-                windows_core::Interface::cast(&self.connection);
-            if let Ok(source) = source {
-                let _ = call!(
+        let max = usize::try_from(self.max_words_per_transmission()?).unwrap_or(usize::MAX);
+        let calls = transmissions(umps, max).ok_or(Error::TransmissionWordCountExceeded)?;
+        let words: Vec<u32> = umps.iter().flat_map(|ump| ump.words()).copied().collect();
+        let timestamp = self.clock.timestamp(at);
+        for range in calls {
+            // Each call is handed its own words, whole messages within the service's limit
+            // (a `u32`), so the count and the array length are the same and fit.
+            let chunk = &words[range];
+            let len =
+                u32::try_from(chunk.len()).map_err(|_| Error::TransmissionWordCountExceeded)?;
+            let result = call!(
+                Operation::SendMultipleMessagesWordArray,
+                self.connection,
+                SendMultipleMessagesWordArray(timestamp, 0, len, len, chunk.as_ptr())
+                    -> MidiSendMessageResults
+            )?;
+            send_result(result)?;
+        }
+        Ok(())
+    }
+
+    /// The most 32-bit words one call to the service carries
+    /// (`GetSupportedMaxMidiWordsPerTransmission`). The service may change it, so it is read
+    /// from the connection each time, never kept.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Os` when the read fails.
+    pub fn max_words_per_transmission(&self) -> Result<u32, Error> {
+        call!(
+            Operation::GetSupportedMaxMidiWordsPerTransmission,
+            self.connection,
+            GetSupportedMaxMidiWordsPerTransmission() -> u32
+        )
+    }
+
+    /// Closes the connection: its handler is removed and the session disconnects it. The
+    /// connection is gone after the call, whether it succeeds or not.
+    ///
+    /// A send on a connection the session or the service closed first is refused as
+    /// `Error::Closed` by the service.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Os` for the first step that fails (the handler's removal, then the
+    /// session's disconnect). Both steps are tried, so the connection is closed as far as it
+    /// can be.
+    pub fn close(mut self) -> Result<(), Error> {
+        self.closed = true;
+        self.undo()
+    }
+
+    /// Removes the handlers and has the session disconnect the connection, trying each and
+    /// returning the first failure.
+    fn undo(&self) -> Result<(), Error> {
+        let mut first = Ok(());
+        for token in &self.tokens {
+            // Each removal is tried, whatever the ones before it returned.
+            first = first.and(self.remove(*token));
+        }
+        // A handler whose removal failed receives nothing once the session has disconnected
+        // the connection.
+        first.and(disconnect(&self.session, self.id))
+    }
+
+    /// Removes the handler registered under `token`.
+    fn remove(&self, token: Token) -> Result<(), Error> {
+        match token {
+            Token::MessageReceived(token) => {
+                let source: IMidiMessageReceivedEventSource = self.source()?;
+                call!(
                     Operation::RemoveMessageReceived,
                     source,
                     RemoveMessageReceived(token)
-                );
+                )
+            }
+            Token::EndpointDeviceDisconnected(token) => {
+                let source: IMidiEndpointConnectionSource = self.source()?;
+                call!(
+                    Operation::RemoveEndpointDeviceDisconnected,
+                    source,
+                    RemoveEndpointDeviceDisconnected(token)
+                )
+            }
+            Token::EndpointDeviceReconnected(token) => {
+                let source: IMidiEndpointConnectionSource = self.source()?;
+                call!(
+                    Operation::RemoveEndpointDeviceReconnected,
+                    source,
+                    RemoveEndpointDeviceReconnected(token)
+                )
             }
         }
-        disconnect(&self.session, self.id);
+    }
+
+    /// The connection as the event source interface `I`.
+    fn source<I: windows_core::Interface>(&self) -> Result<I, Error> {
+        windows_core::Interface::cast(&self.connection)
+            .map_err(crate::error::call(Operation::QueryInterface))
+    }
+}
+
+/// What a send's `MidiSendMessageResults` means: the first reason of a failure the call
+/// names, or success.
+fn send_result(result: MidiSendMessageResults) -> Result<(), Error> {
+    if result.contains(MidiSendMessageResults::Succeeded) {
+        Ok(())
+    } else if result.contains(MidiSendMessageResults::EndpointConnectionClosedOrInvalid) {
+        Err(Error::Closed)
+    } else if result.contains(MidiSendMessageResults::BufferFull) {
+        Err(Error::BufferFull)
+    } else if result.contains(MidiSendMessageResults::TimestampOutOfRange) {
+        Err(Error::TimestampOutOfRange)
+    } else if result.contains(MidiSendMessageResults::TransmissionWordCountExceeded) {
+        Err(Error::TransmissionWordCountExceeded)
+    } else {
+        Err(Error::MessageRefused { bits: result.0 })
     }
 }
 
@@ -188,13 +308,33 @@ impl Connection {
 fn create(
     session: &MidiSession,
     endpoint_id: &str,
+    settings: Option<ConnectionSettings>,
 ) -> Result<(MidiEndpointConnection, windows_core::GUID), Error> {
     let endpoint_id = HSTRING::from(endpoint_id);
-    let connection = call!(
-        Operation::CreateEndpointConnection,
-        *session,
-        CreateEndpointConnection(abi(&endpoint_id)) -> Option<MidiEndpointConnection>
-    )?
+    let connection = match settings {
+        None => call!(
+            Operation::CreateEndpointConnection,
+            *session,
+            CreateEndpointConnection(abi(&endpoint_id)) -> Option<MidiEndpointConnection>
+        )?,
+        Some(settings) => {
+            let settings = MidiEndpointConnectionSettings::CreateInstance2(
+                settings.wait_for_endpoint_receipt_on_send,
+                settings.auto_reconnect,
+            )
+            .map_err(crate::error::call(
+                Operation::MidiEndpointConnectionSettingsCreateInstance,
+            ))?;
+            call!(
+                Operation::CreateEndpointConnection,
+                *session,
+                CreateEndpointConnection2(
+                    abi(&endpoint_id),
+                    windows_core::Interface::as_raw(&settings)
+                ) -> Option<MidiEndpointConnection>
+            )?
+        }
+    }
     .ok_or(Error::Refused {
         operation: Operation::CreateEndpointConnection,
     })?;
@@ -207,8 +347,62 @@ fn create(
     Ok((connection, id))
 }
 
+/// Registers the handlers `connection` is given, and returns their tokens.
+fn register<F, G>(
+    connection: &MidiEndpointConnection,
+    fuse: &Arc<Fuse>,
+    on_message: Option<F>,
+    on_device: Option<G>,
+) -> Result<Vec<Token>, Error>
+where
+    F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+    G: FnMut(EndpointDeviceEvent) + Send + 'static,
+{
+    let mut tokens = Vec::new();
+    if let Some(on_message) = on_message {
+        tokens.push(Token::MessageReceived(register_message(
+            connection, fuse, on_message,
+        )?));
+    }
+    if let Some(on_device) = on_device {
+        let on_device = Arc::new(Mutex::new(on_device));
+        let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(connection)
+            .map_err(crate::error::call(Operation::QueryInterface))?;
+        let disconnected = device_handler(fuse, &on_device, EndpointDeviceEvent::Disconnected);
+        tokens.push(Token::EndpointDeviceDisconnected(call!(
+            Operation::EndpointDeviceDisconnected,
+            source,
+            EndpointDeviceDisconnected(windows_core::Interface::as_raw(&disconnected)) -> i64
+        )?));
+        let reconnected = device_handler(fuse, &on_device, EndpointDeviceEvent::Reconnected);
+        tokens.push(Token::EndpointDeviceReconnected(call!(
+            Operation::EndpointDeviceReconnected,
+            source,
+            EndpointDeviceReconnected(windows_core::Interface::as_raw(&reconnected)) -> i64
+        )?));
+    }
+    Ok(tokens)
+}
+
+/// The handler of an endpoint device event: hands `event` to `on_device`, a panic of which
+/// ends the delivery on `fuse` and never unwinds into the service.
+fn device_handler<G: FnMut(EndpointDeviceEvent) + Send + 'static>(
+    fuse: &Arc<Fuse>,
+    on_device: &Arc<Mutex<G>>,
+    event: EndpointDeviceEvent,
+) -> TypedEventHandler<IMidiEndpointConnectionSource, IInspectable> {
+    let (fuse, on_device) = (Arc::clone(fuse), Arc::clone(on_device));
+    TypedEventHandler::<IMidiEndpointConnectionSource, IInspectable>::new(move |_, _| {
+        let _ = fuse.run(|| {
+            let mut handler = on_device.lock();
+            (*handler)(event);
+        });
+        Ok(())
+    })
+}
+
 /// Registers `on_message` as the connection's message handler, and returns its token.
-fn register<F>(
+fn register_message<F>(
     connection: &MidiEndpointConnection,
     fuse: &Arc<Fuse>,
     on_message: F,
@@ -245,19 +439,23 @@ where
     )
 }
 
-/// Has the session disconnect the connection `id`. A failure is dropped: it runs on paths
-/// that are already ending, where there is nothing left to undo.
-fn disconnect(session: &MidiSession, id: windows_core::GUID) {
-    let _ = call!(
+/// Has the session disconnect the connection `id`.
+fn disconnect(session: &MidiSession, id: windows_core::GUID) -> Result<(), Error> {
+    call!(
         Operation::DisconnectEndpointConnection,
         *session,
         DisconnectEndpointConnection(id)
-    );
+    )
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.close();
+        if !self.closed {
+            // A drop runs possibly while unwinding and possibly after the session closed or
+            // the service went away: there is nothing left to undo, and a failure must neither
+            // panic nor be reported.
+            let _ = self.undo();
+        }
     }
 }
 
@@ -286,4 +484,22 @@ fn read(args: &MidiMessageReceivedEventArgs) -> Result<(u64, Ump), Error> {
         .ok_or(Error::NotAMessage { words: count })?;
     let ticks = call!(Operation::Timestamp, *args, Timestamp() -> u64)?;
     Ok((ticks, ump))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **The default settings are the service's**: no wait for the endpoint's receipt and
+    /// `AutoReconnect` on (`MidiEndpointConnectionSettings()`).
+    #[test]
+    fn the_default_settings_are_the_services_defaults() {
+        assert_eq!(
+            ConnectionSettings::default(),
+            ConnectionSettings {
+                wait_for_endpoint_receipt_on_send: false,
+                auto_reconnect: true,
+            }
+        );
+    }
 }

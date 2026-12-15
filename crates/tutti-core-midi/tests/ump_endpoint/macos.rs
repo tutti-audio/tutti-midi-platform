@@ -604,7 +604,7 @@ pub(crate) fn flush_output_and_flush_all_output_succeed() {
 /// **A panic in a callback, through the block CoreMIDI calls, ends the delivery and
 /// does not unwind into CoreMIDI** (`Fuse`): the first message reaches the callback,
 /// which panics; the destination reads `panicked`, a second message reaches no callback
-/// and the process runs on.
+/// and the process runs on. The panicking message and the skipped one are two losses.
 pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
@@ -634,6 +634,15 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
         .recv_timeout(HANG_GUARD)
         .expect("the live destination receives");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "no call after the panic");
+    // The skipped message is counted when the block runs for it: polled, as above.
+    let start = Instant::now();
+    while made.losses() != Losses::lost(2) {
+        assert!(
+            start.elapsed() < HANG_GUARD,
+            "the panicked and the skipped message were not both counted"
+        );
+        std::thread::yield_now();
+    }
 }
 
 /// A sender on another thread sees the endpoint go by name: it sends until the

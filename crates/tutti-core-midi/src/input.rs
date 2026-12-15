@@ -20,7 +20,7 @@ mod coremidi {
     use std::{fmt, ptr};
     use tutti_rt_gauge::Tally;
     use tutti_rt_lock::Mutex;
-    use tutti_rt_panic::Fuse;
+    use tutti_rt_panic::{Fuse, Fused};
     use tutti_ump::stream::Protocol;
     use tutti_ump::{Ump, packets as split_stream};
     use tutti_units::Losses;
@@ -162,7 +162,8 @@ mod coremidi {
         }
 
         /// The events this port lost: each packet that ended inside a message, whose tail
-        /// was dropped, counts one [`lost`](Losses::lost).
+        /// was dropped, counts one [`lost`](Losses::lost), and so does the message whose
+        /// callback panicked and each message after it (one per UMP message).
         #[must_use]
         pub fn losses(&self) -> Losses {
             self.receiver.counts().losses()
@@ -236,8 +237,9 @@ mod coremidi {
     /// sent with no time arrives stamped 0. A packet that ends inside a message drops that
     /// tail and counts it.
     ///
-    /// A panic out of the callback is contained by a [`Fuse`]: the list it panicked
-    /// in is lost, and so is every later one ([`panicked`](Self::panicked)).
+    /// A panic out of the callback is contained by a [`Fuse`]: the message it panicked
+    /// on is lost, and so is every later one, which counts one [`lost`](Losses::lost)
+    /// each ([`panicked`](Self::panicked)).
     ///
     /// Dropping it takes the callback out of the state it shares with the block under
     /// the callback's lock: it waits for a call in progress, and afterwards the callback
@@ -269,8 +271,9 @@ mod coremidi {
     pub(crate) struct Counts(Arc<Callback>);
 
     impl Counts {
-        /// The events lost: each packet that ended inside a message, whose tail was
-        /// dropped, counts one [`lost`](Losses::lost).
+        /// The events lost, in UMP messages and truncated packets: each packet that ended
+        /// inside a message, whose tail was dropped, counts one [`lost`](Losses::lost),
+        /// and so does the message whose callback panicked and each one delivered after.
         pub(crate) fn losses(&self) -> Losses {
             self.0.losses.get()
         }
@@ -315,14 +318,13 @@ mod coremidi {
             });
             let shared = Arc::clone(&callback);
             let block: ReceiveBlock = RcBlock::new(move |list: *const c_void, _: *mut c_void| {
-                // The block's invoke is `extern "C-unwind"`: the fuse ends a panic of the
-                // callback before CoreMIDI's frames, and `panicked` reports it.
-                let _ = shared.fuse.run(|| {
-                    // SAFETY: CoreMIDI passes a valid event list for the length of the
-                    // call (MIDIServices.h, `MIDIReceiveBlock`), or null, which
-                    // `packets` reads as empty.
-                    unsafe { receive(&shared, list.cast::<MIDIEventList>()) };
-                });
+                // The block's invoke is `extern "C-unwind"`: `receive` runs each call of
+                // the callback in the fuse, which ends a panic before CoreMIDI's frames,
+                // and `panicked` reports it.
+                // SAFETY: CoreMIDI passes a valid event list for the length of the
+                // call (MIDIServices.h, `MIDIReceiveBlock`), or null, which
+                // `packets` reads as empty.
+                unsafe { receive(&shared, list.cast::<MIDIEventList>()) };
             });
             Self {
                 counts: Counts(callback),
@@ -377,8 +379,16 @@ mod coremidi {
         let Some(on_event) = slot.as_mut() else {
             return;
         };
-        on_event(Event::List);
-        let mut on_ump = |time, ump| on_event(Event::Ump(time, ump));
+        let _ = callback.fuse.run(|| on_event(Event::List));
+        // The message whose call panicked and each one the blown fuse skips is lost.
+        let mut on_ump = |time, ump| {
+            if !matches!(
+                callback.fuse.run(|| on_event(Event::Ump(time, ump))),
+                Fused::Ran(())
+            ) {
+                callback.losses.add(Losses::lost(1));
+            }
+        };
         // SAFETY: the caller's contract.
         unsafe {
             packets(list, &mut |timestamp, words| {
@@ -636,6 +646,34 @@ mod coremidi {
             }
             assert!(receiver.counts().panicked());
             assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
+
+        /// The message whose callback panicked counts one loss, and so does each message
+        /// after it, in the same list and in a later one: of two lists of two messages,
+        /// the first message panics, so all four are lost and the callback ran once.
+        #[test]
+        fn the_panicking_message_and_each_one_after_it_are_counted_lost() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::clone(&calls);
+            let callback = Callback {
+                on_event: Mutex::new(Some(Box::new(move |event| {
+                    if matches!(event, Event::Ump(..)) {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                        panic!("the callback failed");
+                    }
+                }))),
+                losses: Tally::new(),
+                fuse: Fuse::new(),
+            };
+            with_list(&[0x2090_3C64, 0x2080_3C00], |list| {
+                for _ in 0..2 {
+                    // SAFETY: `list` is a valid event list.
+                    unsafe { receive(&callback, list) };
+                }
+            });
+            assert!(callback.fuse.is_blown());
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(callback.losses.get(), Losses::lost(4));
         }
     }
 }

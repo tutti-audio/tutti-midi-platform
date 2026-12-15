@@ -47,7 +47,7 @@ fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
         // The driver gives the message back once it has played it; the event
         // it sets as each buffer finishes ends each wait. The wait is a guard
         // against a hang, not a speed: it asserts completion only.
-        let event = out.as_raw_handle();
+        let event = out.done_event().as_raw_handle();
         let mut returned = false;
         for _ in 0..30 {
             if out

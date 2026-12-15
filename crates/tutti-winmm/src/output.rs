@@ -28,7 +28,7 @@ pub use call::Output;
 
 #[cfg(windows)]
 mod call {
-    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use std::os::windows::io::BorrowedHandle;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Media::Audio::{
@@ -55,7 +55,7 @@ mod call {
     pub struct Output {
         handle: HMIDIOUT,
         /// The auto-reset event the driver sets when it finishes a buffer
-        /// (`CALLBACK_EVENT`): [`AsRawHandle`] hands it to a caller that waits for a SysEx message. Closed after the port,
+        /// (`CALLBACK_EVENT`): [`done_event`](Self::done_event) lends it to a caller that waits for a SysEx message. Closed after the port,
         /// and never when the port is left open, because the driver may still set it.
         done: HANDLE,
         /// The System Exclusive message the driver has not yet returned.
@@ -226,8 +226,8 @@ mod call {
         /// and `0xF7`, with `midiOutLongMsg` and returns without waiting for the
         /// driver: winmm plays it asynchronously and keeps the header and the bytes
         /// until it is done. [`free_long`](Self::free_long) says when the
-        /// driver is done; the event [`as_raw_handle`](AsRawHandle::as_raw_handle)
-        /// returns is set as each buffer finishes.
+        /// driver is done; the event [`done_event`](Self::done_event)
+        /// lends is set as each buffer finishes.
         ///
         /// # Errors
         ///
@@ -329,12 +329,17 @@ mod call {
         }
     }
 
-    impl AsRawHandle for Output {
-        /// The auto-reset event the driver sets as it finishes each buffer, for a
-        /// caller that waits for [`free_long`](Output::free_long). The
-        /// output owns it: it is valid until the output is dropped.
-        fn as_raw_handle(&self) -> RawHandle {
-            self.done
+    impl Output {
+        /// The auto-reset event the driver sets as it finishes each buffer
+        /// (`CALLBACK_EVENT`, as `MOM_DONE` is sent), for a caller that waits for
+        /// [`free_long`](Output::free_long). It is an event, not the device handle:
+        /// no winmm call takes it. The output owns it, so it is valid until the output
+        /// is dropped.
+        #[must_use]
+        pub fn done_event(&self) -> BorrowedHandle<'_> {
+            // SAFETY: `done` is an open event that this output owns and closes only
+            // when it is dropped, which the borrow outlives.
+            unsafe { BorrowedHandle::borrow_raw(self.done) }
         }
     }
 

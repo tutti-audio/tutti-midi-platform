@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tutti_midi1::data_format::parse_exact;
 use tutti_midi1::{Message, U7, channel_voice, system};
-use tutti_winmm::{Event, Input, Output, Port, PortKind, ports};
+use tutti_winmm::{Direction, Event, Input, Output, Port, ports};
 use windows_sys::Win32::Media::Audio::{
     CALLBACK_FUNCTION, HMIDIIN, MIDIINCAPSW, midiInClose, midiInGetDevCapsW, midiInGetNumDevs,
     midiInOpen,
@@ -84,7 +84,7 @@ impl Drop for Pair {
 }
 
 /// The port of direction `D` the driver reports as `name`.
-fn port<D: PortKind>(name: &str) -> Port<D> {
+fn port<D: Direction>(name: &str) -> Port<D> {
     ports::<D>()
         .into_iter()
         .find(|p| p.caps().name == name)

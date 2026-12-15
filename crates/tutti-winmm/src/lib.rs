@@ -118,7 +118,7 @@ pub use input::{Event, Input};
 #[cfg(windows)]
 pub use output::Output;
 #[cfg(windows)]
-pub use ports::{Caps, InputPort, OutputPort, Port, PortKind, Support, Technology, ports};
+pub use ports::{Caps, Direction, InputPort, OutputPort, Port, Support, Technology, ports};
 
 #[cfg(all(test, windows))]
 mod tests {

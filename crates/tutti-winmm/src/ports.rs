@@ -226,11 +226,14 @@ const MAX_INTERFACE_BYTES: u32 = 4096;
 
 mod sealed {
     use super::Caps;
-    use crate::Error;
+    use crate::{Error, Operation};
 
     /// The winmm calls of one direction. Nameable only in this crate, so no
     /// other crate can call them by a position.
     pub trait Sealed {
+        /// The `open` function of this direction, which names a [`Error::PortMoved`].
+        const OPEN: Operation;
+
         /// How many ports winmm lists now.
         fn count() -> u32;
 
@@ -248,20 +251,15 @@ use sealed::Sealed;
 
 /// Which way a [`Port`] goes: it is opened as an [`Input`] or an [`Output`].
 /// Sealed.
-pub trait PortKind: Sealed {
-    /// The `open` function of this direction, which names a [`Error::PortMoved`].
-    const OPEN: Operation;
-}
+pub trait Direction: Sealed {}
 
-impl PortKind for Input {
-    const OPEN: Operation = Operation::MidiInOpen;
-}
+impl Direction for Input {}
 
-impl PortKind for Output {
-    const OPEN: Operation = Operation::MidiOutOpen;
-}
+impl Direction for Output {}
 
 impl Sealed for Input {
+    const OPEN: Operation = Operation::MidiInOpen;
+
     fn count() -> u32 {
         // SAFETY: takes no arguments and touches no memory of ours.
         unsafe { midiInGetNumDevs() }
@@ -291,6 +289,8 @@ impl Sealed for Input {
 }
 
 impl Sealed for Output {
+    const OPEN: Operation = Operation::MidiOutOpen;
+
     fn count() -> u32 {
         // SAFETY: takes no arguments and touches no memory of ours.
         unsafe { midiOutGetNumDevs() }
@@ -348,7 +348,7 @@ struct Device {
 impl Device {
     /// The driver's report at position `index` of `D`'s list; `None` when it
     /// will not describe it.
-    fn read<D: PortKind>(index: u32) -> Option<Self> {
+    fn read<D: Direction>(index: u32) -> Option<Self> {
         Some(Self {
             caps: D::caps(index).ok()?,
             interface: D::interface(index),
@@ -444,7 +444,7 @@ fn read_string(get: impl Fn(*mut u8, *mut u32, *mut u32) -> u32) -> Option<Strin
 /// A listed port of direction `D`: the only thing
 /// [`Input::open`](crate::Input::open) or [`Output::open`](crate::Output::open)
 /// takes.
-pub struct Port<D: PortKind> {
+pub struct Port<D: Direction> {
     /// The position in winmm's list when listed: opened by, and never shown.
     index: u32,
     device: Device,
@@ -455,15 +455,15 @@ pub struct Port<D: PortKind> {
 
 /// Two ports are equal when they are the same position holding the same
 /// device; the friendly name, which is only a cache, is not compared.
-impl<D: PortKind> PartialEq for Port<D> {
+impl<D: Direction> PartialEq for Port<D> {
     fn eq(&self, other: &Self) -> bool {
         self.index == other.index && self.device == other.device
     }
 }
 
-impl<D: PortKind> Eq for Port<D> {}
+impl<D: Direction> Eq for Port<D> {}
 
-impl<D: PortKind> std::hash::Hash for Port<D> {
+impl<D: Direction> std::hash::Hash for Port<D> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.index.hash(state);
         self.device.hash(state);
@@ -471,13 +471,13 @@ impl<D: PortKind> std::hash::Hash for Port<D> {
 }
 
 /// The port's [`name`](Port::name).
-impl<D: PortKind> std::fmt::Display for Port<D> {
+impl<D: Direction> std::fmt::Display for Port<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.name())
     }
 }
 
-impl<D: PortKind> Clone for Port<D> {
+impl<D: Direction> Clone for Port<D> {
     fn clone(&self) -> Self {
         Self {
             index: self.index,
@@ -488,7 +488,7 @@ impl<D: PortKind> Clone for Port<D> {
     }
 }
 
-impl<D: PortKind> std::fmt::Debug for Port<D> {
+impl<D: Direction> std::fmt::Debug for Port<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Port")
             .field("index", &self.index)
@@ -505,7 +505,7 @@ pub type OutputPort = Port<Output>;
 /// The ports of direction `D` winmm lists now, in list order. A position the
 /// driver will not describe (a device removed since the count) is left out.
 #[must_use]
-pub fn ports<D: PortKind>() -> Vec<Port<D>> {
+pub fn ports<D: Direction>() -> Vec<Port<D>> {
     (0..D::count())
         .filter_map(|index| {
             let device = Device::read::<D>(index)?;
@@ -519,7 +519,7 @@ pub fn ports<D: PortKind>() -> Vec<Port<D>> {
         .collect()
 }
 
-impl<D: PortKind> Port<D> {
+impl<D: Direction> Port<D> {
     /// What the driver reported of the port.
     #[must_use]
     pub fn caps(&self) -> &Caps {

@@ -120,6 +120,12 @@ mod call {
     }
 
     /// What winmm delivered, with its timestamp.
+    ///
+    /// The timestamp is a `DWORD` of milliseconds that wraps after 49.7 days. A
+    /// message that follows the one before it by more than 49.7 days aliases: its
+    /// `at` is short by a whole number of wraps, because a wrap is not seen. A
+    /// timestamp up to ten seconds before the last (a SysEx buffer that finishes
+    /// after a short message that came later) keeps the time where it was.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event<'a> {
         /// A channel voice short message (`MIM_DATA`). Running status is already

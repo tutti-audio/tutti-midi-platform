@@ -66,7 +66,9 @@ mod coremidi {
     /// On macOS 15 CoreMIDI's listing reports every Function Block's direction as 0,
     /// so each listed block's direction reads as reserved `0`; the app that created
     /// the endpoint holds the direction it registered. From macOS 26 the listing
-    /// carries the registered direction.
+    /// carries the registered direction. A change made to a block afterwards
+    /// ([`FunctionBlock::reconfigure`](crate::FunctionBlock::reconfigure),
+    /// `set_name`, `set_enabled`) is not listed on macOS 26.6.
     ///
     /// # Errors
     ///
@@ -188,7 +190,7 @@ mod coremidi {
         })
     }
 
-    fn block_info(block: &MIDIUMPFunctionBlock) -> FunctionBlockInfo {
+    pub(crate) fn block_info(block: &MIDIUMPFunctionBlock) -> FunctionBlockInfo {
         // SAFETY: plain getters on a live function block object.
         let (id, active, direction, first_group, groups, midi1, ui_hint, sysex8_streams, name) = unsafe {
             (

@@ -618,6 +618,7 @@ mod endpoint_create_tests {
 mod coremidi {
     use super::*;
     use crate::client::Client;
+    use crate::endpoint_info::FunctionBlockInfo;
     use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Receiver};
     use crate::output::{EventList, capacity};
@@ -1237,6 +1238,22 @@ mod coremidi {
             })
         }
 
+        /// The block as this process holds it: the values of the
+        /// `MIDIUMPMutableFunctionBlock` itself (`name`, `isEnabled`, `direction`,
+        /// `firstGroup`, `totalGroupsSpanned`, `MIDI1Info`, `UIHint`,
+        /// `maxSysEx8Streams`), which a successful
+        /// [`reconfigure`](Self::reconfigure), [`set_name`](Self::set_name) or
+        /// [`set_enabled`](Self::set_enabled) has changed. It is not CoreMIDI's listing
+        /// ([`endpoints`](crate::endpoints)): on macOS 26.6 the listing keeps the values
+        /// the block was registered with, see [`reconfigure`](Self::reconfigure).
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception.
+        pub fn info(&self) -> Result<FunctionBlockInfo, Error> {
+            catch_in_pool(|| Ok(crate::endpoint_info::block_info(&self.block)))
+        }
+
         /// Renames the block (`setName:error:`).
         ///
         /// # Errors
@@ -1258,6 +1275,19 @@ mod coremidi {
         /// is not a MIDI 1.0 port. The Groups it spans do not change, and CoreMIDI
         /// refuses a move whose last Group is past the 16 the spec holds, and a block
         /// of a static registration.
+        ///
+        /// The change is applied to the block: [`info`](Self::info) reads it back, the
+        /// direction included. CoreMIDI's listing ([`endpoints`](crate::endpoints)) does
+        /// not carry it on macOS 26.6, the version this was checked on (the
+        /// `MIDIUMPMutableFunctionBlock.h` header says changes of a registered block are
+        /// propagated to the system-wide cache, and documents only the first Group for
+        /// `reconfigure`): neither this process nor another reads a changed first Group,
+        /// direction, MIDI 1.0 field, UI hint, name or enabled state in the listing, the
+        /// listing keeps the values the block was registered with, and
+        /// `MIDIUMPFunctionBlockWasUpdatedNotification` is not posted, over 40 seconds.
+        /// Only the endpoint's own `set_enabled` posts
+        /// `MIDIUMPEndpointWasUpdatedNotification`, and the listing does not change then
+        /// either.
         ///
         /// # Errors
         ///

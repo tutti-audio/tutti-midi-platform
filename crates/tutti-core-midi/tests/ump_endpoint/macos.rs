@@ -1,11 +1,21 @@
 //! The cases, on macOS.
 
-use std::sync::mpsc;
+use block2::RcBlock;
+use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_core_midi::{
+    MIDIUMPEndpointWasUpdatedNotification, MIDIUMPFunctionBlockWasUpdatedNotification,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use std::time::Instant;
 use tutti_core_midi::{
-    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, Input, Output, VirtualEndpoint,
-    endpoints, find_destination, find_source,
+    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, FunctionBlockInfo, Input, Output,
+    VirtualEndpoint, endpoints, find_destination, find_source,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -393,8 +403,7 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
 /// error. (A send racing the dispose is excluded by the sender's lock; it cannot be
 /// observed, since CoreMIDI accepts a send on a disposed reference silently.)
 pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     let Some((endpoint, _, _)) = endpoint(|_, _| {}) else {
         return;
     };
@@ -446,19 +455,148 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
     assert_eq!(sender.truncated_packets(), 0);
 }
 
-/// **A non-static block that is reconfigured, renamed and disabled is listed so**
-/// (M2-104 §7.1.8): the Function Block Info the listing reads carries the first Group,
-/// direction, MIDI 1.0 port field and UI hint `reconfigure` gave, the Active flag
-/// `set_enabled` gave, and the name `set_name` gave; the Groups spanned and the SysEx
-/// 8 streams it was registered with stay, and the endpoint's blocks are not static.
-/// The listing is read once, after the changes: the manager's list is the one it first
-/// took.
-pub(crate) fn a_non_static_block_lists_the_changes_made_to_it() {
+/// The notifications CoreMIDI posts for UMP Endpoints and Function Blocks, counted:
+/// `MIDIUMPEndpointWasUpdatedNotification` and `MIDIUMPFunctionBlockWasUpdatedNotification`.
+/// The observer runs on the main queue, which wakes the main run loop, and only counts; [`Notifications::wait_for`]
+/// runs the main run loop and relists on each wake-up.
+struct Notifications {
+    count: Arc<AtomicUsize>,
+    _observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+}
+
+impl Notifications {
+    fn observe() -> Self {
+        let count = Arc::new(AtomicUsize::new(0));
+        let center = NSNotificationCenter::defaultCenter();
+        let names = [
+            // SAFETY: statics CoreMIDI defines, read on macOS 15 or later.
+            unsafe { MIDIUMPEndpointWasUpdatedNotification },
+            // SAFETY: as above.
+            unsafe { MIDIUMPFunctionBlockWasUpdatedNotification },
+        ];
+        let _observers = names
+            .into_iter()
+            .map(|name| {
+                let count = Arc::clone(&count);
+                let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                });
+                // SAFETY: the block only counts, and it runs on the main queue.
+                unsafe {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        None,
+                        Some(&NSOperationQueue::mainQueue()),
+                        &block,
+                    )
+                }
+            })
+            .collect();
+        Self { count, _observers }
+    }
+
+    fn seen(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+
+    /// Runs the main run loop until `done` holds, calling it first and after each
+    /// wake-up. The bound only guards a hang.
+    fn wait_for(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < HANG_GUARD,
+                "{what}: no notification arrived"
+            );
+            // SAFETY: the default mode is a static CoreFoundation defines.
+            CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, HANG_GUARD, true);
+        }
+    }
+}
+
+/// What differs between the `(field, expected, actual)` readings of a block, as one
+/// line per field: every mismatch is reported together.
+fn mismatches(expected: &FunctionBlockInfo, actual: &FunctionBlockInfo) -> Vec<String> {
+    let (e, a) = (&expected.info, &actual.info);
+    let mut out = Vec::new();
+    let mut check = |field: &str, same: bool, e: String, a: String| {
+        if !same {
+            out.push(format!("{field}: expected {e}, read {a}"));
+        }
+    };
+    check(
+        "name",
+        expected.name == actual.name,
+        format!("{:?}", expected.name),
+        format!("{:?}", actual.name),
+    );
+    check(
+        "enabled",
+        e.active == a.active,
+        e.active.to_string(),
+        a.active.to_string(),
+    );
+    check(
+        "direction",
+        e.direction == a.direction,
+        format!("{:?}", e.direction),
+        format!("{:?}", a.direction),
+    );
+    check(
+        "first group",
+        e.first_group == a.first_group,
+        format!("{:?}", e.first_group),
+        format!("{:?}", a.first_group),
+    );
+    check(
+        "groups spanned",
+        e.groups_spanned == a.groups_spanned,
+        format!("{:?}", e.groups_spanned),
+        format!("{:?}", a.groups_spanned),
+    );
+    check(
+        "MIDI 1.0",
+        e.midi1 == a.midi1,
+        format!("{:?}", e.midi1),
+        format!("{:?}", a.midi1),
+    );
+    check(
+        "UI hint",
+        e.user_interface_hint == a.user_interface_hint,
+        format!("{:?}", e.user_interface_hint),
+        format!("{:?}", a.user_interface_hint),
+    );
+    check(
+        "SysEx 8 streams",
+        e.max_sysex8_streams == a.max_sysex8_streams,
+        format!("{:?}", e.max_sysex8_streams),
+        format!("{:?}", a.max_sysex8_streams),
+    );
+    out
+}
+
+/// **A change made to a non-static block is applied to the block and is not in
+/// CoreMIDI's listing** (macOS 26.6; M2-104 §7.1.8 for the fields): after
+/// `reconfigure` (first Group, direction, MIDI 1.0 field, UI hint), `set_name` and
+/// `set_enabled`, the block's own reading (`FunctionBlock::info`) carries every
+/// change, the Groups spanned and the SysEx 8 streams it was registered with stay, and
+/// the listing another app reads keeps the values the blocks were registered with. The
+/// header (`MIDIUMPMutableFunctionBlock.h`) says such changes are propagated to the
+/// system-wide cache; on this OS neither this process's listing nor another process's
+/// shows one, and `MIDIUMPFunctionBlockWasUpdatedNotification` is not posted.
+///
+/// The manager is taken before the changes (`endpoints`), and every read of the
+/// listing follows a notification: the endpoint's appearance, then the two
+/// `MIDIUMPEndpointWasUpdatedNotification` that the endpoint's own `set_enabled(false)`
+/// and `set_enabled(true)` post after the changes, which CoreMIDI sends in order.
+pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_registered() {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     if major < 15 {
         return;
     }
     let id = crate::support::unique_name("tutti-core-midi");
+    let _manager = endpoints().expect("CoreMIDI lists the endpoints");
+    let notifications = Notifications::observe();
     let (endpoint, blocks) = create_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&id),
@@ -467,6 +605,33 @@ pub(crate) fn a_non_static_block_lists_the_changes_made_to_it() {
         |_, _| {},
     )
     .expect("macOS 15 creates the endpoint with non-static blocks");
+    let blocks_of = |ours: &EndpointInfo| {
+        let named = |name: &str| {
+            ours.blocks
+                .iter()
+                .find(|b| b.name.as_deref() == Some(name))
+                .expect("the block is listed")
+                .clone()
+        };
+        [named(KEYS), named(PORT)]
+    };
+    let mut registered = None;
+    notifications.wait_for("the endpoint appears in the listing", || {
+        registered = endpoints()
+            .expect("CoreMIDI lists the endpoints")
+            .into_iter()
+            .find(|e| e.instance.as_deref() == Some(id.as_str()));
+        registered.is_some()
+    });
+    let registered = registered.expect("the wait ends with the endpoint listed");
+    assert!(!registered.offered.static_function_blocks);
+    assert_eq!(
+        registered.offered.number_of_function_blocks,
+        MaybeReserved::Value(Count::new(2).unwrap())
+    );
+    let [keys_registered, port_registered] = blocks_of(&registered);
+
+    let seen_before = notifications.seen();
     blocks[0]
         .reconfigure(
             Group::new(3).unwrap(),
@@ -481,40 +646,51 @@ pub(crate) fn a_non_static_block_lists_the_changes_made_to_it() {
     blocks[1]
         .set_enabled(false)
         .expect("a non-static block is disabled");
+    endpoint.set_enabled(false).expect("the endpoint is hidden");
+    endpoint
+        .set_enabled(true)
+        .expect("the endpoint is published");
+    let mut listing = None;
+    notifications.wait_for("the endpoint's own enable and disable", || {
+        listing = endpoints()
+            .expect("CoreMIDI lists the endpoints")
+            .into_iter()
+            .find(|e| e.instance.as_deref() == Some(id.as_str()));
+        notifications.seen() >= seen_before + 2
+    });
+    let listing = listing.expect("the endpoint stays listed");
 
-    let ours = listed(&id);
-    assert!(!ours.offered.static_function_blocks);
-    assert_eq!(
-        ours.offered.number_of_function_blocks,
-        MaybeReserved::Value(Count::new(2).unwrap())
-    );
-    let named = |name: &str| {
-        ours.blocks
-            .iter()
-            .find(|b| b.name.as_deref() == Some(name))
-            .expect("the block is listed")
-            .info
-    };
-    let moved = named(KEYS);
-    assert_eq!(moved.direction, MaybeReserved::Value(Direction::Output));
-    assert_eq!(moved.first_group.value().map(Group::get), Some(3));
-    assert_eq!(
-        moved.groups_spanned.value().map(GroupsSpanned::get),
-        Some(2)
-    );
-    assert_eq!(
-        moved.midi1,
-        Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted))
-    );
-    assert_eq!(moved.user_interface_hint, UserInterfaceHint::Receiver);
-    assert_eq!(moved.max_sysex8_streams, MaxStreams::new(3));
-    assert!(moved.active);
-    let off = named("tutti-core-midi-test Renamed");
-    assert!(!off.active);
-    assert_eq!(off.number.value(), Some(blocks[1].number()));
+    // The control: the blocks as this process holds them carry every change.
+    let mut keys_changed = keys_registered.clone();
+    keys_changed.info.direction = MaybeReserved::Value(Direction::Output);
+    keys_changed.info.first_group = MaybeReserved::Value(Group::new(3).unwrap());
+    keys_changed.info.midi1 = Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted));
+    keys_changed.info.user_interface_hint = UserInterfaceHint::Receiver;
+    let mut port_changed = port_registered.clone();
+    port_changed.name = Some("tutti-core-midi-test Renamed".to_owned());
+    port_changed.info.active = false;
+    let mut problems = mismatches(&keys_changed, &blocks[0].info().expect("the block reads"));
+    problems.extend(mismatches(
+        &port_changed,
+        &blocks[1].info().expect("the block reads"),
+    ));
     assert!(
-        ours.blocks.iter().all(|b| b.name.as_deref() != Some(PORT)),
-        "the old name is gone"
+        problems.is_empty(),
+        "the blocks' own reading: {problems:#?}"
+    );
+    assert_eq!(
+        blocks[1].number(),
+        port_registered.info.number.value().unwrap()
+    );
+
+    // The listing keeps the registration.
+    let [keys_listed, port_listed] = blocks_of(&listing);
+    let mut problems = mismatches(&keys_registered, &keys_listed);
+    problems.extend(mismatches(&port_registered, &port_listed));
+    assert!(problems.is_empty(), "the listing: {problems:#?}");
+    assert_eq!(
+        listing.offered.number_of_function_blocks,
+        registered.offered.number_of_function_blocks
     );
     drop(endpoint);
 }
@@ -548,6 +724,6 @@ pub(crate) fn cases() {
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
         a_second_client_is_refused_by_name,
-        a_non_static_block_lists_the_changes_made_to_it,
+        a_changed_non_static_block_reads_the_change_and_is_listed_as_registered,
     ]);
 }

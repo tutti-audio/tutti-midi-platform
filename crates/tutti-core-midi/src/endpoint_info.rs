@@ -77,12 +77,6 @@ mod coremidi {
     /// ([`FunctionBlock::reconfigure`](crate::FunctionBlock::reconfigure),
     /// `set_name`, `set_enabled`) is not listed on macOS 26.6.
     ///
-    /// # Errors
-    ///
-    /// [`Error::UmpEndpointUnsupported`] before macOS 15, and
-    /// [`Error::Exception`] when CoreMIDI raises an Objective-C
-    /// exception.
-    ///
     /// It takes no [`Client`](crate::Client): the listing is reached
     /// where no client may be started, and the exception CoreMIDI raises here with
     /// no MIDI server is one the crate's exception catch catches.
@@ -90,8 +84,13 @@ mod coremidi {
     /// It takes no [`MainThreadMarker`](tutti_rt_main_thread::MainThreadMarker) either,
     /// but `MIDIUMPEndpointManager.h` documents the manager as a singleton and says
     /// nothing of the threads that may read it, so that is not a guarantee: it has
-    /// been called from a non-main thread on macOS 26.6 (the integration test of
-    /// this function runs on a worker thread).
+    /// been called from a non-main thread on macOS 26.6.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UmpEndpointUnsupported`] before macOS 15, and
+    /// [`Error::Exception`] when CoreMIDI raises an Objective-C
+    /// exception.
     pub fn endpoints() -> Result<Vec<EndpointInfo>, Error> {
         // `ClassType::class` panics on a missing class; the lookup by name is the
         // availability check.

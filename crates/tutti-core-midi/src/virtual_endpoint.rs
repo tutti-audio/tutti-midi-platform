@@ -614,9 +614,8 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status, and
-        /// [`Error::EventListFull`] when the message does not fit an event list (a
-        /// message is at most 4 words, so it always does).
+        /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status. A
+        /// message is at most 4 words, so it always fits an event list.
         pub fn send(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
             publish(self.source, self.protocol, at, ump)
         }
@@ -693,8 +692,8 @@ mod coremidi {
         }
     }
 
-    /// A CoreMIDI virtual destination that speaks the **MIDI 2.0 (UMP) protocol**:
-    /// other apps see a UMP-capable destination, and every UMP message sent to it is
+    /// A CoreMIDI virtual destination that receives UMP in the protocol given to
+    /// [`new`](Self::new): other apps see a UMP-capable destination, and every UMP message sent to it is
     /// handed to the callback given at creation, on CoreMIDI's delivery thread, with
     /// its time. A packet carries several messages back to back, each one's length
     /// in its message type; the callback gets one call per message, in order, with

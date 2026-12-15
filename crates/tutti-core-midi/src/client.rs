@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// Whether the process's one client is made, or being made.
 ///
 /// A creation runs only when none has run or is running; a creation that fails resets
-/// the state, so a caller may try again (CoreMIDI fails a creation while its server
-/// exits); a creation that succeeds keeps the created state for the life of the process.
+/// the state, so a caller may try again (`MIDIClientCreate` returns an error status, for
+/// example `kMIDIServerStartErr`, when the MIDI server cannot be reached); a creation that succeeds keeps the created state for the life of the process.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) struct ClientOnce(AtomicU8);
 
@@ -180,8 +180,8 @@ mod coremidi {
         ///
         /// [`Error::ClientExists`] when the process's client was made, or another thread
         /// is making it. [`Error::Os`] with `MIDIClientCreate`'s status when it fails;
-        /// CoreMIDI fails it while the MIDI server is exiting and this call makes no
-        /// second attempt. A failed call leaves the process without a client, so a call
+        /// (`MIDIServices.h` has `kMIDIServerStartErr` for a server that cannot be
+        /// started); this call makes no second attempt. A failed call leaves the process without a client, so a call
         /// may follow it.
         pub fn new<F>(name: &str, on_notification: F) -> Result<Self, Error>
         where

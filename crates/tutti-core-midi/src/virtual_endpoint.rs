@@ -618,6 +618,7 @@ mod endpoint_create_tests {
 mod coremidi {
     use super::*;
     use crate::client::Client;
+    use crate::clock::HostTime;
     use crate::endpoint_info::FunctionBlockInfo;
     use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Receiver};
@@ -627,8 +628,7 @@ mod coremidi {
     use core_foundation::string::CFString;
     use coremidi_sys::{
         MIDIDestinationCreateWithProtocol, MIDIEndpointDispose, MIDIEndpointRef, MIDIProtocolID,
-        MIDIReceivedEventList, MIDISourceCreateWithProtocol, MIDITimeStamp, kMIDIProtocol_1_0,
-        kMIDIProtocol_2_0,
+        MIDIReceivedEventList, MIDISourceCreateWithProtocol, kMIDIProtocol_1_0, kMIDIProtocol_2_0,
     };
     use objc2::AnyThread;
     use objc2::rc::{Retained, autoreleasepool};
@@ -641,7 +641,6 @@ mod coremidi {
     use objc2_foundation::{NSArray, NSError, NSString};
     use std::fmt;
     use std::sync::Arc;
-    use std::time::Duration;
     use tutti_midi1::U7;
     use tutti_midi1::device_inquiry::IdentityReply;
     use tutti_rt_lock::RwLock;
@@ -660,9 +659,6 @@ mod coremidi {
         };
         id as MIDIProtocolID
     }
-
-    /// Send this timestamp to mean "now" (CoreMIDI treats 0 as immediate delivery).
-    const MIDI_TIMESTAMP_NOW: MIDITimeStamp = 0;
 
     /// A CoreMIDI virtual source (`MIDISourceCreateWithProtocol`) that speaks the UMP protocol it was created with.
     ///
@@ -705,7 +701,13 @@ mod coremidi {
             Ok(Self { source, protocol })
         }
 
-        /// Publishes one UMP message to the endpoint's subscribers, delivered now.
+        /// Publishes one UMP message to the endpoint's subscribers, stamped `at`.
+        ///
+        /// A virtual source puts the time on what it publishes: a timestamp of 0 is
+        /// not "now" for `MIDIReceivedEventList`, and subscribers read it as the time
+        /// 0 (`MIDIServices.h`: "the driver or virtual source is responsible for
+        /// putting proper timestamps in the packets"). For "now" pass
+        /// [`HostTime::now`].
         ///
         /// The message's words are its type's length (`Ump::words`: a JR Timestamp
         /// is 1 word, a note 1 to 2, SysEx8 4). CoreMIDI copies them, so no lifetime
@@ -716,23 +718,24 @@ mod coremidi {
         /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status, and
         /// [`Error::EventListFull`] when the message does not fit an event list (a
         /// message is at most 4 words, so it always does).
-        pub fn send(&self, ump: &Ump) -> Result<(), Error> {
-            publish(self.source, self.protocol, ump)
+        pub fn send(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
+            publish(self.source, self.protocol, at, ump)
         }
     }
 
-    /// Publishes one UMP message on the source `endpoint` in `protocol`, delivered now.
+    /// Publishes one UMP message on the source `endpoint` in `protocol`, stamped `at`.
     ///
     /// `endpoint` is a live source: the caller keeps it alive across the call, and
     /// disposes it only when no call is running. The list CoreMIDI reads is built here and copied by the call.
     pub(crate) fn publish(
         endpoint: MIDIEndpointRef,
         protocol: MIDIProtocolID,
+        at: HostTime,
         ump: &Ump,
     ) -> Result<(), Error> {
         // A single message is at most 4 words, one packet.
         let mut buffer = [0u32; capacity(1, 4)];
-        let list = EventList::new(&mut buffer, protocol, [(MIDI_TIMESTAMP_NOW, ump.words())])?;
+        let list = EventList::new(&mut buffer, protocol, [(at.get(), ump.words())])?;
         // SAFETY: `endpoint` is a live source (the caller's contract), and `list`
         // points to an initialised event list that outlives the call, which CoreMIDI
         // copies.
@@ -773,12 +776,21 @@ mod coremidi {
         fn a_message_of_each_length_is_sent() {
             let source = VirtualSource::new(test_client(), "tutti-core-midi-test", Protocol::Midi2)
                 .expect("CoreMIDI");
-            assert_eq!(source.send(&Ump::masked([0x0020_1234, 0, 0, 0])), Ok(()));
             assert_eq!(
-                source.send(&Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])),
+                source.send(HostTime::now(), &Ump::masked([0x0020_1234, 0, 0, 0])),
                 Ok(())
             );
-            assert_eq!(source.send(&Ump::masked([0x5001_0000, 1, 2, 3])), Ok(()));
+            assert_eq!(
+                source.send(
+                    HostTime::now(),
+                    &Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                source.send(HostTime::now(), &Ump::masked([0x5001_0000, 1, 2, 3])),
+                Ok(())
+            );
         }
     }
 
@@ -787,10 +799,9 @@ mod coremidi {
     /// handed to the callback given at creation, on CoreMIDI's delivery thread, with
     /// its time. A packet carries several messages back to back, each one's length
     /// in its message type; the callback gets one call per message, in order, with
-    /// its packet's time. The time is the Mach host clock's reading (the one
-    /// [`host_ticks`](crate::host_ticks) reads) as the duration since that clock's
-    /// origin, or `None` when the sender gave no time (a host time of 0: delivery
-    /// now). A packet that ends inside a message drops that tail and counts it
+    /// its packet's time. The time is the packet's own timestamp as a [`HostTime`],
+    /// the Mach host clock's reading ([`HostTime::now`] reads the same clock;
+    /// [`Timebase`](crate::Timebase) converts it to a duration). A packet that ends inside a message drops that tail and counts it
     /// ([`truncated_packets`](Self::truncated_packets)). Owns its endpoint, which is disposed on
     /// drop.
     ///
@@ -840,7 +851,7 @@ mod coremidi {
             on_ump: F,
         ) -> Result<Self, Error>
         where
-            F: FnMut(Option<Duration>, Ump) + Send + 'static,
+            F: FnMut(HostTime, Ump) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             let client = client.get();
@@ -969,19 +980,21 @@ mod coremidi {
     }
 
     impl UmpSender {
-        /// Publishes one UMP message to the endpoint's subscribers, delivered now, in
-        /// the protocol the endpoint was created with.
+        /// Publishes one UMP message to the endpoint's subscribers, stamped `at`, in
+        /// the protocol the endpoint was created with. As for
+        /// [`VirtualSource::send`](crate::VirtualSource::send), a stamp of 0 is not
+        /// "now": pass [`HostTime::now`].
         ///
         /// # Errors
         ///
         /// [`Error::EndpointGone`] once the endpoint is dropped, and [`Error::Os`]
         /// when `MIDIReceivedEventList` returns a non-zero status.
-        pub fn send(&self, ump: &Ump) -> Result<(), Error> {
+        pub fn send(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
             let live = self.live.read();
             if !*live {
                 return Err(Error::EndpointGone);
             }
-            publish(self.source, self.protocol, ump)
+            publish(self.source, self.protocol, at, ump)
         }
 
         /// How many packets ended inside a message, whose tail was dropped.
@@ -1038,7 +1051,7 @@ mod coremidi {
             on_ump: F,
         ) -> Result<Self, Error>
         where
-            F: FnMut(Option<Duration>, Ump) + Send + 'static,
+            F: FnMut(HostTime, Ump) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             // `ClassType::class` panics on a missing class; the lookup by name is the

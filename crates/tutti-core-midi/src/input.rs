@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 mod coremidi {
     use crate::client::Client;
-    use crate::clock::Timebase;
+    use crate::clock::HostTime;
     use crate::error::{Error, Operation};
     use crate::ports::{Endpoint, Source};
     use crate::virtual_endpoint::protocol_id;
@@ -17,7 +17,6 @@ mod coremidi {
     use std::ffi::c_void;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Duration;
     use std::{fmt, ptr};
     use tutti_rt_lock::Mutex;
     use tutti_rt_panic::Fuse;
@@ -29,7 +28,7 @@ mod coremidi {
     /// created with. Every UMP message the source sends is handed to the callback given
     /// at creation, on CoreMIDI's delivery thread, as a [`VirtualDestination`](crate::VirtualDestination)
     /// hands it: one call per message of each packet, in order, with its packet's time
-    /// since the host clock's origin, or `None` for a packet sent with no time. Each
+    /// as a [`HostTime`], the packet's own timestamp. Each
     /// delivered list first makes a state with `new_list`, which every message of the
     /// list is handed, so what a list shares (a reading of a clock) is made once for it. A packet
     /// that ends inside a message drops that tail and counts it
@@ -94,7 +93,7 @@ mod coremidi {
         where
             S: Send + 'static,
             N: FnMut() -> S + Send + 'static,
-            F: FnMut(&mut S, Option<Duration>, Ump) + Send + 'static,
+            F: FnMut(&mut S, HostTime, Ump) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             let mut list: Option<S> = None;
@@ -171,12 +170,12 @@ mod coremidi {
         /// A delivered event list starts, before any of its messages.
         List,
         /// One message of the current list.
-        Ump(Option<Duration>, Ump),
+        Ump(HostTime, Ump),
     }
 
     type OnEvent = Box<dyn FnMut(Event) + Send>;
     #[cfg(test)]
-    type OnUmp = Box<dyn FnMut(Option<Duration>, Ump) + Send>;
+    type OnUmp = Box<dyn FnMut(HostTime, Ump) + Send>;
 
     /// What the receive block and its [`Receiver`] share: the callback, which the
     /// receiver takes on drop, the count of packets that ended in a truncated
@@ -193,9 +192,8 @@ mod coremidi {
     /// receives UMP holds. CoreMIDI calls the block on its delivery thread with each
     /// event list; the callback gets one `Event::List` per list, then one call per UMP
     /// message, in order, with its
-    /// packet's time as the duration since the host clock's origin (the clock
-    /// [`host_ticks`](crate::host_ticks) reads), or `None` when the sender gave no time
-    /// (a host time of 0: delivery now). A packet that ends inside a message drops that
+    /// packet's [`HostTime`], as the sender stamped it (a stamp of 0 is a time of 0, not
+    /// "now": `MIDIReceivedEventList`). A packet that ends inside a message drops that
     /// tail and counts it.
     ///
     /// A panic out of the callback is contained by a [`Fuse`]: the list it panicked
@@ -252,7 +250,7 @@ mod coremidi {
         /// A receiver for callers that take only the messages.
         pub(crate) fn ump<F>(mut on_ump: F) -> Self
         where
-            F: FnMut(Option<Duration>, Ump) + Send + 'static,
+            F: FnMut(HostTime, Ump) + Send + 'static,
         {
             Self::new(move |event| {
                 if let Event::Ump(time, ump) = event {
@@ -331,28 +329,26 @@ mod coremidi {
         let Some(on_event) = slot.as_mut() else {
             return;
         };
-        let base = Timebase::get();
         on_event(Event::List);
         let mut on_ump = |time, ump| on_event(Event::Ump(time, ump));
         // SAFETY: the caller's contract.
         unsafe {
             packets(list, &mut |timestamp, words| {
-                if !split_packet(base, timestamp, words, &mut on_ump) {
+                if !split_packet(timestamp, words, &mut on_ump) {
                     callback.truncated.fetch_add(1, Ordering::Relaxed);
                 }
             })
         }
     }
 
-    /// Hands `on_ump` each message of a packet's `words`, in order, at `timestamp`'s time
-    /// by `base`. `false` when `words` ends inside a message: the tail is dropped.
+    /// Hands `on_ump` each message of a packet's `words`, in order, at `timestamp`.
+    /// `false` when `words` ends inside a message: the tail is dropped.
     fn split_packet(
-        base: Timebase,
         timestamp: MIDITimeStamp,
         words: &[u32],
-        on_ump: &mut dyn FnMut(Option<Duration>, Ump),
+        on_ump: &mut dyn FnMut(HostTime, Ump),
     ) -> bool {
-        let time = base.timestamp(timestamp);
+        let time = HostTime::new(timestamp);
         let mut used = 0;
         for ump in split_stream(words) {
             used += ump.words().len();
@@ -408,11 +404,6 @@ mod coremidi {
         use std::sync::atomic::AtomicUsize;
         use tutti_ump::stream::Protocol;
 
-        /// Apple Silicon's host clock base: 3 ticks are 125 ns.
-        fn apple_base() -> Timebase {
-            Timebase::new(125, 3).unwrap()
-        }
-
         /// Runs `f` on an event list holding one packet of `words`.
         fn with_list(words: &[u32], f: impl FnOnce(*const MIDIEventList)) {
             let mut buffer = vec![0u32; capacity(1, words.len())];
@@ -435,13 +426,12 @@ mod coremidi {
 
         /// A 64-bit MIDI 2.0 Note On followed by a 32-bit MIDI 1.0 Channel Voice
         /// message in one packet are two messages (M2-104 Table 4: type 0x4 is two
-        /// words, type 0x2 one), both at the packet's time: 24 000 000 ticks at
-        /// 125/3 are exactly 1 s.
+        /// words, type 0x2 one), both at the packet's time.
         #[test]
         fn a_packet_of_a_64_bit_and_a_32_bit_message_is_two_messages_at_its_time() {
             let words = [0x4090_3C00, 0x8000_0000, 0x2090_3C64];
             let mut got = Vec::new();
-            let whole = split_packet(apple_base(), 24_000_000, &words, &mut |time, ump| {
+            let whole = split_packet(24_000_000, &words, &mut |time, ump| {
                 got.push((time, ump));
             });
             assert!(whole);
@@ -449,11 +439,11 @@ mod coremidi {
                 got,
                 [
                     (
-                        Some(Duration::from_secs(1)),
+                        HostTime::new(24_000_000),
                         Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])
                     ),
                     (
-                        Some(Duration::from_secs(1)),
+                        HostTime::new(24_000_000),
                         Ump::masked([0x2090_3C64, 0, 0, 0])
                     ),
                 ]
@@ -465,28 +455,24 @@ mod coremidi {
         #[test]
         fn a_truncated_tail_is_dropped_and_reported() {
             let mut got = Vec::new();
-            let whole = split_packet(
-                apple_base(),
-                0,
-                &[0x2090_3C64, 0x4090_3C00],
-                &mut |_, ump| {
-                    got.push(ump);
-                },
-            );
+            let whole = split_packet(0, &[0x2090_3C64, 0x4090_3C00], &mut |_, ump| {
+                got.push(ump);
+            });
             assert!(!whole);
             assert_eq!(got, [Ump::masked([0x2090_3C64, 0, 0, 0])]);
         }
 
-        /// A timestamp of 3 ticks at 125/3 is 125 ns, and no timestamp is `None`.
+        /// A packet's timestamp is its host time as stamped, and a stamp of 0 is a time
+        /// of 0: on a received list it is not "now" (`MIDIReceivedEventList`).
         #[test]
-        fn a_timestamp_is_its_ticks_by_the_timebase() {
+        fn a_timestamp_is_its_host_time_and_zero_is_a_time() {
             let mut times = Vec::new();
             for timestamp in [3, 0] {
-                split_packet(apple_base(), timestamp, &[0x2090_3C64], &mut |time, _| {
+                split_packet(timestamp, &[0x2090_3C64], &mut |time, _| {
                     times.push(time);
                 });
             }
-            assert_eq!(times, [Some(Duration::from_nanos(125)), None]);
+            assert_eq!(times, [HostTime::new(3), HostTime::new(0)]);
         }
 
         /// A delivered list with a truncated message is counted once and still

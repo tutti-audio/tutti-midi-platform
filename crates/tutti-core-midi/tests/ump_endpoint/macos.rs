@@ -14,8 +14,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use std::time::Instant;
 use tutti_core_midi::{
-    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, FunctionBlockInfo, Input, Output,
-    VirtualEndpoint, endpoints, find_destination, find_source,
+    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, FunctionBlockInfo, HostTime, Input,
+    Output, VirtualEndpoint, VirtualSource, endpoints, find_destination, find_source, sources,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -91,7 +91,7 @@ fn create_with(
     instance: &ProductInstanceId,
     blocks: &[(Info, Option<&str>)],
     is_static: bool,
-    on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
+    on_ump: impl FnMut(HostTime, Ump) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
     let retry = |error: &Error| error.raw_os_error() == Some(-10844);
     let endpoint = VirtualEndpoint::new(
@@ -115,7 +115,7 @@ fn create(
     name: &str,
     instance: &ProductInstanceId,
     blocks: &[(Info, Option<&str>)],
-    on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
+    on_ump: impl FnMut(HostTime, Ump) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
     create_with(name, instance, blocks, true, on_ump)
 }
@@ -172,7 +172,7 @@ fn jr() -> Ump {
 /// must be refused by name. The name and the id are unique on the machine, so a
 /// case never meets an endpoint of another case or of another test run.
 fn endpoint(
-    on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
+    on_ump: impl FnMut(HostTime, Ump) + Send + 'static,
 ) -> Option<(VirtualEndpoint, Vec<FunctionBlock>, String)> {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     let id = crate::support::unique_name("tutti-core-midi");
@@ -349,7 +349,7 @@ pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {
     )
     .expect("the destination is listed");
     let client = client();
-    let out = Output::new(client, "tutti-core-midi-test-out").expect("an output port");
+    let mut out = Output::new(client, "tutti-core-midi-test-out").expect("an output port");
     out.send(&destination, Protocol::Midi2, &[(None, jr())])
         .expect("the destination accepts the list");
     while rx
@@ -389,13 +389,46 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
     endpoint
         .sender()
         .expect("the endpoint reports its source")
-        .send(&jr())
+        .send(HostTime::now(), &jr())
         .expect("the source accepts the send");
     while rx
         .recv_timeout(HANG_GUARD)
         .expect("the message published on the source arrives")
         != jr()
     {}
+}
+
+/// **A virtual source's stamp reaches an input port as given** (`MIDIReceivedEventList`:
+/// a timestamp of 0 is not "now", the source puts the time on what it publishes): a
+/// message stamped with the host clock arrives with that time, and one stamped 0
+/// arrives at 0, not replaced by the time of its delivery.
+pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
+    let name = crate::support::unique_name("tutti-core-midi-test-source");
+    let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
+    let listed = sources()
+        .into_iter()
+        .find(|s| s.name().as_deref() == Some(name.as_str()))
+        .expect("the virtual source is listed");
+    let (tx, rx) = mpsc::channel();
+    let _port = Input::connect(
+        client(),
+        "tutti-core-midi-test-in",
+        Protocol::Midi2,
+        &listed,
+        || (),
+        move |(), time, ump| {
+            let _ = tx.send((time, ump));
+        },
+    )
+    .expect("an input port connected to the source");
+    let stamped = HostTime::now();
+    for at in [stamped, HostTime::new(0)] {
+        source.send(at, &jr()).expect("the source accepts the send");
+        let (time, ump) = rx
+            .recv_timeout(HANG_GUARD)
+            .expect("the message published on the source arrives");
+        assert_eq!((time, ump), (at, jr()));
+    }
 }
 
 /// A sender on another thread sees the endpoint go by name: it sends until the
@@ -417,7 +450,7 @@ pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
             let mut started = false;
             loop {
                 let after_drop = dropped.load(Ordering::SeqCst);
-                let sent = sender.send(&jr());
+                let sent = sender.send(HostTime::now(), &jr());
                 if !started {
                     started = true;
                     let _ = started_tx.send(());
@@ -449,9 +482,12 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
         return;
     };
     let sender = endpoint.sender().expect("the endpoint reports its source");
-    assert_eq!(sender.send(&jr()), Ok(()));
+    assert_eq!(sender.send(HostTime::now(), &jr()), Ok(()));
     drop(endpoint);
-    assert_eq!(sender.send(&jr()), Err(Error::EndpointGone));
+    assert_eq!(
+        sender.send(HostTime::now(), &jr()),
+        Err(Error::EndpointGone)
+    );
     assert_eq!(sender.truncated_packets(), 0);
 }
 
@@ -724,6 +760,7 @@ pub(crate) fn cases() {
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
         a_second_client_is_refused_by_name,
+        a_virtual_sources_stamp_reaches_a_port_as_given,
         a_changed_non_static_block_reads_the_change_and_is_listed_as_registered,
     ]);
 }

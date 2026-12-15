@@ -148,6 +148,15 @@ pub enum Error {
     /// CoreMIDI numbered a Function Block outside the 5 bits the spec holds.
     #[error("CoreMIDI numbered a Function Block {0}, which the spec cannot hold")]
     BlockNumber(u8),
+    /// CoreMIDI reported a number that is too large for the field of the spec it is read
+    /// into: the OS's fault, never saturated to another number.
+    #[error("CoreMIDI reports {what} {value}, which the spec's field cannot hold")]
+    OsValue {
+        /// Which field (`"direction"`, `"UI hint"`).
+        what: &'static str,
+        /// The number CoreMIDI gave.
+        value: i64,
+    },
     /// The unique id names an object that is not a source (or destination) as asked.
     #[error("CoreMIDI object {0} is not the kind of endpoint asked for")]
     WrongObjectType(UniqueId),

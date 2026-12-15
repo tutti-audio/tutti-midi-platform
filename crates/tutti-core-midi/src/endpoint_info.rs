@@ -1,7 +1,90 @@
 //! The UMP Endpoints and Function Blocks CoreMIDI reports (macOS 15).
 
+use crate::error::Error;
+use tutti_ump::function_block::{Count, Info, UserInterfaceHint};
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::sysex8::MaxStreams;
+
+/// A number CoreMIDI reports as the byte the spec's field `what` holds.
+///
+/// # Errors
+///
+/// [`Error::OsValue`] for a number that is no byte: the OS's fault, which no field of the
+/// spec holds.
+fn byte(what: &'static str, value: i32) -> Result<u8, Error> {
+    u8::try_from(value).map_err(|_| Error::OsValue {
+        what,
+        value: i64::from(value),
+    })
+}
+
+/// A field where `0` is none and any other byte is the field's value or its reserved raw.
+fn none_or_value<T: Copy + TryFrom<u8>>(raw: u8) -> Option<MaybeReserved<T>> {
+    (raw != 0).then(|| MaybeReserved::from_raw(raw))
+}
+
+/// How many Function Blocks an Endpoint has, as the count of the blocks CoreMIDI listed. An
+/// Endpoint has at most 32 (M2-104 §7.1.2 reserves 0x21-0x7F), and more is the field's
+/// reserved raw, not 32.
+///
+/// # Errors
+///
+/// [`Error::OsValue`] for a count that is no byte.
+fn block_count(len: usize) -> Result<MaybeReserved<Count>, Error> {
+    let raw = u8::try_from(len).map_err(|_| Error::OsValue {
+        what: "number of Function Blocks",
+        value: i64::try_from(len).unwrap_or(i64::MAX),
+    })?;
+    Ok(MaybeReserved::from_raw(raw))
+}
+
+/// The numbers of a `MIDIUMPFunctionBlock`, as CoreMIDI gives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockNumbers {
+    id: u8,
+    active: bool,
+    direction: i32,
+    first_group: u8,
+    groups: u8,
+    midi1: i32,
+    ui_hint: i32,
+    sysex8_streams: u8,
+}
+
+impl BlockNumbers {
+    /// The Function Block Info the numbers are. `MIDIUMPFunctionBlock` has no MIDI-CI version,
+    /// so that is none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OsValue`] for a direction or MIDI 1.0 port number that is no byte, and for a
+    /// UI hint the spec's two-bit field does not hold: CoreMIDI's `UIHint`
+    /// (`kMIDIUMPFunctionBlockUIHint*`) is the two bits the wire carries.
+    fn info(self) -> Result<Info, Error> {
+        let ui_hint =
+            UserInterfaceHint::try_from(byte("UI hint", self.ui_hint)?).map_err(|_| {
+                Error::OsValue {
+                    what: "UI hint",
+                    value: i64::from(self.ui_hint),
+                }
+            })?;
+        Ok(Info {
+            active: self.active,
+            number: MaybeReserved::from_raw(self.id),
+            direction: MaybeReserved::from_raw(byte("direction", self.direction)?),
+            user_interface_hint: ui_hint,
+            midi1: none_or_value(byte("MIDI 1.0 port status", self.midi1)?),
+            first_group: MaybeReserved::from_raw(self.first_group),
+            groups_spanned: MaybeReserved::from_raw(self.groups),
+            midi_ci_version: None,
+            max_sysex8_streams: MaxStreams::new(self.sysex8_streams),
+        })
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod coremidi {
+    use super::{BlockNumbers, block_count, byte};
     use crate::UniqueId;
     use crate::error::{Error, catch};
     use coremidi_sys::{MIDIProtocolID, kMIDIProtocol_1_0, kMIDIProtocol_2_0};
@@ -11,14 +94,13 @@ mod coremidi {
         MIDI2DeviceInfo, MIDIUMPEndpoint, MIDIUMPEndpointManager, MIDIUMPFunctionBlock,
         MIDIUMPProtocolOptions,
     };
-    use tutti_midi1::U7;
     use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
     use tutti_midi1::sysex::ManufacturerId;
+    use tutti_midi1::{U7, U14};
     use tutti_ump::discovery::Protocols;
-    use tutti_ump::function_block::{Count, Info, UserInterfaceHint};
+    use tutti_ump::function_block::{Count, Info};
     use tutti_ump::reserved::MaybeReserved;
     use tutti_ump::stream::Protocol;
-    use tutti_ump::sysex8::MaxStreams;
 
     /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`): what a
     /// Function Block Info Notification (M2-104 §7.1.8) and a Function Block Name
@@ -93,9 +175,10 @@ mod coremidi {
     ///
     /// # Errors
     ///
-    /// [`Error::UmpEndpointUnsupported`] before macOS 15, and
+    /// [`Error::UmpEndpointUnsupported`] before macOS 15,
     /// [`Error::Exception`] when CoreMIDI raises an Objective-C
-    /// exception.
+    /// exception, and [`Error::OsValue`] for a number CoreMIDI reports that the spec's field
+    /// cannot hold.
     pub fn endpoints() -> Result<Vec<EndpointInfo>, Error> {
         // `ClassType::class` panics on a missing class; the lookup by name is the
         // availability check.
@@ -110,18 +193,16 @@ mod coremidi {
                 // thread the manager may be read on: this relies on what was observed
                 // (see the docs above), and takes no object the caller must keep.
                 let endpoints = unsafe { MIDIUMPEndpointManager::sharedInstance().UMPEndpoints() };
-                endpoints.iter().map(|e| endpoint_info(&e)).collect()
+                endpoints
+                    .iter()
+                    .map(|e| endpoint_info(&e))
+                    .collect::<Result<Vec<_>, Error>>()
             })
         })
+        .and_then(|inner| inner)
     }
 
-    /// A CoreMIDI enum value as the byte the spec's field holds: one that is no
-    /// byte is `u8::MAX`, which no field of an endpoint or block defines.
-    fn byte(value: i32) -> u8 {
-        u8::try_from(value).unwrap_or(u8::MAX)
-    }
-
-    fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> EndpointInfo {
+    fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> Result<EndpointInfo, Error> {
         // SAFETY: plain getters on a live endpoint object.
         let (
             name,
@@ -150,19 +231,19 @@ mod coremidi {
                 endpoint.productInstanceID().to_string(),
             )
         };
-        let blocks: Vec<FunctionBlockInfo> = blocks.iter().map(|b| block_info(&b)).collect();
-        EndpointInfo {
+        let blocks = blocks
+            .iter()
+            .map(|b| block_info(&b))
+            .collect::<Result<Vec<FunctionBlockInfo>, Error>>()?;
+        Ok(EndpointInfo {
             name: (!name.is_empty()).then_some(name),
-            protocol: MaybeReserved::from_raw(byte(protocol)),
+            protocol: MaybeReserved::from_raw(byte("protocol", protocol)?),
             protocols: Protocols::from_bits(
                 supported.contains(MIDIUMPProtocolOptions::MIDI1),
                 supported.contains(MIDIUMPProtocolOptions::MIDI2),
             ),
             static_function_blocks: is_static,
-            // An Endpoint has at most 32 blocks; more is as many as it can have.
-            number_of_function_blocks: MaybeReserved::from_raw(
-                u8::try_from(blocks.len().min(32)).unwrap_or(32),
-            ),
+            number_of_function_blocks: block_count(blocks.len())?,
             rx_jr,
             tx_jr,
             source_unique_id: UniqueId::of(source),
@@ -170,17 +251,15 @@ mod coremidi {
             identity: identity_of(&device),
             instance: (!instance.is_empty()).then_some(instance),
             blocks,
-        }
+        })
     }
 
     /// The Device Identity `info` holds, or `None` when a byte is not 7 bits or the
     /// manufacturer bytes are no id.
     fn identity_of(info: &MIDI2DeviceInfo) -> Option<IdentityReply> {
         let pair = |value: u16| {
-            Some([
-                U7::new(u8::try_from(value & 0x7F).ok()?)?,
-                U7::new(u8::try_from(value >> 7).ok()?)?,
-            ])
+            let value = U14::new(value)?;
+            Some([value.lsb(), value.msb()])
         };
         let bytes = |raw: [u8; 4]| -> Option<[U7; 4]> {
             Some([
@@ -219,7 +298,10 @@ mod coremidi {
         id as MIDIProtocolID
     }
 
-    pub(crate) fn block_info(block: &MIDIUMPFunctionBlock) -> FunctionBlockInfo {
+    /// # Errors
+    ///
+    /// [`Error::OsValue`] for a number the spec's field cannot hold.
+    pub(crate) fn block_info(block: &MIDIUMPFunctionBlock) -> Result<FunctionBlockInfo, Error> {
         // SAFETY: plain getters on a live function block object.
         let (id, active, direction, first_group, groups, midi1, ui_hint, sysex8_streams, name) = unsafe {
             (
@@ -234,29 +316,20 @@ mod coremidi {
                 block.name().to_string(),
             )
         };
-        FunctionBlockInfo {
-            info: Info {
+        Ok(FunctionBlockInfo {
+            info: BlockNumbers {
+                id,
                 active,
-                number: MaybeReserved::from_raw(id),
-                direction: MaybeReserved::from_raw(byte(direction)),
-                // CoreMIDI's `UIHint` (`kMIDIUMPFunctionBlockUIHint*`) is the two bits the wire carries.
-                user_interface_hint: match ui_hint.cast_unsigned() & 0x3 {
-                    0 => UserInterfaceHint::Unknown,
-                    1 => UserInterfaceHint::Receiver,
-                    2 => UserInterfaceHint::Sender,
-                    _ => UserInterfaceHint::Both,
-                },
-                midi1: match byte(midi1) {
-                    0 => None,
-                    raw => Some(MaybeReserved::from_raw(raw)),
-                },
-                first_group: MaybeReserved::from_raw(first_group),
-                groups_spanned: MaybeReserved::from_raw(groups),
-                midi_ci_version: None,
-                max_sysex8_streams: MaxStreams::new(sysex8_streams),
-            },
+                direction,
+                first_group,
+                groups,
+                midi1,
+                ui_hint,
+                sysex8_streams,
+            }
+            .info()?,
             name: (!name.is_empty()).then_some(name),
-        }
+        })
     }
 
     #[cfg(test)]
@@ -280,3 +353,111 @@ mod coremidi {
 
 #[cfg(target_os = "macos")]
 pub use coremidi::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tutti_ump::function_block::{Direction, Midi1Bandwidth};
+
+    fn numbers() -> BlockNumbers {
+        BlockNumbers {
+            id: 3,
+            active: true,
+            direction: 3,
+            first_group: 4,
+            groups: 2,
+            midi1: 0,
+            ui_hint: 2,
+            sysex8_streams: 5,
+        }
+    }
+
+    fn os_value(what: &'static str, value: i64) -> Error {
+        Error::OsValue { what, value }
+    }
+
+    /// A block's numbers read as the spec's values: a direction, a hint, and `0` as no MIDI 1.0
+    /// port, with no MIDI-CI version (`MIDIUMPFunctionBlock` has none).
+    #[test]
+    fn a_blocks_numbers_read_as_the_specs_values() {
+        let info = numbers().info().unwrap();
+        assert_eq!(
+            info.direction,
+            MaybeReserved::Value(Direction::Bidirectional)
+        );
+        assert_eq!(info.user_interface_hint, UserInterfaceHint::Sender);
+        assert_eq!(info.midi1, None);
+        assert_eq!(info.midi_ci_version, None);
+        let port = |midi1| BlockNumbers { midi1, ..numbers() }.info().unwrap().midi1;
+        assert_eq!(
+            port(1),
+            Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted))
+        );
+        assert_eq!(
+            port(2),
+            Some(MaybeReserved::Value(Midi1Bandwidth::Restricted))
+        );
+        assert!(matches!(port(9), Some(MaybeReserved::Reserved(r)) if r.get() == 9));
+    }
+
+    /// A number that is no byte is the OS's fault, refused by its field: neither saturated to
+    /// 255 nor read as its low byte.
+    #[test]
+    fn a_number_that_is_no_byte_is_refused_by_its_field() {
+        for value in [-1, 256, 300] {
+            let read = |edit: fn(&mut BlockNumbers, i32)| {
+                let mut block = numbers();
+                edit(&mut block, value);
+                block.info()
+            };
+            let v = i64::from(value);
+            assert_eq!(read(|b, v| b.direction = v), Err(os_value("direction", v)));
+            assert_eq!(
+                read(|b, v| b.midi1 = v),
+                Err(os_value("MIDI 1.0 port status", v))
+            );
+            assert_eq!(read(|b, v| b.ui_hint = v), Err(os_value("UI hint", v)));
+        }
+        assert_eq!(byte("protocol", 255), Ok(255));
+        assert_eq!(byte("protocol", 256), Err(os_value("protocol", 256)));
+    }
+
+    /// The UI hint is the two bits the wire carries: a number above 3 is the OS's fault,
+    /// refused and never read as its low two bits.
+    #[test]
+    fn a_ui_hint_above_3_is_refused_not_masked() {
+        let hint = |ui_hint| {
+            BlockNumbers {
+                ui_hint,
+                ..numbers()
+            }
+            .info()
+            .map(|info| info.user_interface_hint)
+        };
+        assert_eq!(
+            [0, 1, 2, 3].map(hint),
+            [
+                Ok(UserInterfaceHint::Unknown),
+                Ok(UserInterfaceHint::Receiver),
+                Ok(UserInterfaceHint::Sender),
+                Ok(UserInterfaceHint::Both)
+            ]
+        );
+        for value in [4, 6, 0x102] {
+            assert_eq!(hint(value), Err(os_value("UI hint", i64::from(value))));
+        }
+    }
+
+    /// M2-104 §7.1.2 reserves a count of Function Blocks above 32: it is the field's reserved
+    /// raw, not a clamped 32. A count that is no byte is refused.
+    #[test]
+    fn a_block_count_above_32_is_reserved_not_clamped() {
+        assert!(matches!(block_count(32), Ok(MaybeReserved::Value(c)) if c.get() == 32));
+        assert!(matches!(block_count(33), Ok(MaybeReserved::Reserved(r)) if r.get() == 33));
+        assert!(matches!(block_count(255), Ok(MaybeReserved::Reserved(r)) if r.get() == 255));
+        assert_eq!(
+            block_count(256),
+            Err(os_value("number of Function Blocks", 256))
+        );
+    }
+}

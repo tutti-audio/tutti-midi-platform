@@ -184,7 +184,7 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
             let block = list
                 .GetAt(index)
                 .map_err(Error::os(Operation::VectorViewGetAt))?;
-            platform_block(&block).map(|block| function_block(&block))
+            platform_block(&block).and_then(|block| Ok(function_block(&block)?))
         })
         .collect::<Result<_, _>>()?;
     // An endpoint with no Group Terminal Blocks, which only USB devices have, may answer with

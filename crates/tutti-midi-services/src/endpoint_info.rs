@@ -179,14 +179,8 @@ pub struct EndpointInfo {
     pub discovery_complete: bool,
 }
 
-/// The Endpoint Info Notification `info` reads as. A count of Function Blocks above 32
-/// saturates to the most the field holds, as a count read from ALSA does.
-///
-/// M2-104 §7.1.2 reserves a count of 0x21-0x7F, so a service that reports one is at fault,
-/// and the saturated 32 reads as a valid count. The service's count is a byte and the field
-/// is seven bits, so keeping the reserved value needs `tutti-ump` to build a `MaybeReserved`
-/// from an OS's count (`MaybeReserved::from_raw` is for a raw the field holds); until it does
-/// this saturates.
+/// The Endpoint Info Notification `info` reads as. A count of Function Blocks above 32 is
+/// the field's reserved raw (M2-104 §7.1.2 reserves 0x21-0x7F), as the service reported it.
 pub(crate) fn endpoint_info(info: &PlatformEndpointInfo) -> stream::EndpointInfo {
     stream::EndpointInfo {
         version: UmpVersion {
@@ -194,7 +188,7 @@ pub(crate) fn endpoint_info(info: &PlatformEndpointInfo) -> stream::EndpointInfo
             minor: info.version_minor,
         },
         static_function_blocks: info.static_blocks,
-        number_of_function_blocks: MaybeReserved::from_raw(info.block_count.min(32)),
+        number_of_function_blocks: MaybeReserved::from_raw(info.block_count),
         protocols: Protocols::from_bits(info.midi1, info.midi2),
         rx_jr: info.rx_jr,
         tx_jr: info.tx_jr,
@@ -216,38 +210,72 @@ pub(crate) fn agreed_protocol(protocol: i32) -> Option<Protocol> {
     }
 }
 
-/// The service's number as the byte the spec's field holds: one that is no byte is
-/// `u8::MAX`, which no field of a block defines.
-fn byte(value: i32) -> u8 {
-    u8::try_from(value).unwrap_or(u8::MAX)
+/// The member of `MidiFunctionBlock` a number was read from, for a number its field cannot hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Member {
+    /// `MidiFunctionBlock.Direction`.
+    Direction,
+    /// `MidiFunctionBlock.RepresentsMidi10Connection`.
+    RepresentsMidi10Connection,
+    /// `MidiFunctionBlock.UIHint`.
+    UIHint,
+}
+
+/// A number the service reported that is too large for the field of the spec it is read into:
+/// the service's fault, never saturated to another number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OutOfField {
+    /// The member that reported it.
+    pub(crate) member: Member,
+    /// The number it reported.
+    pub(crate) value: i32,
+}
+
+/// The service's number as the byte of the spec's field the member `member` reports.
+///
+/// # Errors
+///
+/// [`OutOfField`] for a number that is no byte.
+fn byte(member: Member, value: i32) -> Result<u8, OutOfField> {
+    u8::try_from(value).map_err(|_| OutOfField { member, value })
+}
+
+/// A field where `0` is none and any other byte is the field's value or its reserved raw.
+fn none_or_value<T: Copy + TryFrom<u8>>(raw: u8) -> Option<MaybeReserved<T>> {
+    (raw != 0).then(|| MaybeReserved::from_raw(raw))
 }
 
 /// The Function Block `block` reads as, its name `None` when empty. The UI hint is the two
-/// bits the wire carries, so the bits above them are not part of it.
-pub(crate) fn function_block(block: &PlatformFunctionBlockInfo) -> FunctionBlockInfo {
-    let user_interface_hint = match block.ui_hint.cast_unsigned() & 0x3 {
-        0 => UserInterfaceHint::Unknown,
-        1 => UserInterfaceHint::Receiver,
-        2 => UserInterfaceHint::Sender,
-        _ => UserInterfaceHint::Both,
-    };
+/// bits the wire carries, so a number above 3 is not a hint.
+///
+/// # Errors
+///
+/// [`OutOfField`] for a direction, MIDI 1.0 port number or UI hint the spec's field
+/// cannot hold (past a byte, or past the hint's two bits).
+pub(crate) fn function_block(
+    block: &PlatformFunctionBlockInfo,
+) -> Result<FunctionBlockInfo, OutOfField> {
+    let user_interface_hint = UserInterfaceHint::try_from(byte(Member::UIHint, block.ui_hint)?)
+        .map_err(|_| OutOfField {
+            member: Member::UIHint,
+            value: block.ui_hint,
+        })?;
     // `0` is no MIDI 1.0 port and no MIDI-CI version; any other number is the field's
     // value, or its reserved raw.
-    FunctionBlockInfo {
+    Ok(FunctionBlockInfo {
         info: Info {
             active: block.active,
             number: MaybeReserved::from_raw(block.number),
-            direction: MaybeReserved::from_raw(byte(block.direction)),
+            direction: MaybeReserved::from_raw(byte(Member::Direction, block.direction)?),
             user_interface_hint,
-            midi1: (block.midi1 != 0).then(|| MaybeReserved::from_raw(byte(block.midi1))),
+            midi1: none_or_value(byte(Member::RepresentsMidi10Connection, block.midi1)?),
             first_group: MaybeReserved::from_raw(block.first_group),
             groups_spanned: MaybeReserved::from_raw(block.groups),
-            midi_ci_version: (block.ci_version != 0)
-                .then(|| MaybeReserved::from_raw(block.ci_version)),
+            midi_ci_version: none_or_value(block.ci_version),
             max_sysex8_streams: MaxStreams::new(block.max_sysex8_streams),
         },
         name: (!block.name.is_empty()).then(|| block.name.clone()),
-    }
+    })
 }
 
 /// The Identity Reply `identity` reads as, or `None` when it is none: a System Exclusive id
@@ -387,19 +415,21 @@ mod tests {
         assert!(other.tx_jr && !other.rx_jr);
     }
 
-    /// M2-104 §7.1.2: a count of Function Blocks above 32 is more than the field holds, and
-    /// reads as the most it does, 32, as a count read from ALSA does.
+    /// M2-104 §7.1.2 reserves a count of Function Blocks above 32: it is kept as the raw the
+    /// service reported, not clamped to a valid 32.
     /// Spec: m2-104/6.1.1#2
     #[test]
-    fn a_block_count_above_32_saturates_to_32() {
-        let read = endpoint_info(&PlatformEndpointInfo {
-            block_count: 40,
-            ..info()
-        });
-        assert_eq!(
-            read.number_of_function_blocks,
-            MaybeReserved::Value(Count::new(32).unwrap())
-        );
+    fn a_block_count_above_32_is_reserved_not_clamped() {
+        let count = |block_count| {
+            endpoint_info(&PlatformEndpointInfo {
+                block_count,
+                ..info()
+            })
+            .number_of_function_blocks
+        };
+        assert_eq!(count(32), MaybeReserved::Value(Count::new(32).unwrap()));
+        assert!(matches!(count(33), MaybeReserved::Reserved(r) if r.get() == 33));
+        assert!(matches!(count(40), MaybeReserved::Reserved(r) if r.get() == 40));
     }
 
     /// The service's `MidiProtocol` is `Midi1` = 1 and `Midi2` = 2; `Default` = 0, which it
@@ -435,7 +465,8 @@ mod tests {
             ci_version: 2,
             max_sysex8_streams: 7,
             ..block()
-        });
+        })
+        .unwrap();
         assert_eq!(read.name.as_deref(), Some("Keys"));
         assert!(!read.info.active);
         assert_eq!(read.info.direction.value(), Some(Direction::Output));
@@ -451,7 +482,8 @@ mod tests {
             direction: DIRECTION_INPUT,
             midi1: MIDI1_UNRESTRICTED,
             ..block()
-        });
+        })
+        .unwrap();
         assert_eq!(nameless.name, None);
         assert_eq!(nameless.info.direction.value(), Some(Direction::Input));
         assert_eq!(
@@ -460,41 +492,89 @@ mod tests {
         );
     }
 
-    /// M2-104 §7.1.8: a direction of `0b00`, which the spec reserves, reads as the reserved
-    /// direction, and a number that is no byte reads as reserved too.
+    /// M2-104 §7.1.8: a direction of `0b00`, which the spec reserves, and any other byte the
+    /// table leaves open read as the reserved direction.
     #[test]
     fn a_reserved_direction_is_kept_as_read() {
-        for direction in [0, -1, 300] {
+        for direction in [0, 4, 255] {
             let read = function_block(&PlatformFunctionBlockInfo {
                 direction,
                 ..block()
-            });
+            })
+            .unwrap();
             assert!(
-                matches!(read.info.direction, MaybeReserved::Reserved(_)),
+                matches!(read.info.direction, MaybeReserved::Reserved(r) if i32::from(r.get()) == direction),
                 "{direction}: {:?}",
                 read.info.direction
             );
         }
     }
 
-    /// The UI hint is two bits: a service number above them reads as its low two bits.
+    /// A number that is no byte is the service's fault, refused by the member that reported it:
+    /// it is neither saturated to 255 nor read as its low byte.
     #[test]
-    fn a_ui_hint_is_its_low_two_bits() {
+    fn a_number_that_is_no_byte_is_refused_by_its_member() {
+        for value in [-1, 256, 300] {
+            let read = |edit: fn(&mut PlatformFunctionBlockInfo, i32)| {
+                let mut b = block();
+                edit(&mut b, value);
+                function_block(&b)
+            };
+            let refused = |member| Err(OutOfField { member, value });
+            assert_eq!(read(|b, v| b.direction = v), refused(Member::Direction));
+            assert_eq!(
+                read(|b, v| b.midi1 = v),
+                refused(Member::RepresentsMidi10Connection)
+            );
+            assert_eq!(read(|b, v| b.ui_hint = v), refused(Member::UIHint));
+        }
+    }
+
+    /// `0` is no MIDI 1.0 port and no MIDI-CI version, and a byte the tables leave open is the
+    /// field's reserved raw.
+    #[test]
+    fn zero_is_no_port_and_no_ci_version_and_another_byte_is_a_value_or_reserved() {
+        let none = function_block(&block()).unwrap().info;
+        assert_eq!((none.midi1, none.midi_ci_version), (None, None));
+        let reserved = function_block(&PlatformFunctionBlockInfo {
+            midi1: 9,
+            ci_version: 0x40,
+            ..block()
+        })
+        .unwrap()
+        .info;
+        assert!(matches!(reserved.midi1, Some(MaybeReserved::Reserved(r)) if r.get() == 9));
+        assert!(
+            matches!(reserved.midi_ci_version, Some(MaybeReserved::Reserved(r)) if r.get() == 0x40)
+        );
+    }
+
+    /// The UI hint is the two bits the wire carries: a number above 3 is the service's fault,
+    /// refused and never read as its low two bits.
+    #[test]
+    fn a_ui_hint_above_3_is_refused_not_masked() {
         let read = |ui_hint| {
             function_block(&PlatformFunctionBlockInfo { ui_hint, ..block() })
-                .info
-                .user_interface_hint
+                .map(|read| read.info.user_interface_hint)
         };
         assert_eq!(
-            [0, 1, 2, 3, 6].map(read),
+            [0, 1, 2, 3].map(read),
             [
-                UserInterfaceHint::Unknown,
-                UserInterfaceHint::Receiver,
-                UserInterfaceHint::Sender,
-                UserInterfaceHint::Both,
-                UserInterfaceHint::Sender
+                Ok(UserInterfaceHint::Unknown),
+                Ok(UserInterfaceHint::Receiver),
+                Ok(UserInterfaceHint::Sender),
+                Ok(UserInterfaceHint::Both)
             ]
         );
+        for value in [4, 6, 0x102] {
+            assert_eq!(
+                read(value),
+                Err(OutOfField {
+                    member: Member::UIHint,
+                    value
+                })
+            );
+        }
     }
 
     fn identity() -> PlatformDeviceIdentity {

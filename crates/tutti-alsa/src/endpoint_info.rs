@@ -175,10 +175,19 @@ impl IdentityNumbers {
     }
 }
 
-/// A number alsa-lib reports as the byte the spec's field holds: one past a
-/// byte is `u8::MAX`, which no field of a Function Block defines.
-fn byte(value: u32) -> u8 {
-    u8::try_from(value).unwrap_or(u8::MAX)
+/// A number alsa-lib reports as the byte the spec's field `what` holds.
+///
+/// # Errors
+///
+/// [`Error::OsValue`] for a number past a byte: the sequencer's fault, which no field of
+/// the spec holds.
+fn byte(what: &'static str, value: u32) -> Result<u8, Error> {
+    u8::try_from(value).map_err(|_| Error::OsValue { what, value })
+}
+
+/// A field where `0` is none and any other byte is the field's value or its reserved raw.
+fn none_or_value<T: Copy + TryFrom<u8>>(raw: u8) -> Option<MaybeReserved<T>> {
+    (raw != 0).then(|| MaybeReserved::from_raw(raw))
 }
 
 /// The numbers of a `snd_ump_block_info_t`, as alsa-lib gets and sets them.
@@ -212,7 +221,12 @@ fn defined<T: Copy>(
 impl BlockFields {
     /// The record's numbers as a Function Block Info, read as the decoder
     /// reads the wire.
-    fn info(self) -> Info {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OsValue`] for a number past a byte, and for a UI hint the spec's two-bit
+    /// field does not hold.
+    fn info(self) -> Result<Info, Error> {
         let midi1 = match (
             self.flags & BLOCK_IS_MIDI1 != 0,
             self.flags & BLOCK_IS_LOWSPEED != 0,
@@ -221,28 +235,27 @@ impl BlockFields {
             (true, false) => Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted)),
             (true, true) => Some(MaybeReserved::Value(Midi1Bandwidth::Restricted)),
         };
-        Info {
+        // The kernel's hint is the two bits the wire carries (`SND_UMP_BLOCK_UI_HINT_*`): a
+        // larger number is the kernel's fault.
+        let ui_hint = byte("UI hint", self.ui_hint)?;
+        let user_interface_hint =
+            UserInterfaceHint::try_from(ui_hint).map_err(|_| Error::OsValue {
+                what: "UI hint",
+                value: self.ui_hint,
+            })?;
+        Ok(Info {
             active: self.active,
-            number: MaybeReserved::from_raw(byte(self.id)),
-            direction: MaybeReserved::from_raw(byte(self.direction)),
-            // The kernel's hint is the two bits the wire carries (`SND_UMP_BLOCK_UI_HINT_*`).
-            user_interface_hint: match self.ui_hint & 0x3 {
-                0 => UserInterfaceHint::Unknown,
-                1 => UserInterfaceHint::Receiver,
-                2 => UserInterfaceHint::Sender,
-                _ => UserInterfaceHint::Both,
-            },
+            number: MaybeReserved::from_raw(byte("Function Block number", self.id)?),
+            direction: MaybeReserved::from_raw(byte("direction", self.direction)?),
+            user_interface_hint,
             midi1,
-            first_group: MaybeReserved::from_raw(byte(self.first_group)),
-            groups_spanned: MaybeReserved::from_raw(byte(self.num_groups)),
+            first_group: MaybeReserved::from_raw(byte("first Group", self.first_group)?),
+            groups_spanned: MaybeReserved::from_raw(byte("Group span", self.num_groups)?),
             // The record's number as the kernel holds it, read as the wire does: `0` is
             // none and a byte above 0x1F is reserved.
-            midi_ci_version: match byte(self.midi_ci_version) {
-                0 => None,
-                raw => Some(MaybeReserved::from_raw(raw)),
-            },
-            max_sysex8_streams: MaxStreams::new(byte(self.sysex8_streams)),
-        }
+            midi_ci_version: none_or_value(byte("MIDI-CI version", self.midi_ci_version)?),
+            max_sysex8_streams: MaxStreams::new(byte("SysEx 8 streams", self.sysex8_streams)?),
+        })
     }
 
     #[cfg(alsa_ump_create)]
@@ -282,11 +295,11 @@ impl BlockFields {
     }
 }
 
-/// The protocol in use as the record's bits name it.
+/// The protocol in use as the record's bits name it: the two protocol bits, which fit a byte.
 fn protocol_of(bits: u32) -> MaybeReserved<Protocol> {
-    MaybeReserved::from_raw(byte(
-        (bits & (PROTO_MIDI1 | PROTO_MIDI2)) >> PROTO_MIDI_SHIFT,
-    ))
+    let raw = u8::try_from((bits & (PROTO_MIDI1 | PROTO_MIDI2)) >> PROTO_MIDI_SHIFT)
+        .expect("two bits fit a byte");
+    MaybeReserved::from_raw(raw)
 }
 
 #[cfg(alsa_ump_create)]
@@ -303,21 +316,32 @@ pub(crate) fn protocol_bits(protocol: MaybeReserved<Protocol>) -> Result<u32, Er
     }
 }
 
-/// The Endpoint Info Notification a record's numbers are.
-fn endpoint_info_of(version: u32, flags: u32, num_blocks: u32, caps: u32) -> stream::EndpointInfo {
-    // A count past the 32 blocks an Endpoint has is the most it can have.
-    let count = byte(num_blocks.min(MAX_BLOCKS));
-    stream::EndpointInfo {
+/// The Endpoint Info Notification a record's numbers are. A count past the 32 blocks an
+/// Endpoint has is the field's reserved raw (M2-104 §7.1.2), as the sequencer gave it.
+///
+/// # Errors
+///
+/// [`Error::OsValue`] for a version or a count past a byte.
+fn endpoint_info_of(
+    version: u32,
+    flags: u32,
+    num_blocks: u32,
+    caps: u32,
+) -> Result<stream::EndpointInfo, Error> {
+    Ok(stream::EndpointInfo {
         version: UmpVersion {
-            major: byte(version >> 8),
-            minor: byte(version & 0xFF),
+            major: byte("UMP major version", version >> 8)?,
+            minor: byte("UMP minor version", version & 0xFF)?,
         },
         static_function_blocks: flags & EP_STATIC_BLOCKS != 0,
-        number_of_function_blocks: MaybeReserved::from_raw(count),
+        number_of_function_blocks: MaybeReserved::from_raw(byte(
+            "number of Function Blocks",
+            num_blocks,
+        )?),
         protocols: Protocols::from_bits(caps & PROTO_MIDI1 != 0, caps & PROTO_MIDI2 != 0),
         rx_jr: caps & PROTO_JRTS_RX != 0,
         tx_jr: caps & PROTO_JRTS_TX != 0,
-    }
+    })
 }
 
 #[cfg(alsa_ump_create)]
@@ -446,7 +470,7 @@ impl Client {
         }
         Ok(Some(EndpointInfo {
             protocol: protocol_of(protocol),
-            info: endpoint_info_of(version, flags, count, caps),
+            info: endpoint_info_of(version, flags, count, caps)?,
             name: ep_name,
             device: words.device(),
             instance: instance
@@ -497,7 +521,7 @@ impl Client {
             )
         };
         Ok(Some(FunctionBlockInfo {
-            info: fields.info(),
+            info: fields.info()?,
             name: block_name,
         }))
     }
@@ -506,7 +530,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tutti_ump::function_block::{Count, Direction};
+    use tutti_ump::function_block::Direction;
 
     fn u7(byte: u8) -> U7 {
         U7::new(byte).unwrap()
@@ -624,7 +648,7 @@ mod tests {
     /// A record the spec can hold reads as the Function Block Info it says.
     #[test]
     fn a_record_the_spec_holds_reads_as_the_info_it_says() {
-        let info = fields().info();
+        let info = fields().info().unwrap();
         assert_eq!(info.number.value().map(Number::get), Some(3));
         assert_eq!(
             info.direction,
@@ -647,7 +671,7 @@ mod tests {
     /// block that is no port is no port.
     #[test]
     fn the_flag_bits_are_the_midi1_port_value() {
-        let port = |flags| BlockFields { flags, ..fields() }.info().midi1;
+        let port = |flags| BlockFields { flags, ..fields() }.info().unwrap().midi1;
         let value = |bandwidth| Some(MaybeReserved::Value(bandwidth));
         assert_eq!(port(0), None);
         assert_eq!(port(BLOCK_IS_LOWSPEED), None);
@@ -660,21 +684,88 @@ mod tests {
 
     /// A value the sequencer holds that the spec does not define is the field's
     /// reserved raw, never another value: direction 0, block 40, a span of 0 and
-    /// a number past a byte.
+    /// a first Group of 200.
     #[test]
     fn an_undefined_value_is_reserved_not_defaulted() {
         let info = BlockFields {
             id: 40,
             direction: 0,
             num_groups: 0,
-            first_group: 300,
+            first_group: 200,
             ..fields()
         }
-        .info();
+        .info()
+        .unwrap();
         assert!(matches!(info.direction, MaybeReserved::Reserved(r) if r.get() == 0));
         assert!(matches!(info.number, MaybeReserved::Reserved(r) if r.get() == 40));
         assert!(matches!(info.groups_spanned, MaybeReserved::Reserved(r) if r.get() == 0));
-        assert!(matches!(info.first_group, MaybeReserved::Reserved(r) if r.get() == u8::MAX));
+        assert!(matches!(info.first_group, MaybeReserved::Reserved(r) if r.get() == 200));
+    }
+
+    /// A number past a byte is the OS's fault, named by its field: it is neither saturated
+    /// to a byte nor read as its low bits.
+    #[test]
+    fn a_number_past_a_byte_is_refused_by_its_field() {
+        let refused = |edit: fn(&mut BlockFields), what, value| {
+            let mut record = fields();
+            edit(&mut record);
+            is_os_value_of(what, value)(&record.info())
+        };
+        assert!(refused(|r| r.id = 256, "Function Block number", 256));
+        assert!(refused(|r| r.direction = 300, "direction", 300));
+        assert!(refused(|r| r.first_group = 300, "first Group", 300));
+        assert!(refused(|r| r.num_groups = 1 << 16, "Group span", 1 << 16));
+        assert!(refused(|r| r.midi_ci_version = 256, "MIDI-CI version", 256));
+        assert!(refused(|r| r.sysex8_streams = 256, "SysEx 8 streams", 256));
+    }
+
+    /// Whether a read was refused as the OS's `value` for the field `what`.
+    fn is_os_value_of(what: &'static str, value: u32) -> impl Fn(&Result<Info, Error>) -> bool {
+        move |read| matches!(read, Err(Error::OsValue { what: w, value: v }) if *w == what && *v == value)
+    }
+
+    /// The UI hint is the two bits the wire carries: a number above 3 is the kernel's fault,
+    /// refused by name and never masked to its low two bits.
+    #[test]
+    fn a_ui_hint_above_3_is_refused_not_masked() {
+        let hint = |ui_hint| {
+            BlockFields {
+                ui_hint,
+                ..fields()
+            }
+            .info()
+            .map(|info| info.user_interface_hint)
+        };
+        assert!(matches!(hint(0), Ok(UserInterfaceHint::Unknown)));
+        assert!(matches!(hint(1), Ok(UserInterfaceHint::Receiver)));
+        assert!(matches!(hint(2), Ok(UserInterfaceHint::Sender)));
+        assert!(matches!(hint(3), Ok(UserInterfaceHint::Both)));
+        for value in [4, 6, 0x103, 256] {
+            assert!(
+                matches!(hint(value), Err(Error::OsValue { what: "UI hint", value: v }) if v == value),
+                "{value}"
+            );
+        }
+    }
+
+    /// `0` is no MIDI-CI version, and any other byte is the field's value or its reserved raw.
+    #[test]
+    fn a_ci_version_of_zero_is_none_and_a_byte_above_the_table_is_reserved() {
+        let version = |midi_ci_version| {
+            BlockFields {
+                midi_ci_version,
+                ..fields()
+            }
+            .info()
+            .unwrap()
+            .midi_ci_version
+        };
+        assert_eq!(version(0), None);
+        assert_eq!(
+            version(2),
+            Some(MaybeReserved::Value(MidiCiVersion::new(2).unwrap()))
+        );
+        assert!(matches!(version(0x40), Some(MaybeReserved::Reserved(r)) if r.get() == 0x40));
     }
 
     /// The record's protocol bits name one of the two protocols; none or both is
@@ -695,15 +786,38 @@ mod tests {
             protocol_of(PROTO_MIDI1 | PROTO_MIDI2),
             MaybeReserved::Reserved(r) if r.get() == 3
         ));
-        let info = endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX);
+        let info =
+            endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX).unwrap();
         assert_eq!(info.version, UmpVersion::V1_1);
         assert!(info.static_function_blocks);
         assert_eq!(info.protocols, Some(Protocols::Midi2));
         assert!(info.rx_jr && !info.tx_jr);
-        assert_eq!(
-            endpoint_info_of(0, 0, 40, 0).number_of_function_blocks,
-            MaybeReserved::Value(Count::new(32).unwrap())
-        );
+    }
+
+    /// M2-104 §7.1.2 reserves a count of Function Blocks above 32: it is kept as the raw the
+    /// sequencer gave, not clamped to a valid 32. A number that is no byte is refused.
+    #[test]
+    fn a_block_count_above_32_is_reserved_and_one_past_a_byte_is_refused() {
+        let count = |num_blocks| {
+            endpoint_info_of(0, 0, num_blocks, 0).map(|info| info.number_of_function_blocks)
+        };
+        assert!(matches!(count(32), Ok(MaybeReserved::Value(c)) if c.get() == 32));
+        assert!(matches!(count(33), Ok(MaybeReserved::Reserved(r)) if r.get() == 33));
+        assert!(matches!(count(40), Ok(MaybeReserved::Reserved(r)) if r.get() == 40));
+        assert!(matches!(
+            count(256),
+            Err(Error::OsValue {
+                what: "number of Function Blocks",
+                value: 256
+            })
+        ));
+        assert!(matches!(
+            endpoint_info_of(0x1_0000, 0, 0, 0),
+            Err(Error::OsValue {
+                what: "UMP major version",
+                ..
+            })
+        ));
     }
 
     /// A name with a NUL is refused; none is the empty name.
@@ -756,7 +870,10 @@ mod tests {
     fn the_numbers_that_record_an_info_are_read_without_loss() {
         for flags in [0, BLOCK_IS_MIDI1, BLOCK_IS_MIDI1 | BLOCK_IS_LOWSPEED] {
             let record = BlockFields { flags, ..fields() };
-            assert_eq!(BlockFields::from_info(&record.info()).unwrap(), record);
+            assert_eq!(
+                BlockFields::from_info(&record.info().unwrap()).unwrap(),
+                record
+            );
         }
     }
 
@@ -768,7 +885,7 @@ mod tests {
         let refused = |edit: fn(&mut BlockFields)| {
             let mut record = fields();
             edit(&mut record);
-            BlockFields::from_info(&record.info())
+            BlockFields::from_info(&record.info().unwrap())
         };
         assert!(matches!(
             refused(|r| r.id = 40),
@@ -789,7 +906,7 @@ mod tests {
         assert!(refused(|_| {}).is_ok());
         let reserved_port = Info {
             midi1: reserved_port(),
-            ..fields().info()
+            ..fields().info().unwrap()
         };
         assert!(matches!(
             BlockFields::from_info(&reserved_port),
@@ -806,14 +923,16 @@ mod tests {
     #[cfg(alsa_ump_create)]
     #[test]
     fn the_offered_numbers_survive_a_publish_and_a_read() {
-        let info = endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX);
+        let info =
+            endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX).unwrap();
         assert_eq!(protocol_caps_bits(&info), PROTO_MIDI2 | PROTO_JRTS_RX);
         let back = endpoint_info_of(
             version_word(info.version),
             endpoint_flags(&info),
             2,
             protocol_caps_bits(&info),
-        );
+        )
+        .unwrap();
         assert_eq!(back.version, info.version);
         assert_eq!(back.protocols, info.protocols);
         assert!(back.static_function_blocks);

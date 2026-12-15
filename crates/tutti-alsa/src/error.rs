@@ -224,6 +224,15 @@ pub enum Error {
         /// Which field (`"protocol"`, `"MIDI 1.0 port"`).
         what: &'static str,
     },
+    /// A number the sequencer's record holds that is too large for the field of the spec it
+    /// is read into: the OS's fault, never saturated to another number.
+    #[error("ALSA reports {what} {value}, which the spec's field cannot hold")]
+    OsValue {
+        /// Which field (`"Function Block number"`, `"direction"`).
+        what: &'static str,
+        /// The number the sequencer gave.
+        value: u32,
+    },
     /// A System Exclusive message past `u32::MAX` bytes, the length an event
     /// carries.
     #[error("a System Exclusive message of {len} bytes is past what an event carries")]

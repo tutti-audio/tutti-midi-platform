@@ -1,5 +1,7 @@
 //! The error every call here returns.
 
+use crate::endpoint_info::{Member, OutOfField};
+
 /// Why a call into Windows MIDI Services failed.
 ///
 /// A code is the `HRESULT` the call returned, as the signed 32-bit value Windows
@@ -34,6 +36,15 @@ pub enum Error {
     Refused {
         /// The WinRT member that refused.
         operation: Operation,
+    },
+    /// The service reported a number that is too large for the field of the spec it is read
+    /// into: the service's fault, never saturated to another number.
+    #[error("{operation} reported {value}, which the spec's field cannot hold")]
+    OsValue {
+        /// The WinRT member that reported it.
+        operation: Operation,
+        /// The number it reported.
+        value: i32,
     },
     /// The connection is closed: by its session closing or by the service.
     #[error("the endpoint connection is closed")]
@@ -433,6 +444,20 @@ impl core::fmt::Display for Operation {
     }
 }
 
+/// A number the service reported that is too large for its field: the member that reported it.
+impl From<OutOfField> for Error {
+    fn from(out: OutOfField) -> Self {
+        Self::OsValue {
+            operation: match out.member {
+                Member::Direction => Operation::Direction,
+                Member::RepresentsMidi10Connection => Operation::RepresentsMidi10Connection,
+                Member::UIHint => Operation::UIHint,
+            },
+            value: out.value,
+        }
+    }
+}
+
 impl Error {
     /// The conversion of a failed call `operation` to its error.
     pub(crate) fn os(operation: Operation) -> impl FnOnce(windows_core::Error) -> Error {
@@ -497,6 +522,10 @@ mod tests {
             Error::WatcherStopped,
             Error::TransmissionWordCountExceeded,
             Error::MessageRefused { bits: 0x40 },
+            Error::OsValue {
+                operation: Operation::UIHint,
+                value: 4,
+            },
         ] {
             assert_eq!(error.raw_os_error(), None, "{error}");
         }
@@ -513,6 +542,27 @@ mod tests {
                 code: -2147024891,
             }
         );
+    }
+
+    /// A number too large for its field is the `OsValue` error of the member that reported it.
+    #[test]
+    fn an_out_of_field_number_is_the_os_value_error_of_its_member() {
+        for (member, operation) in [
+            (Member::Direction, Operation::Direction),
+            (
+                Member::RepresentsMidi10Connection,
+                Operation::RepresentsMidi10Connection,
+            ),
+            (Member::UIHint, Operation::UIHint),
+        ] {
+            assert_eq!(
+                Error::from(OutOfField { member, value: 300 }),
+                Error::OsValue {
+                    operation,
+                    value: 300
+                }
+            );
+        }
     }
 
     #[test]

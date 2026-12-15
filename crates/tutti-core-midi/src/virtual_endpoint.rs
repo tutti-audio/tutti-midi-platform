@@ -847,10 +847,12 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped, and
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception.
+        /// [`Error::EndpointGone`] once the endpoint is dropped,
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::OsValue`] for a number the block reports that the spec's field cannot
+        /// hold.
         pub fn info(&self) -> Result<FunctionBlockInfo, Error> {
-            self.call(|| Ok(crate::endpoint_info::block_info(&self.block)))
+            self.call(|| crate::endpoint_info::block_info(&self.block))
         }
 
         /// Renames the block (`setName:error:`).

@@ -6,6 +6,8 @@
 #[cfg(all(windows, feature = "services-tests"))]
 mod deadline;
 #[cfg(all(windows, feature = "services-tests"))]
+mod diagnostic;
+#[cfg(all(windows, feature = "services-tests"))]
 mod loopback;
 #[cfg(all(windows, feature = "services-tests"))]
 mod properties;

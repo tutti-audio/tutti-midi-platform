@@ -117,10 +117,6 @@ pub enum Operation {
     CreateEndpointConnection,
     /// `MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount`.
     DeclaredFunctionBlockCount,
-    /// `MidiDiagnostics.DiagnosticsLoopbackAEndpointDeviceId`.
-    DiagnosticsLoopbackAEndpointDeviceId,
-    /// `MidiDiagnostics.DiagnosticsLoopbackBEndpointDeviceId`.
-    DiagnosticsLoopbackBEndpointDeviceId,
     /// `MidiFunctionBlock.Direction`.
     Direction,
     /// `MidiSession.DisconnectEndpointConnection`.
@@ -263,12 +259,6 @@ impl core::fmt::Display for Operation {
             Self::CreateEndpointConnection => "MidiSession.CreateEndpointConnection",
             Self::DeclaredFunctionBlockCount => {
                 "MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount"
-            }
-            Self::DiagnosticsLoopbackAEndpointDeviceId => {
-                "MidiDiagnostics.DiagnosticsLoopbackAEndpointDeviceId"
-            }
-            Self::DiagnosticsLoopbackBEndpointDeviceId => {
-                "MidiDiagnostics.DiagnosticsLoopbackBEndpointDeviceId"
             }
             Self::Direction => "MidiFunctionBlock.Direction",
             Self::DisconnectEndpointConnection => "MidiSession.DisconnectEndpointConnection",

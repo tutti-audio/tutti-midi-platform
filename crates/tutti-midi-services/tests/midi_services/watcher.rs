@@ -4,24 +4,33 @@ use std::collections::BTreeSet;
 use std::sync::mpsc::channel;
 
 use crate::deadline::Deadline;
+use crate::diagnostic::loopbacks;
 use tutti_midi_services::{
-    EndpointDeviceWatcher, Notification, endpoints, ensure_service_available,
+    EndpointDeviceWatcher, MidiEndpointDeviceInformationFilters, Notification, endpoints,
+    ensure_service_available,
 };
+
+/// The standard endpoints and the loopback pair.
+const FILTERS: MidiEndpointDeviceInformationFilters = MidiEndpointDeviceInformationFilters(
+    MidiEndpointDeviceInformationFilters::AllStandardEndpoints.0
+        | MidiEndpointDeviceInformationFilters::DiagnosticLoopback.0,
+);
+
+/// The loopback endpoints' ids, lower case.
+fn loopback_ids() -> BTreeSet<String> {
+    loopbacks().iter().map(|e| e.id.to_lowercase()).collect()
+}
 
 /// **A started watcher reports every endpoint the service lists as added**, so the listing
 /// and the watcher agree on the loopback pair's ids and names.
 #[test]
 fn a_started_watcher_reports_each_listed_endpoint_as_added() {
     ensure_service_available().expect("the MIDI service is available");
-    let listed = endpoints().expect("the service lists its endpoints");
-    let mut waiting: BTreeSet<String> = listed
-        .iter()
-        .filter(|e| e.loopback.is_some())
-        .map(|e| e.id.to_lowercase())
-        .collect();
+    let listed = endpoints(FILTERS).expect("the service lists its endpoints");
+    let mut waiting = loopback_ids();
     assert_eq!(waiting.len(), 2, "both loopback endpoints in {listed:?}");
     let (tx, changes) = channel();
-    let _watcher = EndpointDeviceWatcher::start(move |change| {
+    let _watcher = EndpointDeviceWatcher::start(FILTERS, move |change| {
         // The test may have ended: a send to a dropped receiver is the end.
         let _ = tx.send(change);
     })
@@ -50,15 +59,10 @@ fn a_started_watcher_reports_each_listed_endpoint_as_added() {
 #[test]
 fn a_started_watcher_reports_the_end_of_its_first_pass_after_the_listed_endpoints() {
     ensure_service_available().expect("the MIDI service is available");
-    let mut waiting: BTreeSet<String> = endpoints()
-        .expect("the service lists its endpoints")
-        .iter()
-        .filter(|e| e.loopback.is_some())
-        .map(|e| e.id.to_lowercase())
-        .collect();
+    let mut waiting = loopback_ids();
     assert_eq!(waiting.len(), 2, "both loopback endpoints");
     let (tx, changes) = channel();
-    let _watcher = EndpointDeviceWatcher::start(move |change| {
+    let _watcher = EndpointDeviceWatcher::start(FILTERS, move |change| {
         // The test may have ended: a send to a dropped receiver is the end.
         let _ = tx.send(change);
     })

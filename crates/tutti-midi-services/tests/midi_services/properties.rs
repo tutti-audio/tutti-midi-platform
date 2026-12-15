@@ -1,19 +1,10 @@
 //! What the service declares of its endpoints.
 
-use tutti_midi_services::{Endpoint, Loopback, endpoints, ensure_service_available};
+use crate::diagnostic::{Loopback, loopback};
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::Count;
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::UmpVersion;
-
-fn loopback(which: Loopback) -> Endpoint {
-    ensure_service_available().expect("the MIDI service is available");
-    endpoints()
-        .expect("the service lists its endpoints")
-        .into_iter()
-        .find(|e| e.loopback == Some(which))
-        .unwrap_or_else(|| panic!("the service lists diagnostic loopback {which:?}"))
-}
 
 /// **A diagnostic loopback endpoint declares what the service creates it with**, which is
 /// its diagnostics transport's: it supports the MIDI 1.0 and the MIDI 2.0 protocols

@@ -9,7 +9,6 @@ use crate::endpoint_info::{
     function_block,
 };
 use crate::error::call as call_error;
-use crate::sys::Windows::Devices::Midi2::Diagnostics::{IMidiDiagnosticsStatics, MidiDiagnostics};
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
     IMidiEndpointDeviceInformationStatics, MidiEndpointDeviceInformation,
     MidiEndpointDeviceInformationFilters, MidiEndpointDeviceInformationSortOrder,
@@ -23,16 +22,6 @@ use crate::sys::Windows::Devices::Midi2::MidiGroup;
 use crate::{Error, Operation};
 use windows_collections::IVectorView;
 
-/// Which of the service's two cross-wired diagnostic loopback endpoints an endpoint is: what
-/// is sent to one arrives at the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Loopback {
-    /// `MidiDiagnostics.DiagnosticsLoopbackAEndpointDeviceId`.
-    A,
-    /// `MidiDiagnostics.DiagnosticsLoopbackBEndpointDeviceId`.
-    B,
-}
-
 /// One endpoint the service lists, with what it declares.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Endpoint {
@@ -42,8 +31,6 @@ pub struct Endpoint {
     /// them. It can change at any time (the watcher reports `Notification::Updated`), and it
     /// is empty until the service has received one: see `EndpointInfo::discovery_complete`.
     pub name: String,
-    /// Which diagnostic loopback endpoint it is, if it is one.
-    pub loopback: Option<Loopback>,
     /// What the service declares of it: its Endpoint Info, Function Blocks and agreed
     /// protocol, or why the read failed: the `Error` of the call that did, for example when
     /// the endpoint left while its properties were read. One endpoint's failed read leaves
@@ -51,70 +38,27 @@ pub struct Endpoint {
     pub info: Result<EndpointInfo, Error>,
 }
 
-/// The ids of the two diagnostic loopback endpoints, which tell an endpoint's `loopback`.
-#[derive(Clone, Debug)]
-pub(crate) struct LoopbackIds {
-    a: HSTRING,
-    b: HSTRING,
+/// The endpoint `information` describes.
+pub(crate) fn describe(information: &MidiEndpointDeviceInformation) -> Result<Endpoint, Error> {
+    let id = call!(Operation::EndpointDeviceId, *information, EndpointDeviceId() -> HSTRING)?
+        .to_string_lossy();
+    let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string_lossy();
+    // One endpoint's unreadable properties leave that endpoint's `info` an `Err`, not
+    // the listing, a lookup or the watcher failed.
+    let info = read_endpoint_info(information);
+    Ok(Endpoint { id, name, info })
 }
 
-impl LoopbackIds {
-    /// Reads the two ids from the service's API.
-    pub(crate) fn read() -> Result<Self, Error> {
-        let diagnostics = statics::<MidiDiagnostics, IMidiDiagnosticsStatics>()?;
-        Ok(Self {
-            a: call!(
-                Operation::DiagnosticsLoopbackAEndpointDeviceId,
-                diagnostics,
-                DiagnosticsLoopbackAEndpointDeviceId() -> HSTRING
-            )?,
-            b: call!(
-                Operation::DiagnosticsLoopbackBEndpointDeviceId,
-                diagnostics,
-                DiagnosticsLoopbackBEndpointDeviceId() -> HSTRING
-            )?,
-        })
-    }
-
-    /// The endpoint `information` describes.
-    pub(crate) fn describe(
-        &self,
-        information: &MidiEndpointDeviceInformation,
-    ) -> Result<Endpoint, Error> {
-        let id = call!(Operation::EndpointDeviceId, *information, EndpointDeviceId() -> HSTRING)?
-            .to_string_lossy();
-        let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string_lossy();
-        // Device interface paths compare without regard to case.
-        let is = |loopback: &HSTRING| id.eq_ignore_ascii_case(&loopback.to_string_lossy());
-        let loopback = if is(&self.a) {
-            Some(Loopback::A)
-        } else if is(&self.b) {
-            Some(Loopback::B)
-        } else {
-            None
-        };
-        // One endpoint's unreadable properties leave that endpoint's `info` an `Err`, not
-        // the listing, a resolve or the watcher failed.
-        let info = read_endpoint_info(information);
-        Ok(Endpoint {
-            id,
-            name,
-            loopback,
-            info,
-        })
-    }
-}
-
-/// The endpoints the service lists now: the standard UMP and MIDI 1.0 endpoints and the
-/// diagnostic loopback pair, by endpoint device id.
+/// The endpoints the service lists now that match `filters`, by endpoint device id.
+/// `MidiEndpointDeviceInformationFilters::AllStandardEndpoints` is the usual choice; the
+/// filters combine with `|`.
 ///
 /// # Errors
 ///
 /// `Error::ApiMissing` when the API is not present, `Error::Os` when the list or an
 /// endpoint's id or name cannot be read and `Error::Refused` when the service answers with no
 /// list.
-pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
-    let loopbacks = LoopbackIds::read()?;
+pub fn endpoints(filters: MidiEndpointDeviceInformationFilters) -> Result<Vec<Endpoint>, Error> {
     let information =
         statics::<MidiEndpointDeviceInformation, IMidiEndpointDeviceInformationStatics>()?;
     let list = call!(
@@ -122,8 +66,7 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
         information,
         FindAll3(
             MidiEndpointDeviceInformationSortOrder::EndpointDeviceId,
-            MidiEndpointDeviceInformationFilters::AllStandardEndpoints
-                | MidiEndpointDeviceInformationFilters::DiagnosticLoopback
+            filters
         ) -> Option<IVectorView<MidiEndpointDeviceInformation>>
     )?
     .ok_or(Error::Refused {
@@ -136,7 +79,7 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
             let endpoint = list
                 .GetAt(index)
                 .map_err(call_error(Operation::VectorViewGetAt))?;
-            loopbacks.describe(&endpoint)
+            describe(&endpoint)
         })
         .collect()
 }

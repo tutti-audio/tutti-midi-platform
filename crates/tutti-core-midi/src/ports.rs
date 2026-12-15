@@ -332,6 +332,8 @@ mod coremidi {
     #[cfg(test)]
     mod endpoint_tests {
         use super::*;
+        use crate::client::test_client;
+        use crate::{VirtualDestination, VirtualSource};
 
         /// The null reference has no id, so no endpoint is made of it (a listing never
         /// yields it), and a find that finds no object (`find` fails) never reaches
@@ -343,45 +345,82 @@ mod coremidi {
             assert_eq!(UniqueId::of(0), None);
         }
 
+        /// A name no other endpoint, test or process has: the process id and a count.
+        fn unique_name() -> String {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            format!(
+                "tutti-core-midi-ports-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )
+        }
+
+        /// The source this test created, by its unique name: the system's list holds
+        /// other processes' endpoints too, which come and go while the test runs.
+        fn source_named(name: &str) -> Endpoint<Source> {
+            sources()
+                .into_iter()
+                .find(|e| e.name().as_deref() == Some(name))
+                .expect("the source created here is listed")
+        }
+
+        /// As [`source_named`], for a destination.
+        fn destination_named(name: &str) -> Endpoint<Destination> {
+            destinations()
+                .into_iter()
+                .find(|e| e.name().as_deref() == Some(name))
+                .expect("the destination created here is listed")
+        }
+
+        fn source(name: &str) -> VirtualSource {
+            VirtualSource::new(test_client(), name, Protocol::Midi2).expect("CoreMIDI")
+        }
+
+        fn destination(name: &str) -> VirtualDestination {
+            VirtualDestination::new(test_client(), name, Protocol::Midi2, |_, _| {})
+                .expect("CoreMIDI")
+        }
+
         /// An id no endpoint has fails `MIDIObjectFindByUniqueID` with
-        /// `kMIDIObjectNotFound` (-10842), never yields another device.
+        /// `kMIDIObjectNotFound` (-10842), never yields another device: the id is the
+        /// one of a source this test created and disposed, a destination's likewise.
         #[test]
         fn an_id_no_endpoint_has_is_missing() {
-            let taken: Vec<_> = sources()
-                .iter()
-                .map(Endpoint::id)
-                .chain(destinations().iter().map(Endpoint::id))
-                .collect();
-            let id = (i32::MIN..)
-                .map(UniqueId::new)
-                .find(|id| !taken.contains(id))
-                .expect("an unused id");
+            let (source_name, destination_name) = (unique_name(), unique_name());
+            let (created_source, created_destination) =
+                (source(&source_name), destination(&destination_name));
+            let source_id = source_named(&source_name).id();
+            let destination_id = destination_named(&destination_name).id();
+            drop((created_source, created_destination));
             let missing = Error::Os {
                 operation: Operation::MIDIObjectFindByUniqueID,
                 code: -10842,
             };
-            assert_eq!(find_source(id), Err(missing.clone()));
-            assert_eq!(find_destination(id), Err(missing));
+            for id in [source_id, destination_id] {
+                assert_eq!(find_source(id).map(drop), Err(missing.clone()));
+                assert_eq!(find_destination(id).map(drop), Err(missing.clone()));
+            }
         }
 
-        /// Every endpoint listed is found again by its id as the same endpoint, and
-        /// as the kind it was listed as: a source is not a destination.
+        /// An endpoint listed is found again by its id as the same endpoint, and as
+        /// the kind it was listed as: a source is not a destination.
         #[test]
         fn a_listed_endpoint_is_taken_again_by_its_id() {
-            for source in sources() {
-                assert_eq!(find_source(source.id()), Ok(source));
-                assert_eq!(
-                    find_destination(source.id()),
-                    Err(Error::WrongObjectType(source.id()))
-                );
-            }
-            for destination in destinations() {
-                assert_eq!(find_destination(destination.id()), Ok(destination));
-                assert_eq!(
-                    find_source(destination.id()),
-                    Err(Error::WrongObjectType(destination.id()))
-                );
-            }
+            let (source_name, destination_name) = (unique_name(), unique_name());
+            let (_source, _destination) = (source(&source_name), destination(&destination_name));
+            let source = source_named(&source_name);
+            assert_eq!(find_source(source.id()), Ok(source));
+            assert_eq!(
+                find_destination(source.id()).map(drop),
+                Err(Error::WrongObjectType(source.id()))
+            );
+            let destination = destination_named(&destination_name);
+            assert_eq!(find_destination(destination.id()), Ok(destination));
+            assert_eq!(
+                find_source(destination.id()).map(drop),
+                Err(Error::WrongObjectType(destination.id()))
+            );
         }
     }
 }

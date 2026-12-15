@@ -50,45 +50,23 @@ fn instance(text: &str) -> ProductInstanceId {
 /// A bound that only guards a hang: each message arrives on CoreMIDI's thread.
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
-/// How long the test waits for CoreMIDI's server to be reachable: it fails a client
-/// creation while it exits, and a fresh one is up about five seconds later. The bound
-/// only guards a hang.
-const SERVER_WAIT: Duration = Duration::from_secs(30);
-
-/// How long [`attempts`] waits between two calls.
-const RETRY_PAUSE: Duration = Duration::from_millis(10);
-
-/// Calls `attempt` until it succeeds, for at most `bound`: the test's own retry, since
-/// the binding makes each call once. CoreMIDI is seen to refuse a creation for a
-/// while (the server exiting, other processes creating endpoints) and accept it
-/// later. An error `retry` rejects is returned at once.
-fn attempts<T>(
-    bound: Duration,
-    retry: impl Fn(&Error) -> bool,
-    mut attempt: impl FnMut() -> Result<T, Error>,
-) -> Result<T, Error> {
-    let start = Instant::now();
-    loop {
-        match attempt() {
-            Err(error) if retry(&error) && start.elapsed() < bound => {
-                std::thread::sleep(RETRY_PAUSE);
-            }
-            done => return done,
-        }
-    }
-}
+use crate::support::attempts;
 
 /// The process's client, made once: an endpoint is created on it.
 fn client() -> Client {
     static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
-    *CLIENT.get_or_init(|| {
-        attempts(
-            SERVER_WAIT,
-            |error| error.raw_os_error() == Some(-304),
-            || Client::new("tutti-core-midi-test", |_| {}),
-        )
-        .expect("CoreMIDI client")
-    })
+    *CLIENT.get_or_init(|| Client::new("tutti-core-midi-test", |_| {}).expect("CoreMIDI client"))
+}
+
+/// Repeats `call` for a bounded time while CoreMIDI refuses it with `kMIDINotPermitted`
+/// (-10844), which it gives for a few milliseconds while other processes create
+/// endpoints and posts no event to wait on. Any other error is returned at once.
+fn not_permitted_wait<T>(call: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    attempts(
+        Duration::from_secs(2),
+        |error: &Error| error.raw_os_error() == Some(-10844),
+        call,
+    )
 }
 
 /// The steps of an endpoint's creation, composed here by the test, which repeats each
@@ -512,6 +490,7 @@ pub(crate) fn a_dropped_ump_endpoint_leaves_the_listing() {
         crate::support::skip(BEFORE_15);
         return;
     }
+    client();
     let _manager = endpoints().expect("CoreMIDI lists the endpoints");
     let notifications = Notifications::observe_listing();
     let Some((endpoint, _blocks, id)) = endpoint(|_, _| {}) else {
@@ -929,6 +908,7 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
         return;
     }
     let id = crate::support::unique_name("tutti-core-midi");
+    client();
     let _manager = endpoints().expect("CoreMIDI lists the endpoints");
     let notifications = Notifications::observe();
     let (endpoint, blocks) = create_with(
@@ -966,24 +946,20 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
     let [keys_registered, port_registered] = blocks_of(&registered);
 
     let seen_before = notifications.seen();
-    blocks[0]
-        .reconfigure(
+    not_permitted_wait(|| {
+        blocks[0].reconfigure(
             Group::new(3).unwrap(),
             Direction::Output,
             Some(Midi1Bandwidth::Unrestricted),
             UserInterfaceHint::Receiver,
         )
-        .expect("a non-static block is reconfigured");
-    blocks[1]
-        .set_name("tutti-core-midi-test Renamed")
+    })
+    .expect("a non-static block is reconfigured");
+    not_permitted_wait(|| blocks[1].set_name("tutti-core-midi-test Renamed"))
         .expect("a block is renamed");
-    blocks[1]
-        .set_enabled(false)
-        .expect("a non-static block is disabled");
-    endpoint.set_enabled(false).expect("the endpoint is hidden");
-    endpoint
-        .set_enabled(true)
-        .expect("the endpoint is published");
+    not_permitted_wait(|| blocks[1].set_enabled(false)).expect("a non-static block is disabled");
+    not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
+    not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published");
     let mut listing = None;
     notifications.wait_for("the endpoint's own enable and disable", || {
         listing = endpoints()
@@ -1047,7 +1023,7 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     )
     .expect("macOS 15 creates the endpoint with non-static blocks");
     let block = &blocks[0];
-    assert_eq!(block.set_name("before"), Ok(()));
+    assert_eq!(not_permitted_wait(|| block.set_name("before")), Ok(()));
     let number = block.number();
     drop(endpoint);
     assert_eq!(block.set_name("after"), Err(Error::EndpointGone));
@@ -1077,10 +1053,8 @@ pub(crate) fn a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown() 
         .source_unique_id
         .expect("the endpoint has a source");
     let sender = endpoint.sender().expect("the endpoint reports its source");
-    endpoint.set_enabled(false).expect("the endpoint is hidden");
-    endpoint
-        .set_enabled(true)
-        .expect("the endpoint is published again");
+    not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
+    not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published again");
     let after = listed(&id)
         .source_unique_id
         .expect("the endpoint has a source");

@@ -27,6 +27,8 @@ pub enum Operation {
     MIDISendEventList,
     /// `MIDIObjectFindByUniqueID`.
     MIDIObjectFindByUniqueID,
+    /// `MIDIFlushOutput`.
+    MIDIFlushOutput,
     /// `-[MIDIUMPMutableEndpoint initWithName:...]`.
     MIDIUMPMutableEndpointInit,
     /// `-[MIDIUMPMutableFunctionBlock initWithName:...]`.
@@ -57,6 +59,7 @@ impl fmt::Display for Operation {
             Self::MIDIReceivedEventList => "MIDIReceivedEventList",
             Self::MIDISendEventList => "MIDISendEventList",
             Self::MIDIObjectFindByUniqueID => "MIDIObjectFindByUniqueID",
+            Self::MIDIFlushOutput => "MIDIFlushOutput",
             Self::MIDIUMPMutableEndpointInit => "MIDIUMPMutableEndpoint init",
             Self::MIDIUMPMutableFunctionBlockInit => "MIDIUMPMutableFunctionBlock init",
             Self::MIDIUMPMutableEndpointRegisterFunctionBlocks => {

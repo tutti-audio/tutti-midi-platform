@@ -5,8 +5,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tutti_core_midi::{
     BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, HostTime, Input, Message, Operation,
-    Output, VirtualDestination, VirtualEndpoint, VirtualSource, endpoints, find_destination,
-    find_source,
+    Output, Timebase, VirtualDestination, VirtualEndpoint, VirtualSource, endpoints,
+    find_destination, find_source, flush_all_output,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -582,6 +582,74 @@ pub(crate) fn an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends
     );
 }
 
+/// **`Endpoint::flush_output` flushes the destination it is called on and no other**
+/// (`MIDIFlushOutput`): two destinations are each sent a message for a future time, the
+/// first stamped earlier; the first is flushed, and when the second's message arrives the
+/// first's, which would have arrived before it, has not.
+pub(crate) fn flush_output_unschedules_the_destination_it_is_called_on() {
+    let (flushed, flushed_rx) =
+        destination(&crate::support::unique_name("tutti-core-midi-test-flushed"));
+    let (kept, kept_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-kept"));
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    let later = |millis: u64| {
+        HostTime::new(
+            HostTime::now().get()
+                + Timebase::get()
+                    .host_time(Duration::from_millis(millis))
+                    .get(),
+        )
+    };
+    out.send_at(&flushed.endpoint(), Protocol::Midi2, later(300), &[jr()])
+        .expect("the destination accepts the list");
+    out.send_at(&kept.endpoint(), Protocol::Midi2, later(600), &[jr()])
+        .expect("the destination accepts the list");
+    flushed.endpoint().flush_output().expect("MIDIFlushOutput");
+    kept_rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the message on the other destination is still delivered");
+    assert!(
+        flushed_rx.try_recv().is_err(),
+        "the flushed destination's message was unscheduled"
+    );
+}
+
+/// **`flush_all_output` flushes every destination** (`MIDIFlushOutput` with no
+/// destination): a message for a future time on each of two destinations is unscheduled,
+/// so the first message either receives is one sent for a later time.
+pub(crate) fn flush_all_output_unschedules_every_destination() {
+    let (first, first_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-first"));
+    let (second, second_rx) =
+        destination(&crate::support::unique_name("tutti-core-midi-test-second"));
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    let later = |millis: u64| {
+        HostTime::new(
+            HostTime::now().get()
+                + Timebase::get()
+                    .host_time(Duration::from_millis(millis))
+                    .get(),
+        )
+    };
+    out.send_at(&first.endpoint(), Protocol::Midi2, later(200), &[jr()])
+        .expect("the destination accepts the list");
+    out.send_at(&second.endpoint(), Protocol::Midi2, later(200), &[jr()])
+        .expect("the destination accepts the list");
+    flush_all_output().expect("MIDIFlushOutput");
+    let marker = Ump::masked([0x0020_5678, 0, 0, 0]);
+    out.send_at(&second.endpoint(), Protocol::Midi2, later(500), &[marker])
+        .expect("the destination accepts the list");
+    assert_eq!(
+        second_rx
+            .recv_timeout(HANG_GUARD)
+            .map(|message| message.ump),
+        Ok(marker),
+        "the message scheduled before the flush was unscheduled"
+    );
+    assert!(
+        first_rx.try_recv().is_err(),
+        "the first destination's scheduled message was unscheduled"
+    );
+}
+
 /// **A panic in a callback, through the block CoreMIDI calls, ends the delivery and
 /// does not unwind into CoreMIDI** (`Fuse`): the first message reaches the callback,
 /// which panics; the destination reads `panicked`, a second message reaches no callback
@@ -833,6 +901,8 @@ pub(crate) fn cases() {
         a_dropped_input_port_calls_back_no_more,
         a_virtual_destination_receives_what_an_output_port_sends,
         an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends,
+        flush_output_unschedules_the_destination_it_is_called_on,
+        flush_all_output_unschedules_every_destination,
         a_panic_through_the_real_block_ends_the_delivery,
         a_changed_non_static_block_reads_back_what_was_written,
     ]);

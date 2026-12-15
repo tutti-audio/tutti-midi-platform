@@ -11,8 +11,9 @@ mod coremidi {
     use core_foundation::base::TCFType;
     use core_foundation::string::CFString;
     use coremidi_sys::{
-        ByteCount, MIDIEventList, MIDIEventListAdd, MIDIEventListInit, MIDIOutputPortCreate,
-        MIDIPortDispose, MIDIPortRef, MIDIProtocolID, MIDISendEventList, MIDITimeStamp,
+        ByteCount, MIDIEventList, MIDIEventListAdd, MIDIEventListInit, MIDIFlushOutput,
+        MIDIOutputPortCreate, MIDIPortDispose, MIDIPortRef, MIDIProtocolID, MIDISendEventList,
+        MIDITimeStamp,
     };
     use std::fmt;
     use std::marker::PhantomData;
@@ -172,6 +173,39 @@ mod coremidi {
                 unsafe { MIDISendEventList(self.port, destination.reference(), list.as_ptr()) };
             Error::check(Operation::MIDISendEventList, status)
         }
+    }
+
+    impl Endpoint<Destination> {
+        /// Unschedules what was sent to this destination for a future host time
+        /// (`MIDIFlushOutput`: "All pending events scheduled to be sent to this
+        /// destination are unscheduled"), whichever [`Output`] sent it. A message whose
+        /// time has come is not affected.
+        ///
+        /// It sits on the destination because the call takes a destination and no
+        /// port. [`flush_all_output`] does the same for every destination.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Os`] when `MIDIFlushOutput` returns a non-zero status.
+        pub fn flush_output(&self) -> Result<(), Error> {
+            // SAFETY: a plain call on an endpoint reference; a removed endpoint returns
+            // an error status.
+            let status = unsafe { MIDIFlushOutput(self.reference()) };
+            Error::check(Operation::MIDIFlushOutput, status)
+        }
+    }
+
+    /// Unschedules what was sent to any destination for a future host time
+    /// (`MIDIFlushOutput` with a NULL destination: "If NULL, the operation applies to
+    /// all destinations"). See [`Endpoint::flush_output`] for one destination.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Os`] when `MIDIFlushOutput` returns a non-zero status.
+    pub fn flush_all_output() -> Result<(), Error> {
+        // SAFETY: a plain call; the null reference is the documented "all destinations".
+        let status = unsafe { MIDIFlushOutput(0) };
+        Error::check(Operation::MIDIFlushOutput, status)
     }
 
     impl Drop for Output {

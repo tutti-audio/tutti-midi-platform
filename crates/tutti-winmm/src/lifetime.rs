@@ -62,6 +62,7 @@ use sync::{Arc, AtomicBool, AtomicUsize, Mutex, Ordering};
 /// for the driver's `MIM_CLOSE`: two seconds each. A driver closes its port in
 /// milliseconds; the timeout only ends a wait on a driver that never answers.
 #[cfg_attr(loom, allow(dead_code))]
+#[cfg(test)]
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 mod sync {

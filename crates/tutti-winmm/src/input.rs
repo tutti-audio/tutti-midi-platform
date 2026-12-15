@@ -179,8 +179,7 @@ mod call {
     use crate::clock::Timestamps;
     use crate::error::{Error, Operation, check, last_os};
     use crate::lifetime::{
-        AfterClose, CLOSE_TIMEOUT, CallbacksPoll, MimClosePoll, Owner, Registry, Slot,
-        WaitForWorker, WorkerPoll,
+        AfterClose, CallbacksPoll, MimClosePoll, Owner, Registry, Slot, WaitForWorker, WorkerPoll,
     };
     use crate::ports::{Caps, Direction, Port, input_caps, interface, sealed::Sealed};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -233,7 +232,7 @@ mod call {
     const BUFFER_BYTES: usize = 4096;
 
     /// How often [`Input::close`] looks while it waits, each wait bounded by
-    /// `CLOSE_TIMEOUT`.
+    /// the close's timeout.
     const CLOSE_POLL: Duration = Duration::from_millis(1);
 
     thread_local! {
@@ -530,11 +529,12 @@ mod call {
         /// failed.
         ///
         /// The wait is bounded, because winmm documents no timeout and a driver that
-        /// never answers must not hang the caller: it waits up to two seconds for the
-        /// callbacks already running to return, then, after `midiInClose`, up to two
-        /// seconds for `MIM_CLOSE`; the worker thread that gives buffers back gets up
-        /// to two seconds to end before either. A driver closes its port in
-        /// milliseconds. A drop joins the worker without a limit.
+        /// never answers must not hang the caller: it waits up to `timeout` for the
+        /// callbacks already running to return, then, after `midiInClose`, up to `timeout`
+        /// for `MIM_CLOSE`; the worker thread that gives buffers back gets up to `timeout`
+        /// to end before either. A driver closes its port in milliseconds, so a few
+        /// seconds is generous. A zero `timeout` looks at each wait once and never waits.
+        /// A drop joins the worker without a limit.
         ///
         /// A close that does not end in `Ok` leaves the state allocated for the life
         /// of the process, because the OS may still reach it: the same leak a drop
@@ -555,7 +555,7 @@ mod call {
         /// `SetEvent`'s when the worker could not be woken (the port stays open);
         /// [`Error::CloseNotConfirmed`] when the driver sent no `MIM_CLOSE` within the
         /// timeout.
-        pub fn close(mut self) -> Result<(), Error> {
+        pub fn close(mut self, timeout: Duration) -> Result<(), Error> {
             if self
                 .owner
                 .as_ref()
@@ -563,7 +563,7 @@ mod call {
             {
                 return Err(Error::CloseInHandler);
             }
-            self.close_with_timeout(CLOSE_TIMEOUT, Some(CLOSE_TIMEOUT))
+            self.close_with_timeout(timeout, Some(timeout))
         }
 
         /// Ends the input: marks it closing, stops the worker, waits up to `timeout`

@@ -49,7 +49,7 @@
 //! println!("opening {}", port.name());
 //! let input = Input::open(port, |event: Event<'_>| println!("{event:?}"))?;
 //! std::thread::sleep(std::time::Duration::from_secs(10));
-//! input.close()?;
+//! input.close(std::time::Duration::from_secs(2))?;
 //! # Ok(())
 //! # }
 //! # #[cfg(not(windows))]

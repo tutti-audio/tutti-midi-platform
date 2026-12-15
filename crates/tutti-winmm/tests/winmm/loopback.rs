@@ -167,7 +167,26 @@ fn a_note_on_a_system_message_and_a_sysex_arrive_unchanged() {
     // The input has run for less than the hang guard when its last message arrives.
     assert!(t2 < HANG_GUARD, "{t2:?}");
     drop(out);
-    input.close().expect("the input closes");
+    input.close(CLOSE_BOUND).expect("the input closes");
+}
+
+/// How long a close of an input waits for the driver: generous, since a driver closes in
+/// milliseconds, and only a hang is what it guards.
+const CLOSE_BOUND: Duration = Duration::from_secs(10);
+
+/// **`Input::close` takes its bound from the caller**: a close with a bound of no time looks at
+/// each wait once and never waits, so it ends in `Ok` or in the driver not having confirmed
+/// yet, never in a busy handler or worker; and the port is free to open again after either.
+#[test]
+fn an_input_close_takes_its_bound_from_the_caller() {
+    let pair = Pair::create("b");
+    let (input, _rx) = listen(&pair.b);
+    match input.close(Duration::ZERO) {
+        Ok(()) | Err(tutti_winmm::Error::CloseNotConfirmed) => {}
+        Err(other) => panic!("a close that waits for nothing: {other:?}"),
+    }
+    let (input, _rx) = listen(&pair.b);
+    input.close(CLOSE_BOUND).expect("a close with room to wait");
 }
 
 /// How many cycles the close measurements run.
@@ -244,7 +263,7 @@ fn an_input_closes_confirmed_and_a_drop_frees_its_state() {
             let _ = &held;
         })
         .expect("the input opens");
-        if input.close().is_err() {
+        if input.close(CLOSE_BOUND).is_err() {
             unconfirmed += 1;
         }
     }
@@ -309,5 +328,5 @@ fn a_panicking_handler_loses_its_event_and_every_later_one() {
     }
     assert!(input.panicked());
     drop(out);
-    input.close().expect("the input closes");
+    input.close(CLOSE_BOUND).expect("the input closes");
 }

@@ -39,7 +39,7 @@ impl Notification {
     }
 
     /// Whether the list of sources and destinations, or what it reports of one,
-    /// may have changed: a watch lists again on such a notification and reports
+    /// may have changed: a caller lists again on such a notification and reports
     /// the difference.
     #[must_use]
     pub const fn changes_devices(self) -> bool {

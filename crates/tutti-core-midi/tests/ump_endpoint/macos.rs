@@ -252,7 +252,7 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
 
 /// **The numbers the block handles report are the numbers CoreMIDI lists**: the first
 /// block's absolute number, then the second's, in the order registered.
-pub(crate) fn the_block_numbers_read_back_are_the_numbers_coremidi_lists() {
+pub(crate) fn the_block_numbers_listed_are_the_numbers_coremidi_lists() {
     let Some((endpoint, blocks, id)) = endpoint(|_, _| {}) else {
         return;
     };
@@ -303,7 +303,7 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
 /// **The longest Product Instance Id, 42 characters, is listed back intact**
 /// (M2-104 §7.1.5): `ProductInstanceId` makes a longer one unwritable, and
 /// CoreMIDI accepts the longest.
-pub(crate) fn a_42_character_instance_id_is_listed_back_intact() {
+pub(crate) fn a_42_character_instance_id_is_listed_intact() {
     let longest = format!("{:x<42}", crate::support::unique_name("t"));
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     let created = create(
@@ -443,7 +443,7 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
     assert_eq!(sender.send(&jr()), Ok(()));
     drop(endpoint);
     assert_eq!(sender.send(&jr()), Err(Error::EndpointGone));
-    assert_eq!(sender.truncated(), 0);
+    assert_eq!(sender.truncated_packets(), 0);
 }
 
 /// **A non-static block that is reconfigured, renamed and disabled is listed so**
@@ -531,18 +531,18 @@ pub(crate) fn a_second_client_is_refused_by_name() {
     assert_eq!(
         Client::new("tutti-core-midi-test third", |_| {}).err(),
         Some(Error::ClientExists),
-        "a clone does not free the claim"
+        "a clone does not free the once"
     );
-    assert_eq!(clone.panicked(), first.panicked());
+    assert_eq!(clone.panic_count(), first.panic_count());
 }
 
 /// Runs every case on the main thread, as `harness = false` does.
 pub(crate) fn cases() {
     crate::support::main_thread_cases(crate::support::cases![
         an_endpoint_lists_the_blocks_it_was_created_with,
-        the_block_numbers_read_back_are_the_numbers_coremidi_lists,
+        the_block_numbers_listed_are_the_numbers_coremidi_lists,
         a_block_declaring_a_midi_ci_version_is_refused_by_name,
-        a_42_character_instance_id_is_listed_back_intact,
+        a_42_character_instance_id_is_listed_intact,
         an_endpoint_receives_what_is_sent_to_its_destination,
         what_the_sender_publishes_reaches_a_port_connected_to_the_source,
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,

@@ -50,8 +50,8 @@ fn an_endpoint_reads_back_its_protocol_and_blocks() {
         return;
     }
     // Nothing reads the manager before the endpoint exists: with no run loop in
-    // this process the manager's list is the one it first took, and a device
-    // watch with a run loop is what sees later changes.
+    // this process the manager's list is the one it first took, and
+    // listening for notifications with a run loop is what sees later changes.
 
     // Held until the end of the test: the endpoint calls it for as long as it lives.
     let callback = RcBlock::new(|_: NonNull<MIDIEventList>, _: *mut c_void| {});

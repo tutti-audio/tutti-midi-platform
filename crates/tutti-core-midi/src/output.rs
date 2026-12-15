@@ -90,7 +90,7 @@ mod coremidi {
                 &mut buffer,
                 protocol,
                 packets.iter().map(|(time, ump)| {
-                    // The stamp 0 is "now".
+                    // The timestamp 0 is "now".
                     (time.map_or(0, |time| base.ticks(time)), ump.words())
                 }),
             )?;
@@ -114,7 +114,7 @@ mod coremidi {
 
     /// Words of a list's header: its protocol and packet count.
     const HEADER_WORDS: usize = 2;
-    /// Words of a packet's header: its 64-bit time stamp and its word count.
+    /// Words of a packet's header: its 64-bit time timestamp and its word count.
     const PACKET_HEADER_WORDS: usize = 3;
     /// Words `MIDIEventListInit` writes: the header and the first packet's header.
     const INIT_WORDS: usize = HEADER_WORDS + PACKET_HEADER_WORDS;
@@ -137,7 +137,7 @@ mod coremidi {
 
     impl<'a> EventList<'a> {
         /// Zeroes `buffer` and fills it with a list in `protocol` holding each of `packets` (its time
-        /// stamp in host ticks, 0 for now, and its UMP words), in order.
+        /// timestamp in host ticks, 0 for now, and its UMP words), in order.
         ///
         /// # Errors
         ///
@@ -158,7 +158,7 @@ mod coremidi {
             // is packed to four) and holds at least what `Init` writes (checked above), and
             // is zeroed memory of plain integers.
             let mut packet = unsafe { MIDIEventListInit(list, protocol) };
-            for (stamp, words) in packets {
+            for (timestamp, words) in packets {
                 // SAFETY: `list` was initialised by `Init` over `size` bytes, the real size
                 // of `buffer`, so `Add` writes inside it; `packet` is `Init`'s or the last
                 // `Add`'s return, and `words` outlives the call.
@@ -167,7 +167,7 @@ mod coremidi {
                         list,
                         size,
                         packet,
-                        stamp,
+                        timestamp,
                         words.len() as ByteCount,
                         words.as_ptr(),
                     )

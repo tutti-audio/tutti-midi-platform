@@ -34,19 +34,19 @@ pub(crate) const OBJECT_TYPE_SOURCE: i32 = 2;
 /// `MIDIServices.h`.
 pub(crate) const OBJECT_TYPE_DESTINATION: i32 = 3;
 
-/// Checks an object CoreMIDI returned for `wanted`: it has the `MIDIObjectType`
-/// `expected` and reads `wanted` as its unique id.
-pub(crate) fn confirm(
-    wanted: UniqueId,
+/// Checks an object CoreMIDI returned for `requested`: it has the `MIDIObjectType`
+/// `expected` and reads `requested` as its unique id.
+pub(crate) fn check_object(
+    requested: UniqueId,
     expected: i32,
     object_type: i32,
     found: Option<UniqueId>,
 ) -> Result<(), Error> {
     if object_type != expected {
-        return Err(Error::WrongObjectType(wanted));
+        return Err(Error::WrongObjectType(requested));
     }
-    if found != Some(wanted) {
-        return Err(Error::ObjectChanged { wanted, found });
+    if found != Some(requested) {
+        return Err(Error::ObjectChanged { requested, found });
     }
     Ok(())
 }
@@ -55,34 +55,37 @@ pub(crate) fn confirm(
 mod find_tests {
     use super::*;
 
-    const WANTED: UniqueId = UniqueId::new(1234);
+    const REQUESTED: UniqueId = UniqueId::new(1234);
 
     /// `kMIDIObjectType_Source` is 2 and `kMIDIObjectType_Destination` is 3.
     #[test]
     fn an_object_of_the_kind_asked_for_with_the_id_asked_for_is_taken() {
-        assert_eq!(confirm(WANTED, OBJECT_TYPE_SOURCE, 2, Some(WANTED)), Ok(()));
         assert_eq!(
-            confirm(WANTED, OBJECT_TYPE_DESTINATION, 3, Some(WANTED)),
+            check_object(REQUESTED, OBJECT_TYPE_SOURCE, 2, Some(REQUESTED)),
+            Ok(())
+        );
+        assert_eq!(
+            check_object(REQUESTED, OBJECT_TYPE_DESTINATION, 3, Some(REQUESTED)),
             Ok(())
         );
     }
 
-    /// A list shift between listing and take leaves the object with another id:
-    /// the take fails and names both.
+    /// A list shift between listing and find leaves the object with another id:
+    /// the find fails and names both.
     #[test]
     fn an_object_with_another_id_is_refused() {
         let other = UniqueId::new(-77);
         assert_eq!(
-            confirm(WANTED, OBJECT_TYPE_SOURCE, 2, Some(other)),
+            check_object(REQUESTED, OBJECT_TYPE_SOURCE, 2, Some(other)),
             Err(Error::ObjectChanged {
-                wanted: WANTED,
+                requested: REQUESTED,
                 found: Some(other)
             })
         );
         assert_eq!(
-            confirm(WANTED, OBJECT_TYPE_DESTINATION, 3, None),
+            check_object(REQUESTED, OBJECT_TYPE_DESTINATION, 3, None),
             Err(Error::ObjectChanged {
-                wanted: WANTED,
+                requested: REQUESTED,
                 found: None
             })
         );
@@ -93,14 +96,14 @@ mod find_tests {
     fn an_object_of_another_kind_is_refused() {
         for object_type in [-1, 0, 1, 3, 16, 17, 18, 19] {
             assert_eq!(
-                confirm(WANTED, OBJECT_TYPE_SOURCE, object_type, Some(WANTED)),
-                Err(Error::WrongObjectType(WANTED)),
+                check_object(REQUESTED, OBJECT_TYPE_SOURCE, object_type, Some(REQUESTED)),
+                Err(Error::WrongObjectType(REQUESTED)),
                 "type {object_type}"
             );
         }
         assert_eq!(
-            confirm(WANTED, OBJECT_TYPE_DESTINATION, 2, Some(WANTED)),
-            Err(Error::WrongObjectType(WANTED))
+            check_object(REQUESTED, OBJECT_TYPE_DESTINATION, 2, Some(REQUESTED)),
+            Err(Error::WrongObjectType(REQUESTED))
         );
     }
 }
@@ -208,7 +211,7 @@ mod coremidi {
             self.reference
         }
 
-        /// Its `kMIDIPropertyUniqueID`, read when it was listed or taken.
+        /// Its `kMIDIPropertyUniqueID`, read when it was listed or found.
         #[must_use]
         pub fn id(&self) -> UniqueId {
             self.id
@@ -318,7 +321,7 @@ mod coremidi {
         if object == 0 {
             return Err(Error::NoObject(Operation::MIDIObjectFindByUniqueID));
         }
-        confirm(id, K::OBJECT_TYPE, object_type, UniqueId::of(object))?;
+        check_object(id, K::OBJECT_TYPE, object_type, UniqueId::of(object))?;
         Ok(Endpoint {
             reference: object,
             id,
@@ -331,7 +334,7 @@ mod coremidi {
         use super::*;
 
         /// The null reference has no id, so no endpoint is made of it (a listing never
-        /// yields it), and a take that finds no object (`find` fails) never reaches
+        /// yields it), and a find that finds no object (`find` fails) never reaches
         /// the id check.
         #[test]
         fn the_null_reference_has_no_endpoint() {
@@ -361,7 +364,7 @@ mod coremidi {
             assert_eq!(find_destination(id), Err(missing));
         }
 
-        /// Every endpoint listed is taken again by its id as the same endpoint, and
+        /// Every endpoint listed is found again by its id as the same endpoint, and
         /// as the kind it was listed as: a source is not a destination.
         #[test]
         fn a_listed_endpoint_is_taken_again_by_its_id() {

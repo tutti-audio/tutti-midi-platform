@@ -33,7 +33,7 @@ mod coremidi {
     /// delivered list first makes a state with `new_list`, which every message of the
     /// list is handed, so what a list shares (a reading of a clock) is made once for it. A packet
     /// that ends inside a message drops that tail and counts it
-    /// ([`truncated`](Self::truncated)). Owns its port, which is disposed on drop, and
+    /// ([`truncated_packets`](Self::truncated_packets)). Owns its port, which is disposed on drop, and
     /// that disconnects it.
     ///
     /// A panic out of the callback is contained and ends the delivery: the callback
@@ -135,8 +135,8 @@ mod coremidi {
 
         /// How many packets ended inside a message, whose tail was dropped.
         #[must_use]
-        pub fn truncated(&self) -> u64 {
-            self.receiver.truncated()
+        pub fn truncated_packets(&self) -> u64 {
+            self.receiver.truncated_packets()
         }
 
         /// Whether the callback panicked. The panic was contained, and the callback
@@ -229,7 +229,7 @@ mod coremidi {
 
     impl Counts {
         /// As [`Receiver::truncated`].
-        pub(crate) fn truncated(&self) -> u64 {
+        pub(crate) fn truncated_packets(&self) -> u64 {
             self.0.truncated.load(Ordering::Relaxed)
         }
 
@@ -242,7 +242,7 @@ mod coremidi {
     impl core::fmt::Debug for Counts {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
             f.debug_struct("Counts")
-                .field("truncated", &self.truncated())
+                .field("truncated_packets", &self.truncated_packets())
                 .field("panicked", &self.panicked())
                 .finish()
         }
@@ -303,7 +303,7 @@ mod coremidi {
         }
 
         /// How many packets ended inside a message, whose tail was dropped.
-        pub(crate) fn truncated(&self) -> u64 {
+        pub(crate) fn truncated_packets(&self) -> u64 {
             self.callback.truncated.load(Ordering::Relaxed)
         }
 
@@ -336,23 +336,23 @@ mod coremidi {
         let mut on_ump = |time, ump| on_event(Event::Ump(time, ump));
         // SAFETY: the caller's contract.
         unsafe {
-            packets(list, &mut |stamp, words| {
-                if !split_packet(base, stamp, words, &mut on_ump) {
+            packets(list, &mut |timestamp, words| {
+                if !split_packet(base, timestamp, words, &mut on_ump) {
                     callback.truncated.fetch_add(1, Ordering::Relaxed);
                 }
             })
         }
     }
 
-    /// Hands `on_ump` each message of a packet's `words`, in order, at `stamp`'s time
+    /// Hands `on_ump` each message of a packet's `words`, in order, at `timestamp`'s time
     /// by `base`. `false` when `words` ends inside a message: the tail is dropped.
     fn split_packet(
         base: Timebase,
-        stamp: MIDITimeStamp,
+        timestamp: MIDITimeStamp,
         words: &[u32],
         on_ump: &mut dyn FnMut(Option<Duration>, Ump),
     ) -> bool {
-        let time = base.stamp(stamp);
+        let time = base.timestamp(timestamp);
         let mut used = 0;
         for ump in split_stream(words) {
             used += ump.words().len();
@@ -385,16 +385,16 @@ mod coremidi {
             // `MIDIEventPacketNext` of the one before); its fields are read unaligned
             // for the four-byte packing. A packet is variable-length: its `words` run
             // for `wordCount` words, past the 64 the declaration names when CoreMIDI
-            // gathers messages of one time stamp into one packet, and the list holds
+            // gathers messages of one time timestamp into one packet, and the list holds
             // them all. The slice and `MIDIEventPacketNext` both take `wordCount` as
             // CoreMIDI wrote it, as the walk takes `numPackets`.
-            let (stamp, words) = unsafe {
-                let stamp = std::ptr::addr_of!((*packet).timeStamp).read_unaligned();
+            let (timestamp, words) = unsafe {
+                let timestamp = std::ptr::addr_of!((*packet).timeStamp).read_unaligned();
                 let len = std::ptr::addr_of!((*packet).wordCount).read_unaligned() as usize;
                 let words = std::ptr::addr_of!((*packet).words).cast::<u32>();
-                (stamp, std::slice::from_raw_parts(words, len))
+                (timestamp, std::slice::from_raw_parts(words, len))
             };
-            on_packet(stamp, words);
+            on_packet(timestamp, words);
             // SAFETY: `packet` is a valid packet of the list (above).
             packet = unsafe { MIDIEventPacketNext(packet) };
         }
@@ -477,12 +477,12 @@ mod coremidi {
             assert_eq!(got, [Ump::masked([0x2090_3C64, 0, 0, 0])]);
         }
 
-        /// A stamp of 3 ticks at 125/3 is 125 ns, and no stamp is `None`.
+        /// A timestamp of 3 ticks at 125/3 is 125 ns, and no timestamp is `None`.
         #[test]
-        fn a_stamp_is_its_ticks_by_the_timebase() {
+        fn a_timestamp_is_its_ticks_by_the_timebase() {
             let mut times = Vec::new();
-            for stamp in [3, 0] {
-                split_packet(apple_base(), stamp, &[0x2090_3C64], &mut |time, _| {
+            for timestamp in [3, 0] {
+                split_packet(apple_base(), timestamp, &[0x2090_3C64], &mut |time, _| {
                     times.push(time);
                 });
             }
@@ -507,7 +507,7 @@ mod coremidi {
         }
 
         /// A packet longer than the 64 words its declaration names, as CoreMIDI
-        /// delivers 50 64-bit notes of one time stamp (100 words), hands over every
+        /// delivers 50 64-bit notes of one time timestamp (100 words), hands over every
         /// message, in order, and none is counted truncated.
         #[test]
         fn a_packet_past_64_words_delivers_every_message() {
@@ -516,7 +516,7 @@ mod coremidi {
                 .collect();
             let words: Vec<u32> = notes.iter().flatten().copied().collect();
             // The list laid out by hand, packed to four bytes: protocol and packet
-            // count, then one packet's 64-bit time stamp, word count and words.
+            // count, then one packet's 64-bit time timestamp, word count and words.
             let mut list = vec![
                 protocol_id(Protocol::Midi2).cast_unsigned(),
                 1,

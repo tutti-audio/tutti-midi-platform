@@ -142,7 +142,7 @@ pub enum Error {
     /// CoreMIDI listed blocks other than the ones registered (another count, or a
     /// registered name that is not listed once).
     #[error("CoreMIDI listed {listed} Function Blocks for the {registered} registered")]
-    BlockReadBack {
+    UnexpectedBlocks {
         /// How many blocks were registered.
         registered: usize,
         /// How many CoreMIDI listed.
@@ -151,12 +151,12 @@ pub enum Error {
     /// The unique id names an object that is not a source (or destination) as asked.
     #[error("CoreMIDI object {0} is not the kind of endpoint asked for")]
     WrongObjectType(UniqueId),
-    /// The object taken reads a different unique id than the one asked for (or
-    /// none): the list changed between the listing and the take.
-    #[error("the CoreMIDI object taken for unique id {wanted} reads {found:?}")]
+    /// The object found reads a different unique id than the one asked for (or
+    /// none): the list changed between the listing and the find.
+    #[error("the CoreMIDI object found for unique id {requested} reads {found:?}")]
     ObjectChanged {
         /// The id asked for.
-        wanted: UniqueId,
+        requested: UniqueId,
         /// The id the object reads now.
         found: Option<UniqueId>,
     },

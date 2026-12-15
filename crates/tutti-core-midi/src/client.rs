@@ -12,20 +12,20 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Whether the process's one client is made, or being made.
 ///
-/// A creation takes the claim first; a creation that fails gives it back, so a caller
-/// may try again (CoreMIDI fails a creation while its server exits); a creation that
-/// succeeds keeps it for the life of the process.
+/// A creation runs only when none has run or is running; a creation that fails resets
+/// the state, so a caller may try again (CoreMIDI fails a creation while its server
+/// exits); a creation that succeeds keeps the created state for the life of the process.
 #[cfg(any(test, target_os = "macos"))]
-pub(crate) struct OneClient(AtomicU8);
+pub(crate) struct ClientOnce(AtomicU8);
 
 #[cfg(any(test, target_os = "macos"))]
-impl OneClient {
-    const FREE: u8 = 0;
-    const MAKING: u8 = 1;
-    const MADE: u8 = 2;
+impl ClientOnce {
+    const NOT_CREATED: u8 = 0;
+    const CREATING: u8 = 1;
+    const CREATED: u8 = 2;
 
     pub(crate) const fn new() -> Self {
-        Self(AtomicU8::new(Self::FREE))
+        Self(AtomicU8::new(Self::NOT_CREATED))
     }
 
     /// Runs `make` if no client was made and no other creation is running.
@@ -37,28 +37,28 @@ impl OneClient {
     pub(crate) fn create<T>(&self, make: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         self.0
             .compare_exchange(
-                Self::FREE,
-                Self::MAKING,
+                Self::NOT_CREATED,
+                Self::CREATING,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
             .map_err(|_| Error::ClientExists)?;
-        // A panic in `make` gives the claim back.
-        struct Release<'a>(&'a AtomicU8, u8);
-        impl Drop for Release<'_> {
+        // A panic in `make` resets the state to not created.
+        struct RestoreOnDrop<'a>(&'a AtomicU8, u8);
+        impl Drop for RestoreOnDrop<'_> {
             fn drop(&mut self) {
                 self.0.store(self.1, Ordering::Release);
             }
         }
-        let mut release = Release(&self.0, Self::FREE);
+        let mut restore = RestoreOnDrop(&self.0, Self::NOT_CREATED);
         let made = make()?;
-        release.1 = Self::MADE;
+        restore.1 = Self::CREATED;
         Ok(made)
     }
 }
 
 #[cfg(test)]
-mod one_client_tests {
+mod client_once_tests {
     use super::*;
 
     fn exists(result: Result<(), Error>) -> bool {
@@ -67,56 +67,52 @@ mod one_client_tests {
 
     #[test]
     fn a_made_client_is_the_only_one() {
-        let claim = OneClient::new();
-        assert_eq!(claim.create(|| Ok(7)), Ok(7));
-        assert!(exists(claim.create(|| Ok(()))));
+        let once = ClientOnce::new();
+        assert_eq!(once.create(|| Ok(7)), Ok(7));
+        assert!(exists(once.create(|| Ok(()))));
         assert!(
-            exists(claim.create(|| Ok(()))),
-            "the claim is kept for good"
+            exists(once.create(|| Ok(()))),
+            "the created state is kept for good"
         );
     }
 
     #[test]
     fn a_creation_that_runs_blocks_a_second() {
-        let claim = OneClient::new();
-        let inner = claim.create(|| {
-            assert!(exists(claim.create(|| Ok(()))));
+        let once = ClientOnce::new();
+        let inner = once.create(|| {
+            assert!(exists(once.create(|| Ok(()))));
             Ok(())
         });
         assert_eq!(inner, Ok(()));
     }
 
     #[test]
-    fn a_failed_creation_gives_the_claim_back() {
-        let claim = OneClient::new();
+    fn a_failed_creation_resets_to_not_created() {
+        let once = ClientOnce::new();
         let status = Error::Os {
             operation: crate::error::Operation::MIDIClientCreate,
             code: -304,
         };
-        assert_eq!(claim.create::<()>(|| Err(status.clone())), Err(status));
-        assert_eq!(
-            claim.create(|| Ok(1)),
-            Ok(1),
-            "a retry after a failure runs"
-        );
-        assert!(exists(claim.create(|| Ok(()))));
+        assert_eq!(once.create::<()>(|| Err(status.clone())), Err(status));
+        assert_eq!(once.create(|| Ok(1)), Ok(1), "a retry after a failure runs");
+        assert!(exists(once.create(|| Ok(()))));
     }
 
     #[test]
-    fn a_creation_that_panics_gives_the_claim_back() {
-        let claim = OneClient::new();
+    fn a_creation_that_panics_resets_to_not_created() {
+        let once = ClientOnce::new();
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = claim.create::<()>(|| panic!("creation"));
+            let _ = once.create::<()>(|| panic!("creation"));
         }));
         assert!(panicked.is_err());
-        assert_eq!(claim.create(|| Ok(())), Ok(()));
+        assert_eq!(once.create(|| Ok(())), Ok(()));
     }
 }
 
 #[cfg(target_os = "macos")]
 mod coremidi {
     use crate::Notification;
-    use crate::client::OneClient;
+    use crate::client::ClientOnce;
     use crate::error::{Error, Operation};
     use core_foundation::base::TCFType;
     use core_foundation::runloop::CFRunLoop;
@@ -136,8 +132,8 @@ mod coremidi {
         panics: Tally<u64>,
     }
 
-    /// The process's claim on its one client.
-    static ONE: OneClient = OneClient::new();
+    /// The creation state of the process's one client.
+    static CLIENT_ONCE: ClientOnce = ClientOnce::new();
 
     /// The process's CoreMIDI client (`MIDIClientRef`): the object that owns ports and
     /// virtual endpoints and receives the setup's notifications.
@@ -172,7 +168,7 @@ mod coremidi {
         /// inside CoreMIDI, on the run loop of the thread that created the client
         /// ([`run_notifications`] runs that loop): it must not wait on a call into
         /// CoreMIDI. A panic out of it is contained: the notification is lost and
-        /// [`panicked`](Self::panicked) counts it.
+        /// [`panic_count`](Self::panic_count) counts it.
         ///
         /// Keep the returned client (or a clone) for the process's life: this call is
         /// not repeatable once it has succeeded.
@@ -188,7 +184,7 @@ mod coremidi {
         where
             F: Fn(Notification) + Send + Sync + 'static,
         {
-            ONE.create(|| {
+            CLIENT_ONCE.create(|| {
                 let context: *mut Context = Box::into_raw(Box::new(Context {
                     callback: Box::new(on_notification),
                     panics: Tally::new(),
@@ -215,7 +211,7 @@ mod coremidi {
         /// contained and the notification it was for was lost; the next notification
         /// reaches the closure as usual.
         #[must_use]
-        pub fn panicked(&self) -> u64 {
+        pub fn panic_count(&self) -> u64 {
             self.context.panics.get()
         }
 

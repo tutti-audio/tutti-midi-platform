@@ -502,66 +502,66 @@ pub(crate) enum RegisterFailure<E> {
     /// CoreMIDI returned an `NSError`.
     Refused(E),
     /// It returned `NO` with no `NSError`.
-    Unreported,
+    NoNsError,
 }
 
-/// The outcome of a registration that reported a failure.
+/// The result of a registration that reported a failure.
 ///
-/// A refusal is its error. A `NO` without an error is accepted when the endpoint
-/// holds `count` blocks, which `held` reads, and is `unreported` otherwise: a
+/// A refusal is its error. A `NO` without an `NSError` is accepted when the endpoint
+/// lists `count` blocks (`registered_count` reads that), and is `no_error` otherwise: a
 /// count that differs means the blocks were not registered.
-pub(crate) fn settle_register<E>(
+pub(crate) fn registration_result<E>(
     result: Result<(), RegisterFailure<E>>,
     count: usize,
-    held: impl FnOnce() -> usize,
-    unreported: E,
+    registered_count: impl FnOnce() -> usize,
+    no_error: E,
 ) -> Result<(), E> {
     match result {
         Ok(()) => Ok(()),
         Err(RegisterFailure::Refused(error)) => Err(error),
-        Err(RegisterFailure::Unreported) if held() == count => Ok(()),
-        Err(RegisterFailure::Unreported) => Err(unreported),
+        Err(RegisterFailure::NoNsError) if registered_count() == count => Ok(()),
+        Err(RegisterFailure::NoNsError) => Err(no_error),
     }
 }
 
-/// An object that is taken down when dropped unless it was released first.
+/// An object that is disposed when dropped, unless it was taken out first.
 ///
 /// An endpoint that is enabled must be disabled before it is released, so an
-/// endpoint that is dropped takes it down.
-pub(crate) struct TakeDown<T> {
-    held: Option<T>,
+/// endpoint that is dropped is disposed.
+pub(crate) struct DisposeOnDrop<T> {
+    object: Option<T>,
     dispose: fn(T),
 }
 
-impl<T> TakeDown<T> {
-    /// Holds `held`; `dispose` takes it down.
-    pub(crate) fn new(held: T, dispose: fn(T)) -> Self {
+impl<T> DisposeOnDrop<T> {
+    /// Holds `object`; `dispose` disposes it.
+    pub(crate) fn new(object: T, dispose: fn(T)) -> Self {
         Self {
-            held: Some(held),
+            object: Some(object),
             dispose,
         }
     }
 
-    /// The held object, until it is taken down or released.
-    pub(crate) fn get(&self) -> Option<&T> {
-        self.held.as_ref()
+    /// The object, until it is disposed or taken out.
+    pub(crate) fn as_ref(&self) -> Option<&T> {
+        self.object.as_ref()
     }
 
-    /// Takes the object down now.
+    /// Disposes the object now.
     pub(crate) fn dispose(&mut self) {
-        if let Some(held) = self.held.take() {
-            (self.dispose)(held);
+        if let Some(object) = self.object.take() {
+            (self.dispose)(object);
         }
     }
 
-    /// The object, no longer taken down on drop.
+    /// The object, no longer disposed on drop.
     #[cfg(test)]
-    pub(crate) fn release(&mut self) -> Option<T> {
-        self.held.take()
+    pub(crate) fn take(&mut self) -> Option<T> {
+        self.object.take()
     }
 }
 
-impl<T> Drop for TakeDown<T> {
+impl<T> Drop for DisposeOnDrop<T> {
     fn drop(&mut self) {
         self.dispose();
     }
@@ -573,37 +573,43 @@ mod endpoint_create_tests {
     use std::cell::Cell;
 
     #[test]
-    fn an_unreported_registration_is_accepted_only_when_the_held_count_matches() {
-        let unreported = || Err(RegisterFailure::<&str>::Unreported);
-        assert_eq!(settle_register(unreported(), 2, || 2, "none"), Ok(()));
-        assert_eq!(settle_register(unreported(), 2, || 1, "none"), Err("none"));
-        assert_eq!(settle_register(unreported(), 2, || 3, "none"), Err("none"));
+    fn a_registration_with_no_ns_error_is_accepted_only_when_the_registered_count_matches() {
+        let no_error = || Err(RegisterFailure::<&str>::NoNsError);
+        assert_eq!(registration_result(no_error(), 2, || 2, "none"), Ok(()));
         assert_eq!(
-            settle_register(Err(RegisterFailure::Refused("no")), 2, || 2, "none"),
+            registration_result(no_error(), 2, || 1, "none"),
+            Err("none")
+        );
+        assert_eq!(
+            registration_result(no_error(), 2, || 3, "none"),
+            Err("none")
+        );
+        assert_eq!(
+            registration_result(Err(RegisterFailure::Refused("no")), 2, || 2, "none"),
             Err("no"),
             "a refusal is never accepted"
         );
     }
 
     #[test]
-    fn an_unfinished_object_is_taken_down_on_drop_and_a_released_one_is_not() {
+    fn an_object_still_held_is_disposed_on_drop_and_a_taken_out_one_is_not() {
         thread_local!(static DOWN: Cell<u32> = const { Cell::new(0) });
         fn down(_: u8) {
             DOWN.with(|d| d.set(d.get() + 1));
         }
-        drop(TakeDown::new(1, down));
+        drop(DisposeOnDrop::new(1, down));
         assert_eq!(DOWN.with(Cell::get), 1);
-        let mut finished = TakeDown::new(2, down);
-        assert_eq!(finished.release(), Some(2));
+        let mut finished = DisposeOnDrop::new(2, down);
+        assert_eq!(finished.take(), Some(2));
         drop(finished);
         assert_eq!(DOWN.with(Cell::get), 1);
-        let mut failed = TakeDown::new(3, down);
+        let mut failed = DisposeOnDrop::new(3, down);
         failed.dispose();
         drop(failed);
         assert_eq!(
             DOWN.with(Cell::get),
             2,
-            "a disposed object is taken down once"
+            "a disposed object is disposed once"
         );
     }
 }
@@ -784,7 +790,7 @@ mod coremidi {
     /// [`host_ticks`](crate::host_ticks) reads) as the duration since that clock's
     /// origin, or `None` when the sender gave no time (a host time of 0: delivery
     /// now). A packet that ends inside a message drops that tail and counts it
-    /// ([`truncated`](Self::truncated)). Owns its endpoint, which is disposed on
+    /// ([`truncated_packets`](Self::truncated_packets)). Owns its endpoint, which is disposed on
     /// drop.
     ///
     /// # A panic in the callback
@@ -859,8 +865,8 @@ mod coremidi {
 
         /// How many packets ended inside a message, whose tail was dropped.
         #[must_use]
-        pub fn truncated(&self) -> u64 {
-            self.receiver.truncated()
+        pub fn truncated_packets(&self) -> u64 {
+            self.receiver.truncated_packets()
         }
 
         /// Whether the callback panicked. The panic was contained, and the callback
@@ -922,7 +928,7 @@ mod coremidi {
     #[must_use = "dropping it removes the endpoint"]
     pub struct VirtualEndpoint {
         // Disabled and released when dropped (see `Drop`), after the body below.
-        endpoint: TakeDown<Retained<MIDIUMPMutableEndpoint>>,
+        endpoint: DisposeOnDrop<Retained<MIDIUMPMutableEndpoint>>,
         protocol: MIDIProtocolID,
         live: Arc<RwLock<bool>>,
         counts: Counts,
@@ -979,8 +985,8 @@ mod coremidi {
 
         /// How many packets ended inside a message, whose tail was dropped.
         #[must_use]
-        pub fn truncated(&self) -> u64 {
-            self.counts.truncated()
+        pub fn truncated_packets(&self) -> u64 {
+            self.counts.truncated_packets()
         }
 
         /// Whether the callback panicked. The panic was contained, and the callback
@@ -991,9 +997,9 @@ mod coremidi {
         }
     }
 
-    /// Runs one CoreMIDI step in a pool and a [`catch`]: nothing autoreleased escapes
+    /// Runs one CoreMIDI call in a pool and a [`catch`]: nothing autoreleased escapes
     /// the pool, and an Objective-C exception is [`Error::Exception`].
-    fn step<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    fn catch_in_pool<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         autoreleasepool(|_| catch(f)).and_then(|inner| inner)
     }
 
@@ -1044,9 +1050,9 @@ mod coremidi {
             // Declared before the endpoint, so it drops after the endpoint is taken
             // down: the endpoint's callback reads it.
             let receiver = Receiver::ump(on_ump);
-            let endpoint = step(|| allocate(name, protocol, device, instance, &receiver))?;
+            let endpoint = catch_in_pool(|| allocate(name, protocol, device, instance, &receiver))?;
             Ok(Self {
-                endpoint: TakeDown::new(endpoint, disable_and_release),
+                endpoint: DisposeOnDrop::new(endpoint, disable_and_release),
                 protocol,
                 live: Arc::new(RwLock::new(true)),
                 counts: receiver.counts(),
@@ -1057,7 +1063,7 @@ mod coremidi {
 
         /// The live endpoint object.
         fn object(&self) -> Result<&Retained<MIDIUMPMutableEndpoint>, Error> {
-            self.endpoint.get().ok_or(Error::EndpointGone)
+            self.endpoint.as_ref().ok_or(Error::EndpointGone)
         }
 
         /// Registers `blocks` as the endpoint's Function Blocks
@@ -1089,7 +1095,7 @@ mod coremidi {
         /// refusal it gives while other processes create endpoints),
         /// [`Error::NoObject`] when it refuses to make a block or the registration
         /// reports failure without an error, [`Error::BlockNumber`] for a number the
-        /// spec cannot hold, and [`Error::BlockReadBack`] when CoreMIDI lists blocks
+        /// spec cannot hold, and [`Error::UnexpectedBlocks`] when CoreMIDI lists blocks
         /// other than the registered ones.
         pub fn register_function_blocks(
             &self,
@@ -1098,7 +1104,7 @@ mod coremidi {
         ) -> Result<Vec<FunctionBlock>, Error> {
             let blocks = platform_blocks(blocks)?;
             let endpoint = self.object()?;
-            let registered = step(|| {
+            let registered = catch_in_pool(|| {
                 let function_blocks = blocks
                     .iter()
                     .map(function_block)
@@ -1108,8 +1114,8 @@ mod coremidi {
                 // The handles are the endpoint's own blocks, found by the numbers
                 // CoreMIDI gave: a block the endpoint held before is not one of ours.
                 // SAFETY: a plain getter on the live endpoint.
-                let held = unsafe { endpoint.mutableFunctionBlocks() };
-                let listed = held
+                let endpoint_blocks = unsafe { endpoint.mutableFunctionBlocks() };
+                let listed = endpoint_blocks
                     .iter()
                     .map(|block| {
                         // SAFETY: plain getters on a live block.
@@ -1141,7 +1147,7 @@ mod coremidi {
         /// it gives while other processes create endpoints).
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
             let endpoint = self.object()?;
-            step(|| {
+            catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setEnabled_error(enabled) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetEnabled, &e))
@@ -1156,7 +1162,7 @@ mod coremidi {
         /// [`Error::Objc`] when it refuses.
         pub fn set_name(&self, name: &str) -> Result<(), Error> {
             let endpoint = self.object()?;
-            step(|| {
+            catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setName_error(&NSString::from_str(name)) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetName, &e))
@@ -1172,7 +1178,7 @@ mod coremidi {
         pub fn sender(&self) -> Result<UmpSender, Error> {
             let endpoint = self.object()?;
             // SAFETY: a plain getter on the live endpoint.
-            let source = step(|| Ok(unsafe { endpoint.MIDISource() }))?;
+            let source = catch_in_pool(|| Ok(unsafe { endpoint.MIDISource() }))?;
             Ok(UmpSender {
                 source,
                 protocol: self.protocol,
@@ -1224,7 +1230,7 @@ mod coremidi {
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses (a block of a static registration).
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
-            step(|| {
+            catch_in_pool(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setEnabled_error(enabled) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetEnabled, &e))
@@ -1238,7 +1244,7 @@ mod coremidi {
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses.
         pub fn set_name(&self, name: &str) -> Result<(), Error> {
-            step(|| {
+            catch_in_pool(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setName_error(&NSString::from_str(name)) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetName, &e))
@@ -1264,7 +1270,7 @@ mod coremidi {
             midi1: Option<Midi1Bandwidth>,
             ui_hint: UserInterfaceHint,
         ) -> Result<(), Error> {
-            step(|| {
+            catch_in_pool(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe {
                     self.block
@@ -1291,7 +1297,7 @@ mod coremidi {
         let before = listed.len().saturating_sub(registered.len());
         let (pairs, objects): (Vec<_>, Vec<_>) = listed.into_iter().skip(before).unzip();
         let numbers =
-            numbers_in_registered_order(registered, &pairs).ok_or(Error::BlockReadBack {
+            numbers_in_registered_order(registered, &pairs).ok_or(Error::UnexpectedBlocks {
                 registered: registered.len(),
                 listed: pairs.len(),
             })?;
@@ -1358,7 +1364,7 @@ mod coremidi {
         description: String,
     ) -> RegisterFailure<Error> {
         if is_missing_error(code, &domain) {
-            RegisterFailure::Unreported
+            RegisterFailure::NoNsError
         } else {
             RegisterFailure::Refused(Error::from_ns_error(operation, code, domain, description))
         }
@@ -1397,7 +1403,7 @@ mod coremidi {
                 e.localizedDescription().to_string(),
             )
         });
-        settle_register(
+        registration_result(
             result,
             count,
             // SAFETY: a plain getter on the live endpoint.
@@ -1503,10 +1509,10 @@ mod coremidi {
         }
 
         #[test]
-        fn objc2s_missing_error_is_an_unreported_failure() {
+        fn objc2s_missing_error_is_a_failure_with_no_ns_error() {
             assert_eq!(
                 classified(0, "__objc2.missingError"),
-                RegisterFailure::Unreported
+                RegisterFailure::NoNsError
             );
         }
 

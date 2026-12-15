@@ -99,7 +99,7 @@ pub struct EndpointInfo {
     pub device: Option<IdentityReply>,
     /// Its Product Instance Id (§7.1.5), when the record holds a valid one. The
     /// record's field is 128 bytes and the Id at most 42, so every Id fits. An
-    /// empty field is the record's "no Id", so an empty Id reads back as `None`.
+    /// empty field is the record's "no Id", so an empty Id reads as `None`.
     pub instance: Option<ProductInstanceId>,
     /// Its blocks, by number, as many as the sequencer answered for.
     pub blocks: Vec<FunctionBlockInfo>,
@@ -806,7 +806,7 @@ mod tests {
     /// reading them back loses no field.
     #[cfg(alsa_ump_create)]
     #[test]
-    fn the_numbers_that_record_an_info_read_back_without_loss() {
+    fn the_numbers_that_record_an_info_are_read_without_loss() {
         for flags in [0, BLOCK_IS_MIDI1, BLOCK_IS_MIDI1 | BLOCK_IS_LOWSPEED] {
             let record = BlockFields { flags, ..fields() };
             assert_eq!(BlockFields::from_info(&record.info()).unwrap(), record);

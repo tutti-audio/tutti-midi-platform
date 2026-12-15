@@ -5,7 +5,7 @@
 //! it to. The expected words are written out from the UMP specification (M2-104 section 7.3 for
 //! the MIDI 1.0 Channel Voice Messages, 7.6 for the System Common and System Real Time
 //! Messages, Table 17, and 7.7 for System Exclusive 7), and the expected messages from MIDI 1.0
-//! (Table I): neither is read back from what the crate computes.
+//! (Table I): neither is taken from what the crate computes.
 //!
 //! The suite needs `snd-seq` loaded and `/dev/snd/seq` open to the user, and kernel 6.5 or
 //! newer for the UMP client (`snd-ump`): run it with `--features sequencer-tests`.

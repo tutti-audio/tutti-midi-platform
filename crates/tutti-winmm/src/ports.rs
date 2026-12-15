@@ -445,12 +445,12 @@ fn read_string(get: impl Fn(*mut u8, *mut u32, *mut u32) -> u32) -> Option<Strin
 /// [`Input::open`](crate::Input::open) or [`Output::open`](crate::Output::open)
 /// takes.
 pub struct Port<D: Direction> {
-    /// The position in winmm's list when listed: opened by, and never shown.
+    /// The position in winmm's list when listed: opened by, and shown only by `Debug`.
     index: u32,
     device: Device,
     /// The friendly name, read on the first [`name`](Self::name).
     friendly: OnceLock<Option<String>>,
-    kind: PhantomData<fn() -> D>,
+    direction: PhantomData<fn() -> D>,
 }
 
 /// Two ports are equal when they are the same position holding the same
@@ -483,7 +483,7 @@ impl<D: Direction> Clone for Port<D> {
             index: self.index,
             device: self.device.clone(),
             friendly: self.friendly.clone(),
-            kind: PhantomData,
+            direction: PhantomData,
         }
     }
 }
@@ -513,7 +513,7 @@ pub fn ports<D: Direction>() -> Vec<Port<D>> {
                 index,
                 device,
                 friendly: OnceLock::new(),
-                kind: PhantomData,
+                direction: PhantomData,
             })
         })
         .collect()
@@ -793,7 +793,7 @@ mod tests {
             index: 0,
             device: device(interface, name),
             friendly: OnceLock::from(friendly.map(str::to_string)),
-            kind: PhantomData,
+            direction: PhantomData,
         }
     }
 

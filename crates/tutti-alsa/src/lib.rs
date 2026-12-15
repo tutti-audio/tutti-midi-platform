@@ -48,7 +48,6 @@
 // The whole crate is the ALSA UMP backend's FFI: `build.rs` sets `alsa_ump` on
 // Linux when alsa-lib is 1.2.10 or newer, and otherwise there is nothing to link.
 #![cfg(all(target_os = "linux", alsa_ump))]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]

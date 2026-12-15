@@ -139,15 +139,6 @@ pub enum Error {
     /// CoreMIDI numbered a Function Block outside the 5 bits the spec holds.
     #[error("CoreMIDI numbered a Function Block {0}, which the spec cannot hold")]
     BlockNumber(u8),
-    /// CoreMIDI listed blocks other than the ones registered (another count, or a
-    /// registered name that is not listed once).
-    #[error("CoreMIDI listed {listed} Function Blocks for the {registered} registered")]
-    UnexpectedBlocks {
-        /// How many blocks were registered.
-        registered: usize,
-        /// How many CoreMIDI listed.
-        listed: usize,
-    },
     /// The unique id names an object that is not a source (or destination) as asked.
     #[error("CoreMIDI object {0} is not the kind of endpoint asked for")]
     WrongObjectType(UniqueId),

@@ -208,38 +208,6 @@ fn platform_block(id: u8, info: &Info, name: Option<&str>) -> Result<PlatformBlo
     })
 }
 
-/// The numbers CoreMIDI gave the blocks, in the order they were registered, from the
-/// `(name, number)` pairs it lists: by name when every registered name is non-empty
-/// and distinct, since a listing need not keep the order, and otherwise in the
-/// listed order, which the count guards. `None` when the listing is not of the
-/// registered blocks: another count, or a name that is not listed exactly once.
-pub(crate) fn numbers_in_registered_order(
-    registered: &[PlatformBlock],
-    listed: &[(String, u8)],
-) -> Option<Vec<u8>> {
-    if registered.len() != listed.len() {
-        return None;
-    }
-    let names: Vec<&str> = registered.iter().map(|b| b.name.as_str()).collect();
-    let distinct = names
-        .iter()
-        .enumerate()
-        .all(|(i, name)| !name.is_empty() && !names[..i].contains(name));
-    if !distinct {
-        return Some(listed.iter().map(|(_, number)| *number).collect());
-    }
-    names
-        .iter()
-        .map(|name| {
-            let mut found = listed.iter().filter(|(listed, _)| listed == name);
-            match (found.next(), found.next()) {
-                (Some((_, number)), None) => Some(*number),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod blocks_tests {
     use super::*;
@@ -424,75 +392,6 @@ mod blocks_tests {
     #[test]
     fn no_blocks_map_to_no_blocks() {
         assert_eq!(platform_blocks(&[]), Ok(Vec::new()));
-    }
-
-    fn named(name: &str) -> PlatformBlock {
-        PlatformBlock {
-            name: name.into(),
-            direction: 3,
-            first_group: 0,
-            groups_spanned: 1,
-            max_sysex8_streams: 0,
-            midi1: 0,
-            ui_hint: 0,
-            enabled: true,
-        }
-    }
-
-    fn listed(pairs: &[(&str, u8)]) -> Vec<(String, u8)> {
-        pairs.iter().map(|(n, k)| ((*n).into(), *k)).collect()
-    }
-
-    /// Distinct names are matched by name, so a listing in another order still gives
-    /// each registered block its own number.
-    #[test]
-    fn numbers_are_matched_to_registered_blocks_by_name() {
-        let registered = [named("a"), named("b")];
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("b", 7), ("a", 6)])),
-            Some(vec![6, 7])
-        );
-    }
-
-    /// Names that repeat or are empty cannot identify a block, so the listed order is
-    /// the registered order.
-    #[test]
-    fn numbers_of_unnamed_or_repeated_blocks_follow_the_listed_order() {
-        let registered = [named(""), named("")];
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("", 4), ("", 5)])),
-            Some(vec![4, 5])
-        );
-        let twins = [named("x"), named("x")];
-        assert_eq!(
-            numbers_in_registered_order(&twins, &listed(&[("x", 1), ("x", 2)])),
-            Some(vec![1, 2])
-        );
-    }
-
-    /// A listing of another count, or without a registered name, is not of the
-    /// registered blocks.
-    #[test]
-    fn a_listing_that_is_not_of_the_registered_blocks_has_no_numbers() {
-        let registered = [named("a"), named("b")];
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("a", 1)])),
-            None
-        );
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("a", 1), ("c", 2)])),
-            None
-        );
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("a", 1), ("a", 2)])),
-            None
-        );
-        // Unnamed blocks are matched by order, so only the count can refuse a listing.
-        let unnamed = [named(""), named("")];
-        assert_eq!(
-            numbers_in_registered_order(&unnamed, &listed(&[("", 1)])),
-            None
-        );
     }
 }
 
@@ -1093,8 +992,9 @@ mod coremidi {
         /// CoreMIDI accepts the registration only while the endpoint is disabled, and
         /// numbers the blocks itself, in registration order. `blocks` are given in
         /// number order with their numbers running from 0 without a gap, and each
-        /// handle's [`number`](FunctionBlock::number) reads the number CoreMIDI gave it:
-        /// that is the number other apps read.
+        /// handle's [`number`](FunctionBlock::number) is the number CoreMIDI gave the
+        /// block object passed to it (the endpoint keeps those objects, as macOS 26.6
+        /// was seen to): that is the number other apps read.
         ///
         /// On macOS 15.8.2 the registration has been seen to report failure without an
         /// error after registering the blocks; that is accepted when the endpoint holds
@@ -1108,9 +1008,8 @@ mod coremidi {
         /// the registration (with the `NSError` code `kMIDINotPermitted`, -10844, in the
         /// refusal it gives while other processes create endpoints),
         /// [`Error::NoObject`] when it refuses to make a block or the registration
-        /// reports failure without an error, [`Error::BlockNumber`] for a number the
-        /// spec cannot hold, and [`Error::UnexpectedBlocks`] when CoreMIDI lists blocks
-        /// other than the registered ones.
+        /// reports failure without an error, and [`Error::BlockNumber`] for a number the
+        /// spec cannot hold.
         pub fn register_function_blocks(
             &self,
             blocks: &[(Info, Option<&str>)],
@@ -1123,22 +1022,18 @@ mod coremidi {
                     .iter()
                     .map(function_block)
                     .collect::<Result<Vec<_>, _>>()?;
-                let function_blocks = NSArray::from_retained_slice(&function_blocks);
-                register(endpoint, &function_blocks, blocks.len(), is_static)?;
-                // The handles are the endpoint's own blocks, found by the numbers
-                // CoreMIDI gave: a block the endpoint held before is not one of ours.
-                // SAFETY: a plain getter on the live endpoint.
-                let endpoint_blocks = unsafe { endpoint.mutableFunctionBlocks() };
-                let listed = endpoint_blocks
-                    .iter()
+                let array = NSArray::from_retained_slice(&function_blocks);
+                register(endpoint, &array, blocks.len(), is_static)?;
+                // The endpoint keeps the objects passed, not copies, so each is its
+                // own handle and reads the number CoreMIDI gave it.
+                function_blocks
+                    .into_iter()
                     .map(|block| {
-                        // SAFETY: plain getters on a live block.
-                        let (name, id) =
-                            unsafe { (block.name().to_string(), block.functionBlockID()) };
-                        ((name, id), block)
+                        // SAFETY: a plain getter on a live block.
+                        let id = unsafe { block.functionBlockID() };
+                        Ok((Number::new(id).ok_or(Error::BlockNumber(id))?, block))
                     })
-                    .collect::<Vec<_>>();
-                handles_in_registered_order(&blocks, listed)
+                    .collect::<Result<Vec<_>, Error>>()
             })?;
             Ok(registered
                 .into_iter()
@@ -1327,36 +1222,6 @@ mod coremidi {
                 .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockReconfigure, &e))
             })
         }
-    }
-
-    /// The handles of the blocks just registered, with the numbers CoreMIDI gave them,
-    /// in the order of `registered`, from the endpoint's `(name, number)` blocks:
-    /// the ones the endpoint held before are left out, by the number the registered
-    /// blocks start at.
-    fn handles_in_registered_order(
-        registered: &[PlatformBlock],
-        listed: Vec<((String, u8), Retained<MIDIUMPMutableFunctionBlock>)>,
-    ) -> Result<Vec<(Number, Retained<MIDIUMPMutableFunctionBlock>)>, Error> {
-        let before = listed.len().saturating_sub(registered.len());
-        let (pairs, objects): (Vec<_>, Vec<_>) = listed.into_iter().skip(before).unzip();
-        let numbers =
-            numbers_in_registered_order(registered, &pairs).ok_or(Error::UnexpectedBlocks {
-                registered: registered.len(),
-                listed: pairs.len(),
-            })?;
-        numbers
-            .into_iter()
-            .map(|number| {
-                let at = pairs
-                    .iter()
-                    .position(|(_, listed)| *listed == number)
-                    .ok_or(Error::BlockNumber(number))?;
-                Ok((
-                    Number::new(number).ok_or(Error::BlockNumber(number))?,
-                    objects[at].clone(),
-                ))
-            })
-            .collect()
     }
 
     /// The endpoint, allocated and initialised: disabled, with no Function Blocks.

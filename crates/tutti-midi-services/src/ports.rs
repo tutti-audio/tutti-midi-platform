@@ -43,9 +43,10 @@ pub struct Endpoint {
     /// Which diagnostic loopback endpoint it is, if it is one.
     pub loopback: Option<Loopback>,
     /// What the service declares of it: its Endpoint Info, Function Blocks and agreed
-    /// protocol. `None` when the service could not answer for this endpoint, for example one
-    /// that left while its properties were read.
-    pub info: Option<EndpointInfo>,
+    /// protocol, or why the read failed: the `Error` of the call that did, for example when
+    /// the endpoint left while its properties were read. One endpoint's failed read leaves
+    /// that endpoint's `info` an `Err` and does not fail the listing or the watcher.
+    pub info: Result<EndpointInfo, Error>,
 }
 
 /// The ids of the two diagnostic loopback endpoints, which tell an endpoint's `loopback`.
@@ -90,9 +91,9 @@ impl LoopbackIds {
         } else {
             None
         };
-        // One endpoint's unreadable properties leave that endpoint undescribed, not the
-        // listing, a resolve or the watcher failed.
-        let info = read_endpoint_info(information).ok();
+        // One endpoint's unreadable properties leave that endpoint's `info` an `Err`, not
+        // the listing, a resolve or the watcher failed.
+        let info = read_endpoint_info(information);
         Ok(Endpoint {
             id,
             name,

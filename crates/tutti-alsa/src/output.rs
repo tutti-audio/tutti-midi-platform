@@ -4,24 +4,26 @@ use std::ptr::NonNull;
 use std::time::Duration;
 
 use crate::client::Client;
-use crate::clock::QueueClock;
+use crate::clock::Queue;
 use crate::error::{Error, Operation, check};
 use crate::ports::PortId;
 use crate::sys;
 use tutti_ump::Ump;
 
 /// A `snd_seq_client_pool_t`.
-pub(crate) struct PoolRecord(NonNull<sys::snd_seq_client_pool_t>);
+pub(crate) struct ClientPool(NonNull<sys::snd_seq_client_pool_t>);
 
-impl PoolRecord {
+impl ClientPool {
     pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_client_pool_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_seq_client_pool_malloc(&mut ptr) };
         check(rc, Operation::ClientPoolMalloc)?;
-        NonNull::new(ptr).map(Self).ok_or(crate::Error::NoRecord {
-            operation: Operation::ClientPoolMalloc,
-        })
+        NonNull::new(ptr)
+            .map(Self)
+            .ok_or(crate::Error::NullPointer {
+                operation: Operation::ClientPoolMalloc,
+            })
     }
 
     pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_client_pool_t {
@@ -29,7 +31,7 @@ impl PoolRecord {
     }
 }
 
-impl Drop for PoolRecord {
+impl Drop for ClientPool {
     fn drop(&mut self) {
         // SAFETY: allocated by `new` and freed here, once.
         unsafe { sys::snd_seq_client_pool_free(self.0.as_ptr()) };
@@ -50,7 +52,7 @@ impl Client {
 
     /// Sends one UMP message to everything subscribed to `port`, held by
     /// `queue` until the queue's real time reaches `at` (a time since the
-    /// queue started: [`QueueClock::now`]); an `at` already past is delivered
+    /// queue started: [`Queue::now`]); an `at` already past is delivered
     /// at once. The queue must be this client's own ([`start_queue`](Self::start_queue)):
     /// another client's is refused by the sequencer.
     ///
@@ -62,7 +64,7 @@ impl Client {
         &self,
         port: PortId,
         ump: &Ump,
-        queue: &QueueClock,
+        queue: &Queue,
         at: Duration,
     ) -> Result<(), Error> {
         self.send_ump_event(port, ump, Some((queue.queue, at)))
@@ -133,7 +135,7 @@ impl Client {
     ///
     /// `snd_seq_get_client_pool`'s code.
     pub fn output_free(&self) -> Result<usize, Error> {
-        let pool = PoolRecord::new()?;
+        let pool = ClientPool::new()?;
         // SAFETY: `self.raw()` is open and `pool` is a live record.
         let rc = unsafe { sys::snd_seq_get_client_pool(self.raw(), pool.as_ptr()) };
         check(rc, Operation::GetClientPool)?;

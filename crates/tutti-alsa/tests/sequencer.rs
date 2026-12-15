@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use tutti_alsa::{
-    Address, Client, Event, LegacyEvent, PortCaps, PortId, PortKind, Read, UmpVersion,
+    Address, Client, Event, LegacyEvent, PortCaps, PortId, PortType, Read, UmpVersion,
 };
 use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
 use tutti_midi1::control_change::ControllerNumber;
@@ -61,7 +61,7 @@ impl Pair {
         let legacy =
             Client::open_legacy(&format!("tutti-alsa-legacy-{tag}")).expect("legacy client");
         let ump = Client::open(&format!("tutti-alsa-ump-{tag}"), version).expect("UMP client");
-        let kind = PortKind::MIDI_GENERIC | PortKind::APPLICATION;
+        let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
         let duplex = PortCaps::READ | PortCaps::WRITE | PortCaps::SUBS_READ | PortCaps::SUBS_WRITE;
         let legacy_port = legacy
             .open_port("legacy", duplex, kind)
@@ -301,7 +301,7 @@ fn a_ump_packet_of_four_words_arrives_whole() {
         Client::open(&format!("tutti-alsa-sender-{tag}"), UmpVersion::Midi2).expect("sender");
     let receiver =
         Client::open(&format!("tutti-alsa-receiver-{tag}"), UmpVersion::Midi2).expect("receiver");
-    let kind = PortKind::MIDI_GENERIC | PortKind::APPLICATION;
+    let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let out = sender
         .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
         .expect("a port");

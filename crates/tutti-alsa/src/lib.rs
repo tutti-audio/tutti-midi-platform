@@ -18,10 +18,10 @@
 //! | File | Holds |
 //! |---|---|
 //! | `client.rs` | `Client`: an open sequencer client in UMP MIDI-2.0 mode (or a legacy one), closed on drop; `UmpVersion`; `poll_descriptors`, the client's input descriptors as `libc::pollfd`s for the caller's own `poll(2)` |
-//! | `ports.rs` | `Address`, `ClientId`, `PortId`, `PortCaps`, `PortKind` (a port's client and number, what it allows, what it is); `open_port`, `connect_from`, `connect_to`, `list_ports` (`Ports`, `PortEntry`) |
+//! | `ports.rs` | `Address`, `ClientId`, `PortId`, `PortCaps`, `PortType` (a port's client and number, what it allows, what it is); `open_port`, `connect_from`, `connect_to`, `list_ports` (`Ports`, `PortEntry`) |
 //! | `input.rs` | `read_event` and `Read`; `Event`, an event copied out of alsa-lib's buffer (a UMP message, a `Notification` or `Other`) |
 //! | `output.rs` | `send_to_subscribers`, `send_to_subscribers_at` and `output_free` |
-//! | `clock.rs` | `QueueClock`: the queue a stamped port reads its timestamps from, and the clock that says what time it is now (`start_queue`, `stamp_port`) |
+//! | `clock.rs` | `Queue`: the queue a timestamping port reads its timestamps from, and the clock that says what time it is now (`start_queue`, `set_port_timestamping`) |
 //! | `endpoint_info.rs` | `EndpointInfo`, `FunctionBlockInfo`: what the sequencer records of a client's UMP Endpoint (the protocol in use as a `MaybeReserved<tutti_ump::stream::Protocol>`, the protocols offered as a `tutti_ump::stream::EndpointInfo`) and its Function Blocks (a `tutti_ump::function_block::Info` and a name), from `Client::endpoint_info` |
 //! | `notification.rs` | `Notification`, what an announce-port event says, and `connect_from_announce` |
 //! | `virtual_endpoint.rs` | with alsa-lib 1.2.13 or newer (`cfg(alsa_ump_create)`), `Client::create_virtual_endpoint` records an Endpoint and its blocks for the client itself |
@@ -68,10 +68,10 @@ mod sys;
 mod virtual_endpoint;
 
 pub use client::{Client, UmpVersion};
-pub use clock::QueueClock;
+pub use clock::Queue;
 pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 pub use error::{Error, Operation};
 pub use input::{Event, Read};
 pub use legacy::LegacyEvent;
 pub use notification::Notification;
-pub use ports::{Address, ClientId, PortCaps, PortEntry, PortId, PortKind, Ports};
+pub use ports::{Address, ClientId, PortCaps, PortEntry, PortId, PortType, Ports};

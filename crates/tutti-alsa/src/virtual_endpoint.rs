@@ -7,8 +7,8 @@ use tutti_ump::stream::ProductInstanceId;
 
 use crate::client::Client;
 use crate::endpoint_info::{
-    BlockFields, BlockRecord, EndpointInfo, EndpointRecord, IdentityWords, block_number, c_name_of,
-    endpoint_flags, offered_bits, protocol_bits, version_word,
+    BlockFields, EndpointInfo, IdentityNumbers, UmpBlockInfo, UmpEndpointInfo, block_number,
+    c_name_of, endpoint_flags, protocol_bits, protocol_caps_bits, version_word,
 };
 
 use crate::error::{Error, Operation, check};
@@ -25,15 +25,15 @@ impl Client {
     /// MIDI 1.0 port, all before anything is published; else the code of the
     /// call that failed.
     pub fn create_virtual_endpoint(&self, endpoint: &EndpointInfo) -> Result<(), Error> {
-        let info = EndpointRecord::new()?;
+        let info = UmpEndpointInfo::new()?;
         let p = info.as_ptr();
         let cname = c_name_of(endpoint.name.as_deref())?;
         let protocol = protocol_bits(endpoint.protocol)?;
-        let words = endpoint.device.as_ref().map(IdentityWords::of);
+        let words = endpoint.device.as_ref().map(IdentityNumbers::from_device);
         let product_id = c_name_of(endpoint.instance.as_ref().map(ProductInstanceId::as_str))?;
         let mut numbered = Vec::with_capacity(endpoint.blocks.len());
         for block in &endpoint.blocks {
-            let fields = BlockFields::of(&block.info)?;
+            let fields = BlockFields::from_info(&block.info)?;
             numbered.push((
                 fields,
                 block_number(fields.id)?,
@@ -50,10 +50,10 @@ impl Client {
         // SAFETY: `info` is a live record; `cname`, `product_id` and `words.revision`
         // outlive the calls that copy them.
         unsafe {
-            sys::snd_ump_endpoint_info_set_protocol_caps(p, offered_bits(&endpoint.offered));
+            sys::snd_ump_endpoint_info_set_protocol_caps(p, protocol_caps_bits(&endpoint.info));
             sys::snd_ump_endpoint_info_set_protocol(p, protocol);
-            sys::snd_ump_endpoint_info_set_version(p, version_word(endpoint.offered.version));
-            sys::snd_ump_endpoint_info_set_flags(p, endpoint_flags(&endpoint.offered));
+            sys::snd_ump_endpoint_info_set_version(p, version_word(endpoint.info.version));
+            sys::snd_ump_endpoint_info_set_flags(p, endpoint_flags(&endpoint.info));
             sys::snd_ump_endpoint_info_set_num_blocks(p, count);
             sys::snd_ump_endpoint_info_set_name(p, cname.as_ptr());
             sys::snd_ump_endpoint_info_set_product_id(p, product_id.as_ptr());
@@ -68,7 +68,7 @@ impl Client {
         let rc = unsafe { sys::snd_seq_set_ump_endpoint_info(self.raw(), p.cast()) };
         check(rc, Operation::SetUmpEndpointInfo)?;
         for (fields, id, cname) in &numbered {
-            let info = BlockRecord::new()?;
+            let info = UmpBlockInfo::new()?;
             let p = info.as_ptr();
             // SAFETY: `info` is a live record; `cname` outlives the call that copies it.
             unsafe {

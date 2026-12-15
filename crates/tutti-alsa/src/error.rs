@@ -165,7 +165,7 @@ pub enum Error {
     },
     /// An allocation alsa-lib reported as made returned no record.
     #[error("ALSA {operation} made no record")]
-    NoRecord {
+    NullPointer {
         /// The alsa-lib function that returned the null.
         operation: Operation,
     },
@@ -198,7 +198,7 @@ pub enum Error {
     },
     /// The sequencer did not give a queue's real time.
     #[error("the sequencer gave no real time for the queue's status")]
-    NoQueueTime,
+    NoRealTime,
 }
 
 impl Error {

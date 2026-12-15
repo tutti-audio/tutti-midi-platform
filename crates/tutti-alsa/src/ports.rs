@@ -1,5 +1,5 @@
 //! A client's ports and their identity: what the sequencer calls things (an address, a
-//! port's capabilities and its kind), creating and subscribing a port, and walking the
+//! port's capabilities and its type), creating and subscribing a port, and walking the
 //! sequencer's clients and ports.
 
 use std::ffi::CStr;
@@ -256,9 +256,9 @@ impl BitOr for PortCaps {
 
 /// What a port is (`SND_SEQ_PORT_TYPE_*`), a set of flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PortKind(u32);
+pub struct PortType(u32);
 
-impl PortKind {
+impl PortType {
     /// A generic MIDI port (`SND_SEQ_PORT_TYPE_MIDI_GENERIC`).
     pub const MIDI_GENERIC: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GENERIC);
     /// A port owned by an application (`SND_SEQ_PORT_TYPE_APPLICATION`).
@@ -271,7 +271,7 @@ impl PortKind {
     }
 }
 
-impl BitOr for PortKind {
+impl BitOr for PortType {
     type Output = Self;
 
     fn bitor(self, other: Self) -> Self {
@@ -296,7 +296,7 @@ pub struct PortEntry {
     /// The client's UMP Endpoint, when the sequencer has one: a genuine UMP
     /// endpoint rather than a legacy client reached through the kernel's
     /// converter. The same record, shared, for every port of a client.
-    pub ump: Option<Arc<EndpointInfo>>,
+    pub endpoint: Option<Arc<EndpointInfo>>,
 }
 
 /// What [`Client::list_ports`] found.
@@ -304,11 +304,11 @@ pub struct PortEntry {
 pub struct Ports {
     /// The ports found, in the sequencer's order.
     pub ports: Vec<PortEntry>,
-    /// Why the walk is short, when it is: the first query that failed with
-    /// anything but `-ENOENT`, the end of a list (a client that exits mid-walk
-    /// answers `-ENXIO`), or an Endpoint query or a record that failed. A short
-    /// walk is not a look.
-    pub incomplete: Option<Error>,
+    /// The first error that stopped the listing early, when one did: a query
+    /// that failed with anything but `-ENOENT`, the end of a list (a client that
+    /// exits during the listing answers `-ENXIO`), or an Endpoint query or an
+    /// allocation that failed. `ports` is then missing some ports.
+    pub error: Option<Error>,
 }
 
 /// A C string alsa-lib owns, copied. `None` for NULL: "the library reported no
@@ -329,17 +329,19 @@ fn owned(ptr: *const c_char) -> Option<String> {
 }
 
 /// A `snd_seq_port_info_t`.
-pub(crate) struct PortRecord(NonNull<sys::snd_seq_port_info_t>);
+pub(crate) struct PortInfo(NonNull<sys::snd_seq_port_info_t>);
 
-impl PortRecord {
+impl PortInfo {
     pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_port_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_seq_port_info_malloc(&mut ptr) };
         check(rc, Operation::PortInfoMalloc)?;
-        NonNull::new(ptr).map(Self).ok_or(crate::Error::NoRecord {
-            operation: Operation::PortInfoMalloc,
-        })
+        NonNull::new(ptr)
+            .map(Self)
+            .ok_or(crate::Error::NullPointer {
+                operation: Operation::PortInfoMalloc,
+            })
     }
 
     pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_port_info_t {
@@ -347,7 +349,7 @@ impl PortRecord {
     }
 }
 
-impl Drop for PortRecord {
+impl Drop for PortInfo {
     fn drop(&mut self) {
         // SAFETY: allocated by `new` and freed here, once.
         unsafe { sys::snd_seq_port_info_free(self.0.as_ptr()) };
@@ -355,17 +357,19 @@ impl Drop for PortRecord {
 }
 
 /// A `snd_seq_client_info_t`.
-pub(crate) struct ClientRecord(NonNull<sys::snd_seq_client_info_t>);
+pub(crate) struct ClientInfo(NonNull<sys::snd_seq_client_info_t>);
 
-impl ClientRecord {
+impl ClientInfo {
     pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_client_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_seq_client_info_malloc(&mut ptr) };
         check(rc, Operation::ClientInfoMalloc)?;
-        NonNull::new(ptr).map(Self).ok_or(crate::Error::NoRecord {
-            operation: Operation::ClientInfoMalloc,
-        })
+        NonNull::new(ptr)
+            .map(Self)
+            .ok_or(crate::Error::NullPointer {
+                operation: Operation::ClientInfoMalloc,
+            })
     }
 
     pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_client_info_t {
@@ -373,7 +377,7 @@ impl ClientRecord {
     }
 }
 
-impl Drop for ClientRecord {
+impl Drop for ClientInfo {
     fn drop(&mut self) {
         // SAFETY: allocated by `new` and freed here, once.
         unsafe { sys::snd_seq_client_info_free(self.0.as_ptr()) };
@@ -390,12 +394,12 @@ impl Client {
     pub fn list_ports(&self) -> Ports {
         let mut out = Ports {
             ports: Vec::new(),
-            incomplete: None,
+            error: None,
         };
-        let (cinfo, pinfo) = match (ClientRecord::new(), PortRecord::new()) {
+        let (cinfo, pinfo) = match (ClientInfo::new(), PortInfo::new()) {
             (Ok(cinfo), Ok(pinfo)) => (cinfo, pinfo),
             (Err(error), _) | (_, Err(error)) => {
-                out.incomplete = Some(error);
+                out.error = Some(error);
                 return out;
             }
         };
@@ -442,9 +446,8 @@ impl Client {
                 };
                 let Some(address) = Address::from_ints(client, port) else {
                     // A port the sequencer lists with a number past its tables
-                    // is not offered, and the walk is marked incomplete.
-                    out.incomplete
-                        .get_or_insert(Error::NotAddress { client, port });
+                    // is not offered, and the listing records the error.
+                    out.error.get_or_insert(Error::NotAddress { client, port });
                     continue;
                 };
                 // SAFETY: as above; the name is copied before the record changes.
@@ -456,7 +459,7 @@ impl Client {
                         // Not knowing a port's Endpoint is not a legacy port: the
                         // client's ports are left out and the look is short.
                         Err(error) => {
-                            out.incomplete.get_or_insert(error);
+                            out.error.get_or_insert(error);
                             break;
                         }
                     }
@@ -466,24 +469,34 @@ impl Client {
                     client_name: client_name.clone(),
                     name,
                     caps: PortCaps::from_bits(caps),
-                    ump: ump.clone().flatten(),
+                    endpoint: ump.clone().flatten(),
                 });
             }
         }
         out
     }
 
-    /// Creates a port on this client with `caps` and `kind`, and returns its number.
+    /// Creates a port on this client with `caps` and `port_type`, and returns its number.
     ///
     /// # Errors
     ///
     /// `snd_seq_create_simple_port`'s code, or [`Error::Number`] for a number
     /// that is no port.
-    pub fn open_port(&self, name: &str, caps: PortCaps, kind: PortKind) -> Result<PortId, Error> {
+    pub fn open_port(
+        &self,
+        name: &str,
+        caps: PortCaps,
+        port_type: PortType,
+    ) -> Result<PortId, Error> {
         let cname = c_name(name)?;
         // SAFETY: `self.raw()` is open; `cname` outlives the call.
         let rc = unsafe {
-            sys::snd_seq_create_simple_port(self.raw(), cname.as_ptr(), caps.bits(), kind.bits())
+            sys::snd_seq_create_simple_port(
+                self.raw(),
+                cname.as_ptr(),
+                caps.bits(),
+                port_type.bits(),
+            )
         };
         let id = check(rc, Operation::CreateSimplePort)?;
         PortId::from_int(id).ok_or(Error::Number { what: "port", id })
@@ -534,7 +547,7 @@ impl Client {
         port: PortId,
         edit: impl FnOnce(*mut sys::snd_seq_port_info_t),
     ) -> Result<(), Error> {
-        let info = PortRecord::new()?;
+        let info = PortInfo::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record.
         let rc =
             unsafe { sys::snd_seq_get_port_info(self.raw(), i32::from(port.get()), info.as_ptr()) };
@@ -567,7 +580,7 @@ impl Ports {
         if rc != ENOENT
             && let Err(error) = check(rc, operation)
         {
-            self.incomplete.get_or_insert(error);
+            self.error.get_or_insert(error);
         }
     }
 }
@@ -652,8 +665,8 @@ mod tests {
         assert_eq!(PortCaps::WRITE.bits(), 0x02);
         assert_eq!(PortCaps::SUBS_READ.bits(), 0x20);
         assert_eq!(PortCaps::SUBS_WRITE.bits(), 0x40);
-        assert_eq!(PortKind::MIDI_GENERIC.bits(), 0x2);
-        assert_eq!(PortKind::APPLICATION.bits(), 1 << 20);
+        assert_eq!(PortType::MIDI_GENERIC.bits(), 0x2);
+        assert_eq!(PortType::APPLICATION.bits(), 1 << 20);
     }
 
     /// Reading from a port takes both the read and the subscribe-read bit, and

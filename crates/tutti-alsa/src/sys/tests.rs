@@ -15,7 +15,7 @@ fn a_default_event_is_entirely_zero() {
 /// A real-time stamp reads as its two words; a tick stamp, or none, reads as
 /// `None`.
 #[test]
-fn a_real_time_stamp_reads_from_the_time_blob() {
+fn a_real_time_timestamp_reads_from_the_time_blob() {
     let mut ev = snd_seq_ump_event_t::default();
     ev.time[..4].copy_from_slice(&7u32.to_ne_bytes());
     ev.time[4..].copy_from_slice(&500u32.to_ne_bytes());

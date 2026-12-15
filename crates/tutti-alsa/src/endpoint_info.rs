@@ -90,7 +90,7 @@ pub struct EndpointInfo {
     /// protocols and JR Timestamp directions it supports. Publishing writes the
     /// version, the static flag and the protocols and JR directions; the count is
     /// that of [`blocks`](Self::blocks).
-    pub offered: stream::EndpointInfo,
+    pub info: stream::EndpointInfo,
     /// The Endpoint's name, when it has one.
     pub name: Option<String>,
     /// Its Device Identity (M2-104 §7.1.3), when the record holds one: a record
@@ -125,20 +125,20 @@ pub struct FunctionBlockInfo {
 /// manufacturer's three System Exclusive id bytes first byte most significant,
 /// and a 16-bit family or model with the Notification's second byte (the most
 /// significant) in the high byte. The one mapping is [`Self::device`] and, where a
-/// record is published (`cfg(alsa_ump_create)`), its inverse `of`; the types stop
+/// record is published (`cfg(alsa_ump_create)`), its inverse `from_device`; the types stop
 /// here, at the C record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct IdentityWords {
+pub(crate) struct IdentityNumbers {
     pub(crate) manufacturer: u32,
     pub(crate) family: u16,
     pub(crate) model: u16,
     pub(crate) revision: [u8; 4],
 }
 
-impl IdentityWords {
+impl IdentityNumbers {
     #[cfg(alsa_ump_create)]
     /// The record's numbers for `device`.
-    pub(crate) fn of(device: &IdentityReply) -> Self {
+    pub(crate) fn from_device(device: &IdentityReply) -> Self {
         let [a, b, c] = device.manufacturer.to_bytes().map(U7::get);
         let pair = |[lsb, msb]: [U7; 2]| u16::from(msb.get()) << 8 | u16::from(lsb.get());
         Self {
@@ -249,7 +249,7 @@ impl BlockFields {
     ///
     /// [`Error::Reserved`] for a reserved field (the block number, direction,
     /// first Group, Group span, MIDI-CI version or MIDI 1.0 port), which the record cannot hold.
-    pub(crate) fn of(info: &Info) -> Result<Self, Error> {
+    pub(crate) fn from_info(info: &Info) -> Result<Self, Error> {
         let flags = match info.midi1 {
             None => 0,
             Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted)) => BLOCK_IS_MIDI1,
@@ -301,7 +301,7 @@ pub(crate) fn protocol_bits(protocol: MaybeReserved<Protocol>) -> Result<u32, Er
 }
 
 /// The Endpoint Info Notification a record's numbers are.
-fn offered_of(version: u32, flags: u32, num_blocks: u32, caps: u32) -> stream::EndpointInfo {
+fn endpoint_info_of(version: u32, flags: u32, num_blocks: u32, caps: u32) -> stream::EndpointInfo {
     // A count past the 32 blocks an Endpoint has is the most it can have.
     let count = byte(num_blocks.min(MAX_BLOCKS));
     stream::EndpointInfo {
@@ -325,8 +325,8 @@ pub(crate) fn version_word(version: UmpVersion) -> u32 {
 
 #[cfg(alsa_ump_create)]
 /// The record's flags: whether the Endpoint's blocks are static.
-pub(crate) fn endpoint_flags(offered: &stream::EndpointInfo) -> u32 {
-    if offered.static_function_blocks {
+pub(crate) fn endpoint_flags(info: &stream::EndpointInfo) -> u32 {
+    if info.static_function_blocks {
         EP_STATIC_BLOCKS
     } else {
         0
@@ -336,13 +336,13 @@ pub(crate) fn endpoint_flags(offered: &stream::EndpointInfo) -> u32 {
 #[cfg(alsa_ump_create)]
 /// The protocols and JR Timestamp directions an Endpoint Info Notification
 /// offers, as the record's bits.
-pub(crate) fn offered_bits(offered: &stream::EndpointInfo) -> u32 {
-    let protocols = |protocol| offered.protocols.is_some_and(|set| set.contains(protocol));
+pub(crate) fn protocol_caps_bits(info: &stream::EndpointInfo) -> u32 {
+    let protocols = |protocol| info.protocols.is_some_and(|set| set.contains(protocol));
     [
         (protocols(Protocol::Midi1), PROTO_MIDI1),
         (protocols(Protocol::Midi2), PROTO_MIDI2),
-        (offered.rx_jr, PROTO_JRTS_RX),
-        (offered.tx_jr, PROTO_JRTS_TX),
+        (info.rx_jr, PROTO_JRTS_RX),
+        (info.tx_jr, PROTO_JRTS_TX),
     ]
     .into_iter()
     .filter(|&(set, _)| set)
@@ -378,17 +378,19 @@ fn name(ptr: *const c_char) -> Option<String> {
 }
 
 /// A `snd_ump_block_info_t`.
-pub(crate) struct BlockRecord(NonNull<sys::snd_ump_block_info_t>);
+pub(crate) struct UmpBlockInfo(NonNull<sys::snd_ump_block_info_t>);
 
-impl BlockRecord {
+impl UmpBlockInfo {
     pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_ump_block_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_ump_block_info_malloc(&mut ptr) };
         check(rc, Operation::UmpBlockInfoMalloc)?;
-        NonNull::new(ptr).map(Self).ok_or(crate::Error::NoRecord {
-            operation: Operation::UmpBlockInfoMalloc,
-        })
+        NonNull::new(ptr)
+            .map(Self)
+            .ok_or(crate::Error::NullPointer {
+                operation: Operation::UmpBlockInfoMalloc,
+            })
     }
 
     pub(crate) fn as_ptr(&self) -> *mut sys::snd_ump_block_info_t {
@@ -396,7 +398,7 @@ impl BlockRecord {
     }
 }
 
-impl Drop for BlockRecord {
+impl Drop for UmpBlockInfo {
     fn drop(&mut self) {
         // SAFETY: allocated by `new` and freed here, once.
         unsafe { sys::snd_ump_block_info_free(self.0.as_ptr()) };
@@ -404,17 +406,19 @@ impl Drop for BlockRecord {
 }
 
 /// A `snd_ump_endpoint_info_t`.
-pub(crate) struct EndpointRecord(NonNull<sys::snd_ump_endpoint_info_t>);
+pub(crate) struct UmpEndpointInfo(NonNull<sys::snd_ump_endpoint_info_t>);
 
-impl EndpointRecord {
+impl UmpEndpointInfo {
     pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_ump_endpoint_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
         let rc = unsafe { sys::snd_ump_endpoint_info_malloc(&mut ptr) };
         check(rc, Operation::UmpEndpointInfoMalloc)?;
-        NonNull::new(ptr).map(Self).ok_or(crate::Error::NoRecord {
-            operation: Operation::UmpEndpointInfoMalloc,
-        })
+        NonNull::new(ptr)
+            .map(Self)
+            .ok_or(crate::Error::NullPointer {
+                operation: Operation::UmpEndpointInfoMalloc,
+            })
     }
 
     pub(crate) fn as_ptr(&self) -> *mut sys::snd_ump_endpoint_info_t {
@@ -422,7 +426,7 @@ impl EndpointRecord {
     }
 }
 
-impl Drop for EndpointRecord {
+impl Drop for UmpEndpointInfo {
     fn drop(&mut self) {
         // SAFETY: allocated by `new` and freed here, once.
         unsafe { sys::snd_ump_endpoint_info_free(self.0.as_ptr()) };
@@ -439,7 +443,7 @@ impl Client {
     /// The code of a query that failed for any other reason than the Endpoint
     /// being absent.
     pub fn endpoint_info(&self, client: ClientId) -> Result<Option<EndpointInfo>, Error> {
-        let info = EndpointRecord::new()?;
+        let info = UmpEndpointInfo::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
         let rc = unsafe {
@@ -474,7 +478,7 @@ impl Client {
             let revision = sys::snd_ump_endpoint_info_get_sw_revision(ptr);
             let product_id = sys::snd_ump_endpoint_info_get_product_id(ptr);
             (
-                IdentityWords {
+                IdentityNumbers {
                     manufacturer: sys::snd_ump_endpoint_info_get_manufacturer_id(ptr),
                     // The kernel's family and model are 16-bit (`unsigned short`
                     // in asound.h), so the conversion always holds; `device()`
@@ -495,7 +499,7 @@ impl Client {
         }
         Ok(Some(EndpointInfo {
             protocol: protocol_of(protocol),
-            offered: offered_of(version, flags, count, caps),
+            info: endpoint_info_of(version, flags, count, caps),
             name: ep_name,
             device: words.device(),
             instance: instance
@@ -512,7 +516,7 @@ impl Client {
         client: ClientId,
         id: u32,
     ) -> Result<Option<FunctionBlockInfo>, Error> {
-        let info = BlockRecord::new()?;
+        let info = UmpBlockInfo::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
         let rc = unsafe {
@@ -613,14 +617,14 @@ mod tests {
     /// identity can be read from is `None`, never a default.
     #[test]
     fn the_identity_words_read_as_the_identity_and_refuse_what_the_spec_cannot_hold() {
-        let words = IdentityWords {
+        let words = IdentityNumbers {
             manufacturer: 0x00_21_09,
             family: 0x2211,
             model: 0x4433,
             revision: [0x55, 0x66, 0x77, 0x7F],
         };
         assert_eq!(words.device(), Some(identity()));
-        let one_byte = IdentityWords {
+        let one_byte = IdentityNumbers {
             manufacturer: 0x7D_00_00,
             ..words
         };
@@ -632,12 +636,12 @@ mod tests {
             })
         );
         // The kernel's zero manufacturer before a device answers.
-        let unset = IdentityWords {
+        let unset = IdentityNumbers {
             manufacturer: 0,
             ..words
         };
         assert_eq!(unset.device(), None);
-        let wide = |edit: fn(&mut IdentityWords)| {
+        let wide = |edit: fn(&mut IdentityNumbers)| {
             let mut w = words;
             edit(&mut w);
             w.device()
@@ -744,13 +748,13 @@ mod tests {
             protocol_of(PROTO_MIDI1 | PROTO_MIDI2),
             MaybeReserved::Reserved(r) if r.get() == 3
         ));
-        let offered = offered_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX);
-        assert_eq!(offered.version, UmpVersion::V1_1);
-        assert!(offered.static_function_blocks);
-        assert_eq!(offered.protocols, Some(Protocols::Midi2));
-        assert!(offered.rx_jr && !offered.tx_jr);
+        let info = endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX);
+        assert_eq!(info.version, UmpVersion::V1_1);
+        assert!(info.static_function_blocks);
+        assert_eq!(info.protocols, Some(Protocols::Midi2));
+        assert!(info.rx_jr && !info.tx_jr);
         assert_eq!(
-            offered_of(0, 0, 40, 0).number_of_function_blocks,
+            endpoint_info_of(0, 0, 40, 0).number_of_function_blocks,
             MaybeReserved::Value(Count::new(32).unwrap())
         );
     }
@@ -780,7 +784,7 @@ mod tests {
     #[cfg(alsa_ump_create)]
     #[test]
     fn the_identity_words_are_the_notification_bytes_in_wire_order() {
-        let words = IdentityWords::of(&identity());
+        let words = IdentityNumbers::from_device(&identity());
         assert_eq!(words.manufacturer, 0x00_21_09);
         assert_eq!(words.family, 0x2211);
         assert_eq!(words.model, 0x4433);
@@ -790,9 +794,12 @@ mod tests {
             manufacturer: ManufacturerId::NON_COMMERCIAL,
             ..identity()
         };
-        assert_eq!(IdentityWords::of(&one).manufacturer, 0x7D_00_00);
-        assert_eq!(IdentityWords::of(&identity()).device(), Some(identity()));
-        assert_eq!(IdentityWords::of(&one).device(), Some(one));
+        assert_eq!(IdentityNumbers::from_device(&one).manufacturer, 0x7D_00_00);
+        assert_eq!(
+            IdentityNumbers::from_device(&identity()).device(),
+            Some(identity())
+        );
+        assert_eq!(IdentityNumbers::from_device(&one).device(), Some(one));
     }
 
     /// The numbers that record a Function Block Info are the record's, and
@@ -802,7 +809,7 @@ mod tests {
     fn the_numbers_that_record_an_info_read_back_without_loss() {
         for flags in [0, BLOCK_IS_MIDI1, BLOCK_IS_MIDI1 | BLOCK_IS_LOWSPEED] {
             let record = BlockFields { flags, ..fields() };
-            assert_eq!(BlockFields::of(&record.info()).unwrap(), record);
+            assert_eq!(BlockFields::from_info(&record.info()).unwrap(), record);
         }
     }
 
@@ -814,7 +821,7 @@ mod tests {
         let refused = |edit: fn(&mut BlockFields)| {
             let mut record = fields();
             edit(&mut record);
-            BlockFields::of(&record.info())
+            BlockFields::from_info(&record.info())
         };
         assert!(matches!(
             refused(|r| r.id = 40),
@@ -838,7 +845,7 @@ mod tests {
             ..fields().info()
         };
         assert!(matches!(
-            BlockFields::of(&reserved_port),
+            BlockFields::from_info(&reserved_port),
             Err(Error::Reserved { .. })
         ));
         assert!(matches!(
@@ -852,16 +859,16 @@ mod tests {
     #[cfg(alsa_ump_create)]
     #[test]
     fn the_offered_numbers_survive_a_publish_and_a_read() {
-        let offered = offered_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX);
-        assert_eq!(offered_bits(&offered), PROTO_MIDI2 | PROTO_JRTS_RX);
-        let back = offered_of(
-            version_word(offered.version),
-            endpoint_flags(&offered),
+        let info = endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX);
+        assert_eq!(protocol_caps_bits(&info), PROTO_MIDI2 | PROTO_JRTS_RX);
+        let back = endpoint_info_of(
+            version_word(info.version),
+            endpoint_flags(&info),
             2,
-            offered_bits(&offered),
+            protocol_caps_bits(&info),
         );
-        assert_eq!(back.version, offered.version);
-        assert_eq!(back.protocols, offered.protocols);
+        assert_eq!(back.version, info.version);
+        assert_eq!(back.protocols, info.protocols);
         assert!(back.static_function_blocks);
         assert_eq!(
             protocol_bits(protocol_of(PROTO_MIDI2)).unwrap(),

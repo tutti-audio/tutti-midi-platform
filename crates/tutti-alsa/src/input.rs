@@ -25,13 +25,13 @@ pub enum Event {
     Ump {
         /// The message: the words its type takes from the event's fixed field.
         ump: Ump,
-        /// When the port stamped the event, as the time since its queue
-        /// started; `None` when the port is not stamping.
-        stamp: Option<Duration>,
+        /// When the port timestamped the event, as the time since its queue
+        /// started; `None` when the port is not timestamping.
+        timestamp: Option<Duration>,
     },
     /// What the system announce port says.
     Notification(Notification),
-    /// Any other event: the sequencer's own notice (a port subscribed to, an
+    /// Any other event: the sequencer's own event (a port subscribed to, an
     /// Endpoint changed). Its words are not a message and are not given.
     Other,
 }
@@ -45,7 +45,7 @@ impl Event {
             if let Ok(ump) = Ump::from_words(&ev.ump) {
                 return Self::Ump {
                     ump,
-                    stamp: ev
+                    timestamp: ev
                         .real_time()
                         .map(|t| Duration::new(u64::from(t.tv_sec), t.tv_nsec)),
                 };
@@ -133,10 +133,10 @@ mod tests {
         );
     }
 
-    /// Any other event (a note, say) is a notice, whatever its first word
-    /// holds, and a notice carries no words to read as music.
+    /// Any other event (a note, say) is `Other`, whatever its first word
+    /// holds, and `Other` carries no words to read as music.
     #[test]
-    fn another_event_is_a_notice_never_a_message() {
+    fn another_event_is_other_never_a_message() {
         assert_eq!(event(sys::SND_SEQ_EVENT_NOTEON, 130, 9), Event::Other);
         assert_eq!(event(66, 130, 9), Event::Other);
         // An announcement whose bytes are no client or port says nothing.
@@ -151,10 +151,10 @@ mod tests {
         }
     }
 
-    /// A UMP packet event carries its message, and the stamp is its real time as
-    /// a duration, none when the flags say the stamp is a tick.
+    /// A UMP packet event carries its message, and the timestamp is its real time as
+    /// a duration, none when the flags say the timestamp is a tick.
     #[test]
-    fn a_ump_event_carries_its_words_and_real_time_stamp() {
+    fn a_ump_event_carries_its_words_and_real_time_timestamp() {
         let mut ev = sys::snd_seq_ump_event_t {
             type_: sys::SND_SEQ_EVENT_UMP_PACKET,
             ump: [0x2090_4040, 0, 0, 0],
@@ -163,15 +163,18 @@ mod tests {
         ev.time[..4].copy_from_slice(&3u32.to_ne_bytes());
         ev.time[4..].copy_from_slice(&500u32.to_ne_bytes());
         ev.flags = sys::SND_SEQ_TIME_STAMP_REAL;
-        let Event::Ump { ump, stamp } = Event::from_event(&ev) else {
+        let Event::Ump { ump, timestamp } = Event::from_event(&ev) else {
             panic!("a UMP packet event is a message");
         };
         assert_eq!(ump, Ump::masked([0x2090_4040, 0, 0, 0]));
-        assert_eq!(stamp, Some(Duration::new(3, 500)));
+        assert_eq!(timestamp, Some(Duration::new(3, 500)));
         ev.flags = 0;
         assert!(matches!(
             Event::from_event(&ev),
-            Event::Ump { stamp: None, .. }
+            Event::Ump {
+                timestamp: None,
+                ..
+            }
         ));
     }
 

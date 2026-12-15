@@ -28,8 +28,8 @@ use tutti_midi1::data_format::system_exclusive;
 /// duration, a 14 bit controller, a 14 bit RPN or NRPN) are what alsa-lib delivers, under its
 /// names; any other event is [`Other`](Self::Other).
 ///
-/// `at` is the stamp the port gave the event ([`Client::stamp_port`](crate::Client::stamp_port)),
-/// as the time since its queue started; `None` when the port is not stamping.
+/// `at` is the timestamp the port gave the event ([`Client::set_port_timestamping`](crate::Client::set_port_timestamping)),
+/// as the time since its queue started; `None` when the port is not timestamping.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegacyEvent {
     /// A channel voice message: `SND_SEQ_EVENT_NOTEON`, `NOTEOFF`, `KEYPRESS`, `CONTROLLER`,
@@ -39,7 +39,7 @@ pub enum LegacyEvent {
         channel: MidiChannel,
         /// The message.
         message: channel_voice::Message,
-        /// The port's stamp.
+        /// The port's timestamp.
         at: Option<Duration>,
     },
     /// A system common or real time message: `SND_SEQ_EVENT_QFRAME`, `SONGPOS`, `SONGSEL`,
@@ -47,7 +47,7 @@ pub enum LegacyEvent {
     System {
         /// The message.
         message: system::Message,
-        /// The port's stamp.
+        /// The port's timestamp.
         at: Option<Duration>,
     },
     /// `SND_SEQ_EVENT_SYSEX`: the bytes alsa-lib delivered, `0xF0` first and `0xF7` last. A
@@ -56,7 +56,7 @@ pub enum LegacyEvent {
     SysEx {
         /// The bytes.
         bytes: Vec<u8>,
-        /// The port's stamp.
+        /// The port's timestamp.
         at: Option<Duration>,
     },
     /// `SND_SEQ_EVENT_NOTE`: a note on and off with a duration (`snd_seq_ev_note_t`).
@@ -72,7 +72,7 @@ pub enum LegacyEvent {
         /// The duration until the note-off, in the unit of the queue that schedules it
         /// (`duration`).
         duration: u32,
-        /// The port's stamp.
+        /// The port's timestamp.
         at: Option<Duration>,
     },
     /// `SND_SEQ_EVENT_CONTROL14`: a 14 bit controller value (`snd_seq_ev_ctrl_t`).
@@ -83,7 +83,7 @@ pub enum LegacyEvent {
         controller: ControllerNumber,
         /// The 14 bit value.
         value: U14,
-        /// The port's stamp.
+        /// The port's timestamp.
         at: Option<Duration>,
     },
     /// `SND_SEQ_EVENT_NONREGPARAM`: a 14 bit NRPN (`snd_seq_ev_ctrl_t`).
@@ -94,7 +94,7 @@ pub enum LegacyEvent {
         parameter: U14,
         /// The 14 bit value.
         value: U14,
-        /// The port's stamp.
+        /// The port's timestamp.
         at: Option<Duration>,
     },
     /// `SND_SEQ_EVENT_REGPARAM`: a 14 bit RPN (`snd_seq_ev_ctrl_t`).
@@ -105,12 +105,12 @@ pub enum LegacyEvent {
         parameter: U14,
         /// The 14 bit value.
         value: U14,
-        /// The port's stamp.
+        /// The port's timestamp.
         at: Option<Duration>,
     },
     /// What the system announce port says.
     Notification(Notification),
-    /// Any other event: a queue control, an SMF meta event, a subscription notice, or one whose
+    /// Any other event: a queue control, an SMF meta event, a subscription event, or one whose
     /// fields are outside what its message holds. Its data is not given.
     Other,
 }
@@ -916,9 +916,9 @@ mod tests {
         assert_eq!(decoded(&fixed), LegacyEvent::Other);
     }
 
-    /// A field a message cannot hold makes the event a notice, never a clamped message.
+    /// A field a message cannot hold makes the event `Other`, never a clamped message.
     #[test]
-    fn a_field_out_of_range_is_a_notice() {
+    fn a_field_out_of_range_is_other() {
         assert_eq!(
             decoded(&note_event(sys::SND_SEQ_EVENT_NOTEON, 16, 60, 100)),
             LegacyEvent::Other
@@ -950,9 +950,9 @@ mod tests {
     }
 
     /// A queue control or an SMF event is no MIDI 1.0 message: `TICK`, `TEMPO` and `TIMESIGN`
-    /// are notices.
+    /// are `Other`.
     #[test]
-    fn an_event_that_is_no_midi_1_message_is_a_notice() {
+    fn an_event_that_is_no_midi_1_message_is_other() {
         for kind in [23, 24, 35, 37] {
             let mut ev = blank_event();
             ev.type_ = kind;
@@ -960,10 +960,10 @@ mod tests {
         }
     }
 
-    /// The stamp is the event's real time, none when the flags say it is a tick; an announce
+    /// The timestamp is the event's real time, none when the flags say it is a tick; an announce
     /// event names the address it is about.
     #[test]
-    fn the_stamp_and_the_announcements_are_read() {
+    fn the_timestamp_and_the_announcements_are_read() {
         let mut ev = note_event(sys::SND_SEQ_EVENT_NOTEON, 0, 60, 1);
         ev.time[..4].copy_from_slice(&3u32.to_ne_bytes());
         ev.time[4..].copy_from_slice(&500u32.to_ne_bytes());

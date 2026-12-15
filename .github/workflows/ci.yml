@@ -106,6 +106,26 @@ jobs:
           key: loom
       - run: cargo test -p tutti-winmm --release --lib loom_model --locked
 
+  # The three crates that are empty on Linux are checked for the API of their own target: the
+  # release job's semver check runs on Linux and would compare empty crates, so release-plz skips
+  # them. A breaking change is allowed (release-plz bumps the version for it), so this job
+  # reports one and is not part of `result`. rustdoc's JSON builds for these targets from Linux.
+  semver:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - run: cargo semver-checks -p tutti-core-midi --target aarch64-apple-darwin --baseline-rev origin/main
+      - run: cargo semver-checks -p tutti-winmm -p tutti-midi-services --target x86_64-pc-windows-msvc --baseline-rev origin/main
+
   # Licences, advisories, bans and sources of the dependency tree, from deny.toml.
   deny:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 # release-plz opens a release PR that bumps the versions and changelogs of the
-# crates that changed, checks each bump with cargo-semver-checks, and publishes
+# crates that changed, checks each bump with cargo-semver-checks (except the three crates below), and publishes
 # the crates in dependency order once that PR merges.
 #
 # Order: the crates depend on the specification crates of tutti-midi-spec and on tutti-rt, git
@@ -9,3 +9,18 @@
 changelog_update = true
 semver_check = true
 git_release_enable = true
+
+# The release runner is Linux, where these crates are empty, so the check would compare an empty
+# crate with an empty crate. CI's `semver` job runs `cargo semver-checks` for each of their targets
+# instead.
+[[package]]
+name = "tutti-core-midi"
+semver_check = false
+
+[[package]]
+name = "tutti-winmm"
+semver_check = false
+
+[[package]]
+name = "tutti-midi-services"
+semver_check = false

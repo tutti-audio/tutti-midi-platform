@@ -139,7 +139,7 @@ pub use error::{Error, Operation};
 #[cfg(target_os = "macos")]
 pub use input::{Input, Message};
 #[cfg(target_os = "macos")]
-pub use notification::Notification;
+pub use notification::{Notification, Object, ObjectAddRemove, ObjectPropertyChange, ObjectType};
 #[cfg(target_os = "macos")]
 pub use output::{Output, flush_all_output};
 #[cfg(target_os = "macos")]
@@ -179,6 +179,7 @@ mod tests {
         send_sync::<EndpointInfo>();
         send_sync::<FunctionBlockInfo>();
         send_sync::<Notification>();
+        send_sync::<ObjectType>();
         send_sync::<Operation>();
         send_sync::<Error>();
     }

@@ -177,7 +177,7 @@ fn listed(id: &str) -> EndpointInfo {
 /// §7.1.8, §7.1.6.2): the endpoint is in the Protocol it was created in, its
 /// blocks are static and counted, and each block's Groups, direction, UI hint,
 /// MIDI 1.0 port field and SysEx 8 streams are the ones given. The endpoint
-/// carries the Device Identity and Product Instance Id it was created with
+/// carries the name, Device Identity and Product Instance Id it was created with
 /// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 characters.
 pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
@@ -186,6 +186,12 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
         return;
     };
     let ours = listed(&id);
+    assert!(
+        ours.name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("tutti-core-midi-test-endpoint")),
+        "the endpoint reads the name it was created with"
+    );
     assert_eq!(ours.protocol, MaybeReserved::Value(Protocol::Midi2));
     assert!(
         ours.protocols

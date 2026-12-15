@@ -156,8 +156,9 @@ pub struct EndpointInfo {
     /// The Function Blocks it declares, in the service's order.
     pub blocks: Vec<FunctionBlockInfo>,
     /// The device identity the endpoint declared (its Device Identity Notification, M2-104
-    /// §7.1.3). `None` when the service holds none or one that is not a valid Identity Reply:
-    /// a manufacturer id that is none (`00 00 00`) or a byte above 7 bits.
+    /// §7.1.3). `None` when the endpoint declares none (the service holds no identity for a
+    /// diagnostic loopback endpoint) or one that is not a valid Identity Reply: a manufacturer
+    /// id that is none (`00 00 00`) or a byte above 7 bits.
     pub identity: Option<IdentityReply>,
     /// The Product Instance Id the endpoint declared (M2-104 §7.1.5). `None` when the
     /// service's text is not one: it holds a byte outside printable ASCII or is longer than 42

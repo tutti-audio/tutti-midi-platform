@@ -162,15 +162,15 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
         &call!(Operation::ProductInstanceId, declared, ProductInstanceId() -> HSTRING)?
             .to_string_lossy(),
     );
+    // An endpoint that declares no identity has none: the service answers with no object.
     let identity = call!(
         Operation::GetDeclaredDeviceIdentity,
         *information,
         GetDeclaredDeviceIdentity() -> Option<MidiDeclaredDeviceIdentity>
     )?
-    .ok_or(Error::Refused {
-        operation: Operation::GetDeclaredDeviceIdentity,
-    })?;
-    let identity = device_identity(&platform_identity(&identity)?);
+    .map(|identity| platform_identity(&identity))
+    .transpose()?
+    .and_then(|identity| device_identity(&identity));
     let list = call!(
         Operation::GetDeclaredFunctionBlocks,
         *information,
@@ -188,25 +188,26 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
             platform_block(&block).map(|block| function_block(&block))
         })
         .collect::<Result<_, _>>()?;
-    let terminal_blocks = call!(
+    // An endpoint with no Group Terminal Blocks, which only USB devices have, may answer with
+    // no list.
+    let group_terminal_blocks = match call!(
         Operation::GetGroupTerminalBlocks,
         *information,
         GetGroupTerminalBlocks() -> Option<IVectorView<MidiGroupTerminalBlock>>
-    )?
-    .ok_or(Error::Refused {
-        operation: Operation::GetGroupTerminalBlocks,
-    })?;
-    let count = terminal_blocks
-        .Size()
-        .map_err(call_error(Operation::VectorViewSize))?;
-    let group_terminal_blocks = (0..count)
-        .map(|index| {
-            let block = terminal_blocks
-                .GetAt(index)
-                .map_err(call_error(Operation::VectorViewGetAt))?;
-            platform_terminal_block(&block).map(|block| group_terminal_block(&block))
-        })
-        .collect::<Result<_, _>>()?;
+    )? {
+        Some(list) => {
+            let count = list.Size().map_err(call_error(Operation::VectorViewSize))?;
+            (0..count)
+                .map(|index| {
+                    let block = list
+                        .GetAt(index)
+                        .map_err(call_error(Operation::VectorViewGetAt))?;
+                    platform_terminal_block(&block).map(|block| group_terminal_block(&block))
+                })
+                .collect::<Result<_, _>>()?
+        }
+        None => Vec::new(),
+    };
     let stream = call!(
         Operation::GetDeclaredStreamConfiguration,
         *information,

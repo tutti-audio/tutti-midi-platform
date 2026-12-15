@@ -62,10 +62,18 @@ enum Token {
 }
 
 impl EndpointDeviceWatcher {
-    /// Starts reporting changes to the standard endpoints and the diagnostic loopback pair. `on_change`
-    /// receives each change on a thread of the service, one at a time; a panic out of it is
-    /// contained at the handler's `extern` boundary and ends the delivery
-    /// ([`panicked`](Self::panicked)).
+    /// Starts reporting changes to the standard endpoints and the diagnostic loopback pair.
+    /// `on_change` receives each change on a thread the API owns, not the caller's, one at a
+    /// time: the watcher raises its events and waits for the handler, which may be a different
+    /// thread from one call to the next. Microsoft's rules for the handler:
+    ///
+    /// - Do not do slow work in it.
+    /// - Do not create or remove virtual devices, loopbacks or network connections in it, and
+    ///   do not change properties in a way that causes more Plug and Play events.
+    /// - If unsure, pass the data to a worker thread and return from the handler quickly.
+    ///
+    /// A panic out of it is contained at the handler's `extern` boundary and ends the
+    /// delivery ([`panicked`](Self::panicked)).
     /// A change that cannot be read, and the watcher stopping on its own
     /// (`Error::WatcherStopped`), is the `Err` it receives in its place: the list it is
     /// keeping is then out of date.
@@ -73,7 +81,7 @@ impl EndpointDeviceWatcher {
     /// The service reports every endpoint already present as an `Added` first.
     ///
     /// `on_change` is dropped when the service releases the last reference to its handlers,
-    /// which can be on a thread of the service after the watcher is dropped, so its `Drop`
+    /// which can be on a thread of the API after the watcher is dropped, so its `Drop`
     /// must not panic.
     ///
     /// # Errors

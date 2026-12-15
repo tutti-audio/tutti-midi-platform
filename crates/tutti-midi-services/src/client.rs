@@ -89,11 +89,21 @@ impl Session {
     /// service's clock (see [`timestamp_frequency`](Self::timestamp_frequency)), and the message. A
     /// message the service delivered that cannot be read is the `Err` it receives in its
     /// place (`Error::Os` for a failed read, `Error::NotAMessage` for a word count that is
-    /// not a whole message), so a caller counts each drop. It runs on a thread of the
-    /// service, one message at a time; a panic out of it is contained at the handler's
-    /// `extern` boundary and ends the delivery ([`Connection::panicked`]). `on_message` is dropped on
-    /// whichever thread releases the service's handler last, which is a thread of the
-    /// service when the connection closes while a message is delivered.
+    /// not a whole message), so a caller counts each drop.
+    ///
+    /// `on_message` runs on the thread the API gives the connection, not the caller's, one
+    /// message at a time: the connection waits for it to finish before it hands over the next
+    /// message. Microsoft's two rules for the handler:
+    ///
+    /// - Keep it fast. A handler that cannot keep up lets the incoming message queue fill,
+    ///   which causes errors, and a device can send a lot of messages in a very short time.
+    /// - For slow work on incoming messages, copy them to your own queue and process them on
+    ///   another thread.
+    ///
+    /// A panic out of it is contained at the handler's `extern` boundary and ends the
+    /// delivery ([`Connection::panicked`]). `on_message` is dropped on whichever thread
+    /// releases the API's handler last, which can be the connection's own thread when the
+    /// connection closes while a message is delivered.
     ///
     /// # Errors
     ///

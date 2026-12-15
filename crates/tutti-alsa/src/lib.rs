@@ -57,8 +57,8 @@
 //! )?;
 //! println!("listening on port {}", port.get());
 //! while let Some(event) = client.read_event()? {
-//!     if let Event::Ump { ump, timestamp } = event {
-//!         println!("{timestamp:?} {ump:?}");
+//!     if let Event::Ump { ump, timestamp, source, .. } = event {
+//!         println!("{source} {timestamp:?} {ump:?}");
 //!     }
 //! }
 //! # Ok(())

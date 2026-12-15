@@ -30,6 +30,8 @@
 //!   buffer done; a worker thread gives the buffer back to winmm, because
 //!   `midiInAddBuffer` is not one of the calls a `MIDIINPROC` may make.
 
+use std::time::Duration;
+
 use tutti_midi1::data_format::parse_exact;
 use tutti_midi1::{Message, MidiChannel, channel_voice, system};
 
@@ -52,8 +54,117 @@ pub(crate) fn unpack(packed: u32) -> Option<Short> {
     }
 }
 
+/// What winmm delivered, with its timestamp.
+///
+/// The timestamp is a `DWORD` of milliseconds that wraps after 49.7 days. A
+/// message that follows the one before it by more than 49.7 days aliases: its
+/// `at` is short by a whole number of wraps, because a wrap is not seen. A
+/// timestamp up to ten seconds before the last (a SysEx buffer that finishes
+/// after a short message that came later) keeps the time where it was.
+#[cfg_attr(
+    not(windows),
+    expect(
+        unreachable_pub,
+        dead_code,
+        reason = "exported and constructed by the callback on Windows; other targets build it for the tests"
+    )
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event<'a> {
+    /// A channel voice short message (`MIM_DATA`). Running status is already
+    /// expanded.
+    ChannelVoice {
+        /// The channel.
+        channel: MidiChannel,
+        /// The message.
+        message: channel_voice::Message,
+        /// The time since the input started.
+        at: Duration,
+    },
+    /// A system common or real time short message (`MIM_DATA`). A status that is
+    /// not a message is an [`Event::Error`].
+    System {
+        /// The message.
+        message: system::Message,
+        /// The time since the input started.
+        at: Duration,
+    },
+    /// A short message the driver reports invalid (`MIM_ERROR`: "an invalid MIDI
+    /// message is received"), as winmm gives it: the packed `DWORD`, status byte
+    /// first, low byte first. A `MIM_DATA` word that is not a message (a stray data
+    /// byte, or a SysEx status, which winmm sends as a buffer) is delivered the
+    /// same way: both are a short message that is not valid, and a handler that
+    /// logs or counts one reads them alike.
+    Error {
+        /// The invalid message.
+        message: u32,
+        /// The time since the input started.
+        at: Duration,
+    },
+    /// Bytes of a System Exclusive message (`MIM_LONGDATA`): a message that
+    /// fills a buffer continues in the next event, with no `0xF7` between.
+    Long {
+        /// The bytes winmm recorded, valid for the call only.
+        data: &'a [u8],
+        /// The time since the input started.
+        at: Duration,
+    },
+    /// An invalid or incomplete System Exclusive message (`MIM_LONGERROR`): the bytes
+    /// winmm recorded of it, which may be none.
+    LongError {
+        /// The bytes winmm recorded, valid for the call only.
+        data: &'a [u8],
+        /// The time since the input started.
+        at: Duration,
+    },
+    /// The driver closed the port (`MIM_CLOSE`): the device was removed, or
+    /// the driver was stopped. Nothing is delivered after it. WaitForCallbacks or
+    /// dropping the input then makes no call on the handle, which may be reused,
+    /// and leaks its state (the buffers and the handler) for the life of the
+    /// process, because the driver may still hold them: once per unplug of an
+    /// open port. Not sent for the close that [`Input::close`] or a drop makes.
+    Closed,
+}
+
+/// The event of a `MIM_DATA` word `packed` at `at`: its message, or [`Event::Error`]
+/// when the word is not one.
+pub(crate) fn data_event(packed: u32, at: Duration) -> Event<'static> {
+    match unpack(packed) {
+        Some(Short::ChannelVoice(channel, message)) => Event::ChannelVoice {
+            channel,
+            message,
+            at,
+        },
+        Some(Short::System(message)) => Event::System { message, at },
+        None => error_event(packed, at),
+    }
+}
+
+/// The event of a `MIM_ERROR` word `packed` at `at`.
+pub(crate) fn error_event(packed: u32, at: Duration) -> Event<'static> {
+    Event::Error {
+        message: packed,
+        at,
+    }
+}
+
+/// The event of a `MIM_LONGDATA` buffer, or of a `MIM_LONGERROR` one when `error`.
+pub(crate) fn long_event(data: &[u8], error: bool, at: Duration) -> Event<'_> {
+    if error {
+        Event::LongError { data, at }
+    } else {
+        Event::Long { data, at }
+    }
+}
+
+/// Whether a buffer with `recorded` bytes is an event: a `MIM_LONGERROR` one always
+/// is, a `MIM_LONGDATA` one when it holds bytes.
+pub(crate) fn long_is_event(error: bool, recorded: usize) -> bool {
+    error || recorded > 0
+}
+
 #[cfg(windows)]
-pub use call::{Event, Input};
+pub use call::Input;
 
 #[cfg(windows)]
 mod call {
@@ -70,12 +181,11 @@ mod call {
         midiInPrepareHeader, midiInReset, midiInStart, midiInUnprepareHeader,
     };
     use windows_sys::Win32::Media::{
-        MM_MIM_CLOSE, MM_MIM_DATA, MM_MIM_LONGDATA, MM_MIM_LONGERROR, MMSYSERR_INVALHANDLE,
+        MM_MIM_CLOSE, MM_MIM_DATA, MM_MIM_ERROR, MM_MIM_LONGDATA, MM_MIM_LONGERROR,
+        MMSYSERR_INVALHANDLE,
     };
 
-    use tutti_midi1::{MidiChannel, channel_voice, system};
-
-    use super::{Short, unpack};
+    use super::{Event, data_event, error_event, long_event, long_is_event};
     use crate::clock::Timestamps;
     use crate::error::{Error, Operation, check, last_os};
     use crate::lifetime::{
@@ -117,50 +227,6 @@ mod call {
         fn drop(&mut self) {
             INSIDE_CALLBACK_OF.with(|inside| inside.set(0));
         }
-    }
-
-    /// What winmm delivered, with its timestamp.
-    ///
-    /// The timestamp is a `DWORD` of milliseconds that wraps after 49.7 days. A
-    /// message that follows the one before it by more than 49.7 days aliases: its
-    /// `at` is short by a whole number of wraps, because a wrap is not seen. A
-    /// timestamp up to ten seconds before the last (a SysEx buffer that finishes
-    /// after a short message that came later) keeps the time where it was.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Event<'a> {
-        /// A channel voice short message (`MIM_DATA`). Running status is already
-        /// expanded.
-        ChannelVoice {
-            /// The channel.
-            channel: MidiChannel,
-            /// The message.
-            message: channel_voice::Message,
-            /// The time since the input started.
-            at: Duration,
-        },
-        /// A system common or real time short message (`MIM_DATA`). A status that is
-        /// not a message is not delivered.
-        System {
-            /// The message.
-            message: system::Message,
-            /// The time since the input started.
-            at: Duration,
-        },
-        /// Bytes of a System Exclusive message (`MIM_LONGDATA`): a message that
-        /// fills a buffer continues in the next event, with no `0xF7` between.
-        Long {
-            /// The bytes winmm recorded, valid for the call only.
-            data: &'a [u8],
-            /// The time since the input started.
-            at: Duration,
-        },
-        /// The driver closed the port (`MIM_CLOSE`): the device was removed, or
-        /// the driver was stopped. Nothing is delivered after it. WaitForCallbacks or
-        /// dropping the input then makes no call on the handle, which may be reused,
-        /// and leaks its state (the buffers and the handler) for the life of the
-        /// process, because the driver may still hold them: once per unplug of an
-        /// open port. Not sent for the close that [`Input::close`] or a drop makes.
-        Closed,
     }
 
     /// The handler, and the widening of the timestamps winmm gives it: both are used
@@ -663,19 +729,13 @@ mod call {
     fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {
         match message {
             MM_MIM_DATA => {
-                if let Some(short) = unpack(param1 as u32) {
-                    deliver(shared, param2 as u32, &|at| match short {
-                        Short::ChannelVoice(channel, message) => Event::ChannelVoice {
-                            channel,
-                            message,
-                            at,
-                        },
-                        Short::System(message) => Event::System { message, at },
-                    });
-                }
+                deliver(shared, param2 as u32, &|at| data_event(param1 as u32, at));
+            }
+            MM_MIM_ERROR => {
+                deliver(shared, param2 as u32, &|at| error_event(param1 as u32, at));
             }
             // A bad SysEx message (`MIM_LONGERROR`) comes back with its buffer too:
-            // nothing is delivered for it, and the buffer is given back like any.
+            // it is delivered as an error, and the buffer is given back like any.
             MM_MIM_LONGDATA | MM_MIM_LONGERROR => {
                 // The header winmm names is matched against this input's own and
                 // never dereferenced as given.
@@ -693,14 +753,14 @@ mod call {
                 let recorded =
                     unsafe { (&raw const (*buffer.header()).dwBytesRecorded).read_unaligned() };
                 let recorded = (recorded as usize).min(BUFFER_BYTES);
-                if message == MM_MIM_LONGDATA && recorded > 0 {
-                    // SAFETY: as above, for the bytes: `recorded` of them are
-                    // initialised and nothing writes them until the buffer is
-                    // queued again, after this call.
-                    let bytes = unsafe {
-                        std::slice::from_raw_parts(buffer.data.get().cast::<u8>(), recorded)
-                    };
-                    deliver(shared, param2 as u32, &|at| Event::Long { data: bytes, at });
+                // SAFETY: as above, for the bytes: `recorded` of them are
+                // initialised and nothing writes them until the buffer is
+                // queued again, after this call.
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(buffer.data.get().cast::<u8>(), recorded) };
+                let error = message == MM_MIM_LONGERROR;
+                if long_is_event(error, recorded) {
+                    deliver(shared, param2 as u32, &|at| long_event(bytes, error, at));
                 }
             }
             MM_MIM_CLOSE => {
@@ -831,10 +891,12 @@ mod call {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
     use tutti_midi1::Message;
+
     use tutti_midi1::data_format::parse_exact;
 
-    use super::{Short, unpack};
+    use super::{Event, Short, data_event, error_event, long_event, long_is_event, unpack};
     use crate::output::{pack_channel_voice, pack_system};
 
     /// The short message of MIDI 1.0 `bytes`, which the tests state as the wire gives them.
@@ -903,5 +965,72 @@ mod tests {
     fn bytes_a_message_does_not_use_pack_as_zero() {
         assert_eq!(pack(&short(&[0xC3, 0x0A, 0x7F])), 0x0000_0AC3);
         assert_eq!(pack(&short(&[0xF8, 0xFF, 0xFF])), 0xF8);
+    }
+
+    const AT: Duration = Duration::from_millis(7);
+
+    /// A `MIM_DATA` word that is a message is that message's event.
+    #[test]
+    fn a_valid_data_word_is_its_message() {
+        let Event::ChannelVoice { at, .. } = data_event(0x0064_3C90, AT) else {
+            panic!("a Note On is a channel voice event");
+        };
+        assert_eq!(at, AT);
+        assert!(matches!(
+            data_event(0x0000_00F8, AT),
+            Event::System { at: AT, .. }
+        ));
+    }
+
+    /// A `MIM_DATA` word that is not a message (a stray data byte, a SysEx status)
+    /// is an `Error` carrying the word as it came.
+    #[test]
+    fn an_unparsable_data_word_is_an_error_with_the_word() {
+        for word in [0x0000_0040_u32, 0x0000_00F0, 0x7F7F_7F7F, 0] {
+            assert_eq!(
+                data_event(word, AT),
+                Event::Error {
+                    message: word,
+                    at: AT
+                },
+                "{word:#010x}"
+            );
+        }
+    }
+
+    /// A `MIM_ERROR` word is an `Error` even when its bytes would parse.
+    #[test]
+    fn a_mim_error_word_is_an_error_even_if_it_parses() {
+        assert_eq!(
+            error_event(0x0064_3C90, AT),
+            Event::Error {
+                message: 0x0064_3C90,
+                at: AT
+            }
+        );
+    }
+
+    /// A `MIM_LONGERROR` buffer is delivered with its bytes, none included; a
+    /// `MIM_LONGDATA` buffer with no bytes is not an event.
+    #[test]
+    fn a_long_error_is_always_an_event_and_empty_long_data_never() {
+        assert!(long_is_event(true, 0));
+        assert!(long_is_event(true, 5));
+        assert!(long_is_event(false, 5));
+        assert!(!long_is_event(false, 0));
+        assert_eq!(
+            long_event(&[0xF0, 0x01], true, AT),
+            Event::LongError {
+                data: &[0xF0, 0x01],
+                at: AT
+            }
+        );
+        assert_eq!(
+            long_event(&[0xF0, 0x01], false, AT),
+            Event::Long {
+                data: &[0xF0, 0x01],
+                at: AT
+            }
+        );
     }
 }

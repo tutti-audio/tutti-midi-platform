@@ -866,6 +866,9 @@ mod tests {
 ///   a close that looks once (a drop) either sees the confirmation and frees the
 ///   state, or leaks it and frees it only when the driver has gone.
 ///
+/// The registry and the drop count are leaked (`&'static`), so no thread counts a
+/// reference to them: only the references the protocol keeps are modelled.
+///
 /// `CallbackGuard`'s `Release` decrement against `WaitForCallbacks::poll`'s `Acquire` load is
 /// what orders a callback's read before the reset and close's write: weakening either
 /// fails the models over callbacks. The driver's read before `record_mim_close` is ordered
@@ -881,7 +884,7 @@ mod loom_model {
 
     struct Probe {
         cell: UnsafeCell<u32>,
-        drops: Arc<AtomicUsize>,
+        drops: &'static AtomicUsize,
     }
 
     // SAFETY: the cell is read and written only as the protocol
@@ -889,10 +892,10 @@ mod loom_model {
     unsafe impl Sync for Probe {}
 
     impl Probe {
-        fn new(drops: &Arc<AtomicUsize>) -> Self {
+        fn new(drops: &'static AtomicUsize) -> Self {
             Self {
                 cell: UnsafeCell::new(0),
-                drops: Arc::clone(drops),
+                drops,
             }
         }
 
@@ -914,12 +917,22 @@ mod loom_model {
         }
     }
 
-    type Shared = Arc<Registry<Probe>>;
+    type Shared = &'static Registry<Probe>;
+
+    /// A drop count that outlives the model's threads.
+    fn counter() -> &'static AtomicUsize {
+        Box::leak(Box::new(AtomicUsize::new(0)))
+    }
+
+    /// A registry that outlives the model's threads, so no thread counts a reference
+    /// to it; the references the protocol keeps (`Slot`'s) stay `Arc`.
+    fn shared() -> Shared {
+        Box::leak(Box::new(Registry::new()))
+    }
 
     /// A callback: reads the state if it finds it, once more for each of
     /// `nested`, each a fresh entry made while the earlier one is held.
-    fn callback(registry: &Shared, id: usize, nested: usize) -> thread::JoinHandle<()> {
-        let registry = Arc::clone(registry);
+    fn callback(registry: Shared, id: usize, nested: usize) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             let mut entered = Vec::new();
             for _ in 0..=nested {
@@ -933,13 +946,13 @@ mod loom_model {
 
     /// The OS's own thread: its last read of the state (through the raw pointer the
     /// OS holds, not a reference), then the `MIM_CLOSE` the callback records.
-    fn driver(registry: &Shared, id: usize, state: &Probe) -> thread::JoinHandle<()> {
+    fn driver(registry: Shared, id: usize, state: &Probe) -> thread::JoinHandle<()> {
         struct SendPtr(*const Probe);
         // SAFETY: the pointer is read only before `record_mim_close`, which is what lets the
         // state be freed: the model checks that order.
         unsafe impl Send for SendPtr {}
         let ptr = SendPtr(std::ptr::from_ref(state));
-        let registry = Arc::clone(registry);
+
         thread::spawn(move || {
             let ptr = ptr;
             // SAFETY: the state is not freed before this thread's `record_mim_close`.
@@ -953,7 +966,7 @@ mod loom_model {
     /// Runs the reset and close of `closed` (the OS closing the port), after which the
     /// driver confirms.
     fn close_at_the_os<'r>(
-        registry: &Shared,
+        registry: Shared,
         id: usize,
         closed: NoCallbacks<'r, Probe>,
     ) -> (WaitForMimClose<'r, Probe>, thread::JoinHandle<()>) {
@@ -1001,13 +1014,13 @@ mod loom_model {
 
     fn run(callbacks: &'static [usize]) {
         loom::model(move || {
-            let drops = Arc::new(AtomicUsize::new(0));
-            let registry: Shared = Arc::new(Registry::new());
-            let owner = registry.open(Probe::new(&drops));
+            let drops = counter();
+            let registry = shared();
+            let owner = registry.open(Probe::new(drops));
             let id = owner.id();
             let threads: Vec<_> = callbacks
                 .iter()
-                .map(|&n| callback(&registry, id, n))
+                .map(|&n| callback(registry, id, n))
                 .collect();
             let slot = owner.slot();
             let closed = wait(owner.begin_close(Duration::MAX));
@@ -1029,7 +1042,7 @@ mod loom_model {
                     MimClosePoll::Received
                 ));
             } else {
-                let (mim_close_wait, driver) = close_at_the_os(&registry, id, closed);
+                let (mim_close_wait, driver) = close_at_the_os(registry, id, closed);
                 mim_close_received(mim_close_wait);
                 driver.join().expect("driver");
             }
@@ -1050,12 +1063,11 @@ mod loom_model {
     #[test]
     fn a_driver_close_marked_inside_a_callback_is_seen_by_the_reset_and_close_that_follows_it() {
         loom::model(|| {
-            let drops = Arc::new(AtomicUsize::new(0));
-            let registry: Shared = Arc::new(Registry::new());
-            let owner = registry.open(Probe::new(&drops));
+            let drops = counter();
+            let registry = shared();
+            let owner = registry.open(Probe::new(drops));
             let id = owner.id();
             let marker = {
-                let registry = Arc::clone(&registry);
                 thread::spawn(move || {
                     let inside = registry.enter(id)?;
                     inside.set_driver_closed();
@@ -1068,7 +1080,7 @@ mod loom_model {
             let after = closed.reset_and_close(|state| {
                 ran = true;
                 state.reset_and_close();
-                driver_thread = Some(driver(&registry, id, state));
+                driver_thread = Some(driver(registry, id, state));
                 true
             });
             let entered = marker.join().expect("callback").is_some();
@@ -1095,21 +1107,31 @@ mod loom_model {
         });
     }
 
+    /// One callback that enters again while it holds the first guard: the count goes
+    /// 0, 1, 2 and back, and the close waits for all of it.
     #[test]
-    fn two_callbacks_and_a_re_entry_all_leave_before_the_reset_and_close() {
-        run(&[1, 0]);
+    fn a_callback_that_enters_again_leaves_before_the_reset_and_close() {
+        run(&[1]);
+    }
+
+    /// Two callbacks entering at once. The nested entry and the second callback are
+    /// separate models: together they are millions of interleavings, and each
+    /// alone checks the count's `Release` decrement against the close's `Acquire` load.
+    #[test]
+    fn two_callbacks_all_leave_before_the_reset_and_close() {
+        run(&[0, 0]);
     }
 
     #[test]
     fn a_timed_out_close_runs_no_reset_and_close_and_its_leak_frees_the_state_after_the_callback() {
         loom::model(|| {
-            let drops = Arc::new(AtomicUsize::new(0));
-            let registry: Shared = Arc::new(Registry::new());
-            let owner = registry.open(Probe::new(&drops));
+            let drops = counter();
+            let registry = shared();
+            let owner = registry.open(Probe::new(drops));
             let id = owner.id();
             let go = Arc::new(AtomicBool::new(false));
             let stuck = {
-                let (registry, go) = (Arc::clone(&registry), Arc::clone(&go));
+                let go = Arc::clone(&go);
                 thread::spawn(move || {
                     let Some(inside) = registry.enter(id) else {
                         return;
@@ -1125,7 +1147,7 @@ mod loom_model {
                 CallbacksPoll::Ready(closed) => {
                     // The timeout is zero, so the confirmation is looked for once,
                     // after the driver has sent it.
-                    let (mim_close_wait, driver) = close_at_the_os(&registry, id, closed);
+                    let (mim_close_wait, driver) = close_at_the_os(registry, id, closed);
                     driver.join().expect("driver");
                     assert!(matches!(
                         mim_close_wait.poll(Duration::ZERO),
@@ -1150,10 +1172,10 @@ mod loom_model {
     #[test]
     fn a_leak_taken_without_waiting_frees_the_state_only_after_the_callback_inside_leaves() {
         loom::model(|| {
-            let drops = Arc::new(AtomicUsize::new(0));
-            let registry: Shared = Arc::new(Registry::new());
-            let owner = registry.open(Probe::new(&drops));
-            let reader = callback(&registry, owner.id(), 0);
+            let drops = counter();
+            let registry = shared();
+            let owner = registry.open(Probe::new(drops));
+            let reader = callback(registry, owner.id(), 0);
             let leaked = owner.begin_close(Duration::MAX).leak();
             reader.join().expect("callback");
             assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -1165,9 +1187,9 @@ mod loom_model {
     #[test]
     fn a_close_the_os_did_not_release_keeps_the_state_until_the_leak_drops() {
         loom::model(|| {
-            let drops = Arc::new(AtomicUsize::new(0));
-            let registry: Shared = Arc::new(Registry::new());
-            let owner = registry.open(Probe::new(&drops));
+            let drops = counter();
+            let registry = shared();
+            let owner = registry.open(Probe::new(drops));
             let closed = wait(owner.begin_close(Duration::MAX));
             let AfterClose::Leaked(leaked) = closed.reset_and_close(|state| {
                 state.reset_and_close();
@@ -1187,16 +1209,16 @@ mod loom_model {
     #[test]
     fn a_drop_looks_once_and_frees_the_state_exactly_when_it_may() {
         loom::model(|| {
-            let drops = Arc::new(AtomicUsize::new(0));
-            let registry: Shared = Arc::new(Registry::new());
-            let owner = registry.open(Probe::new(&drops));
+            let drops = counter();
+            let registry = shared();
+            let owner = registry.open(Probe::new(drops));
             let id = owner.id();
-            let reader = callback(&registry, id, 0);
+            let reader = callback(registry, id, 0);
             let mut driver_thread = None;
             let mut leaked = None;
             match owner.begin_close(Duration::ZERO).poll(Duration::ZERO) {
                 CallbacksPoll::Ready(closed) => {
-                    let (mim_close_wait, driver) = close_at_the_os(&registry, id, closed);
+                    let (mim_close_wait, driver) = close_at_the_os(registry, id, closed);
                     driver_thread = Some(driver);
                     match mim_close_wait.poll(Duration::ZERO) {
                         MimClosePoll::Received => {}

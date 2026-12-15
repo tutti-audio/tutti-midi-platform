@@ -179,11 +179,13 @@ const CLOSE_BOUND: Duration = Duration::from_secs(10);
 /// never in a busy handler or worker; and a close with room to wait ends in `Ok`.
 #[test]
 fn an_input_close_takes_its_bound_from_the_caller() {
-    let pair = Pair::create("b");
-    let (input, _rx) = listen(&pair.b);
-    match input.close(Duration::ZERO) {
-        Ok(()) | Err(tutti_winmm::Error::CloseNotConfirmed) => {}
-        Err(other) => panic!("a close that waits for nothing: {other:?}"),
+    {
+        let pair = Pair::create("b");
+        let (input, _rx) = listen(&pair.b);
+        match input.close(Duration::ZERO) {
+            Ok(()) | Err(tutti_winmm::Error::CloseNotConfirmed) => {}
+            Err(other) => panic!("a close that waits for nothing: {other:?}"),
+        }
     }
     let pair = Pair::create("c");
     let (input, _rx) = listen(&pair.b);

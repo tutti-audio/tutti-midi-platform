@@ -354,6 +354,18 @@ mod coremidi {
     #[cfg(test)]
     mod endpoint_tests {
         use super::*;
+
+        /// The `MIDIObjectType` literals the endpoint check compares with are
+        /// coremidi-sys's `kMIDIObjectType_*` (the literals stay so the OS-free
+        /// tests build off macOS).
+        #[test]
+        fn the_object_type_literals_are_coremidi_sys_constants() {
+            assert_eq!(OBJECT_TYPE_SOURCE, coremidi_sys::kMIDIObjectType_Source);
+            assert_eq!(
+                OBJECT_TYPE_DESTINATION,
+                coremidi_sys::kMIDIObjectType_Destination
+            );
+        }
         use crate::client::test_client;
         use crate::{VirtualDestination, VirtualSource};
 

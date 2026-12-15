@@ -406,6 +406,76 @@ mod coremidi {
             );
         }
 
+        /// The literal ids and types this crate matches on are coremidi-sys's
+        /// `kMIDIMsg*` and `kMIDIObjectType_*` (the literals stay so the OS-free
+        /// tests build off macOS).
+        #[test]
+        fn the_literal_ids_are_coremidi_sys_constants() {
+            use coremidi_sys::{
+                kMIDIMsgIOError, kMIDIMsgObjectAdded, kMIDIMsgObjectRemoved,
+                kMIDIMsgPropertyChanged, kMIDIMsgSerialPortOwnerChanged, kMIDIMsgSetupChanged,
+                kMIDIMsgThruConnectionsChanged, kMIDIObjectType_Destination,
+                kMIDIObjectType_Device, kMIDIObjectType_Entity,
+                kMIDIObjectType_ExternalDestination, kMIDIObjectType_ExternalDevice,
+                kMIDIObjectType_ExternalEntity, kMIDIObjectType_ExternalSource,
+                kMIDIObjectType_Other, kMIDIObjectType_Source,
+            };
+            let header = |id: i32| MIDINotification {
+                messageID: id,
+                messageSize: size_of::<MIDINotification>() as u32,
+            };
+            assert_eq!(
+                decode(&header(kMIDIMsgSetupChanged as i32)),
+                Notification::SetupChanged
+            );
+            assert_eq!(
+                decode(&header(kMIDIMsgThruConnectionsChanged as i32)),
+                Notification::ThruConnectionsChanged
+            );
+            assert_eq!(
+                decode(&header(kMIDIMsgSerialPortOwnerChanged as i32)),
+                Notification::SerialPortOwnerChanged
+            );
+            assert!(matches!(
+                decode(&add_remove(kMIDIMsgObjectAdded as i32, 3)),
+                Notification::ObjectAdded(_)
+            ));
+            assert!(matches!(
+                decode(&add_remove(kMIDIMsgObjectRemoved as i32, 3)),
+                Notification::ObjectRemoved(_)
+            ));
+            let name = CFString::new("name");
+            let changed = MIDIObjectPropertyChangeNotification {
+                messageID: kMIDIMsgPropertyChanged as i32,
+                ..property(name.as_concrete_TypeRef())
+            };
+            assert!(matches!(decode(&changed), Notification::PropertyChanged(_)));
+            let io_error = MIDIIOErrorNotification {
+                messageID: kMIDIMsgIOError as i32,
+                messageSize: size_of::<MIDIIOErrorNotification>() as u32,
+                driverDevice: 5,
+                errorCode: 1,
+            };
+            assert!(matches!(decode(&io_error), Notification::IoError { .. }));
+
+            for (raw, object_type) in [
+                (kMIDIObjectType_Other, ObjectType::Other),
+                (kMIDIObjectType_Device, ObjectType::Device),
+                (kMIDIObjectType_Entity, ObjectType::Entity),
+                (kMIDIObjectType_Source, ObjectType::Source),
+                (kMIDIObjectType_Destination, ObjectType::Destination),
+                (kMIDIObjectType_ExternalDevice, ObjectType::ExternalDevice),
+                (kMIDIObjectType_ExternalEntity, ObjectType::ExternalEntity),
+                (kMIDIObjectType_ExternalSource, ObjectType::ExternalSource),
+                (
+                    kMIDIObjectType_ExternalDestination,
+                    ObjectType::ExternalDestination,
+                ),
+            ] {
+                assert_eq!(ObjectType::from_raw(raw), object_type);
+            }
+        }
+
         /// A message whose `messageSize` does not cover its structure is not read past
         /// its size, and a property change with no name has none to read: both are
         /// `Other` with their id.

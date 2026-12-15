@@ -442,10 +442,9 @@ fn blank_event() -> sys::snd_seq_event_t {
 impl Client {
     /// Opens a **legacy** client (no UMP version: the kernel treats it as a
     /// MIDI 1.0 byte-event application), the kind of source a MIDI 1.0 device
-    /// or an old application is. The kernel translates the UMP packets a UMP
-    /// source sends it into legacy events
-    /// (`snd_seq_set_client_ump_conversion`, as [`open`](Self::open) asks for the
-    /// other way). It reads [`LegacyEvent`]s with
+    /// or an old application is. With the kernel's default conversion (see
+    /// [`set_ump_conversion`](Self::set_ump_conversion)) the UMP packets a UMP
+    /// source sends it arrive as legacy events. It reads [`LegacyEvent`]s with
     /// [`read_legacy_event`](Self::read_legacy_event) and sends with
     /// [`send_channel_voice`](Self::send_channel_voice),
     /// [`send_system`](Self::send_system) and [`send_sysex`](Self::send_sysex);
@@ -455,11 +454,7 @@ impl Client {
     ///
     /// The step that failed, with alsa-lib's code.
     pub fn open_legacy(name: &str) -> Result<Self, Error> {
-        let client = Self::open_plain(name)?;
-        // SAFETY: `client.raw()` is open.
-        let rc = unsafe { sys::snd_seq_set_client_ump_conversion(client.raw(), 1) };
-        check(rc, Operation::SetClientUmpConversion)?;
-        Ok(client)
+        Self::open_plain(name)
     }
 
     /// Reads one legacy event (`snd_seq_event_input`). The client answers

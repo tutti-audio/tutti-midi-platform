@@ -67,15 +67,15 @@ unsafe impl Send for Client {}
 impl Client {
     /// Opens a client in UMP mode with `version`, named `name` to other clients.
     ///
-    /// Three steps, and all three matter:
+    /// Two steps:
     /// 1. `snd_seq_open`: an ordinary sequencer client.
     /// 2. `snd_seq_set_client_midi_version(version)`: **this is what makes
     ///    it a UMP client.** Without it the UMP event calls have nothing to
     ///    carry.
-    /// 3. `snd_seq_set_client_ump_conversion(1)`: let the kernel translate at
-    ///    the port boundary, so this client can talk to legacy ports and vice
-    ///    versa. Kernel 6.5 or newer. Almost no Linux machine has a native-UMP
-    ///    device yet, so without this the backend would be correct and useless.
+    ///
+    /// The kernel's own default stays: it converts between UMP and legacy events at
+    /// the port boundary (kernel 6.5 or newer) unless the destination client
+    /// turned that off. [`set_ump_conversion`](Self::set_ump_conversion) changes it.
     ///
     /// # Errors
     ///
@@ -83,10 +83,22 @@ impl Client {
     pub fn open(name: &str, version: UmpVersion) -> Result<Self, Error> {
         let client = Self::open_plain(name)?;
         client.set_ump_version(version)?;
-        // SAFETY: `client.seq` is open.
-        let rc = unsafe { sys::snd_seq_set_client_ump_conversion(client.seq, 1) };
-        check(rc, Operation::SetClientUmpConversion)?;
         Ok(client)
+    }
+
+    /// Turns on or off the kernel's conversion of the events this client is
+    /// sent (`snd_seq_set_client_ump_conversion`): with it on, a UMP packet sent
+    /// to a legacy client arrives as legacy events and a legacy event sent to a UMP
+    /// client arrives as UMP packets; with it off, an event arrives as the sender
+    /// made it. A new client has it on (the kernel's default).
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_set_client_ump_conversion`'s code.
+    pub fn set_ump_conversion(&self, enable: bool) -> Result<(), Error> {
+        // SAFETY: `self.seq` is open.
+        let rc = unsafe { sys::snd_seq_set_client_ump_conversion(self.seq, i32::from(enable)) };
+        check(rc, Operation::SetClientUmpConversion).map(drop)
     }
 
     /// Changes the protocol this UMP client is delivered, for the events that

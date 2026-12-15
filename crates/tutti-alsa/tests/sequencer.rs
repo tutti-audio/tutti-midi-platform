@@ -326,3 +326,32 @@ fn a_ump_packet_of_four_words_arrives_whole() {
         }
     }
 }
+
+/// With the kernel's conversion off, a legacy event reaches a UMP client as the legacy event it
+/// is (read as `Other`, never as words); with it on, as the type 2 packet of M2-104 7.3.
+#[test]
+fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    let note = Voice::NoteOn {
+        note: key(60),
+        velocity: u7(100),
+    };
+    pair.ump.set_ump_conversion(false).expect("conversion off");
+    pair.legacy
+        .send_channel_voice(pair.legacy_port, channel(3), &note)
+        .expect("a send");
+    loop {
+        match pair.ump.read_event().expect("a read") {
+            Read::Event(event) => {
+                assert_eq!(event, Event::Other);
+                break;
+            }
+            Read::Empty => assert!(wait_input(&pair.ump), "no event reached the UMP client"),
+        }
+    }
+    pair.ump.set_ump_conversion(true).expect("conversion on");
+    pair.legacy
+        .send_channel_voice(pair.legacy_port, channel(3), &note)
+        .expect("a send");
+    assert_eq!(pair.next_ump().words(), [0x2093_3C64]);
+}

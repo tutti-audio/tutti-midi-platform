@@ -781,6 +781,44 @@ fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
     }
 }
 
+/// A send scheduled on a queue keeps a cell of the client's output pool until the queue delivers
+/// it, so `output_free` reads one less.
+#[test]
+fn a_scheduled_send_holds_one_pool_cell_until_the_queue_delivers_it() {
+    let tag = std::process::id();
+    let sender =
+        Client::open(&format!("tutti-alsa-pool-sender-{tag}"), UmpVersion::Midi2).expect("sender");
+    let receiver = Client::open(
+        &format!("tutti-alsa-pool-receiver-{tag}"),
+        UmpVersion::Midi2,
+    )
+    .expect("receiver");
+    let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
+    let out = sender
+        .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
+        .expect("a port");
+    let input = receiver
+        .open_port("in", PortCaps::WRITE | PortCaps::SUBS_WRITE, kind)
+        .expect("a port");
+    receiver
+        .connect_from(input, Address::new(sender.id(), out))
+        .expect("a subscription");
+    let queue = sender.start_queue().expect("a queue");
+    let before = sender.output_free().expect("the pool");
+    assert!(before > 1, "the pool has room: {before}");
+    // An hour ahead, so the queue does not deliver it while the test reads the pool.
+    sender
+        .send_to_subscribers_at(
+            out,
+            &Ump::from_words(&[0x2090_3C64]).expect("a packet"),
+            &queue,
+            Duration::from_secs(3600),
+        )
+        .expect("a scheduled send");
+    assert_eq!(sender.output_free().expect("the pool"), before - 1);
+    sender.free_queue(queue).expect("a free");
+}
+
 /// A received event names the port that sent it and the port it was delivered to, both for a
 /// UMP packet and for the system's own announcement.
 #[test]

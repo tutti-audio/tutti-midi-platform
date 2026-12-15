@@ -103,14 +103,14 @@ mod call {
 
     /// An output opened but not yet known to be the listed device: dropping it
     /// closes the port and sends it nothing.
-    struct Unconfirmed {
+    struct Unverified {
         handle: HMIDIOUT,
         done: HANDLE,
     }
 
-    impl Unconfirmed {
+    impl Unverified {
         /// The open output, once the device behind it is confirmed.
-        fn confirm(self) -> Output {
+        fn into_output(self) -> Output {
             let out = Output {
                 handle: self.handle,
                 done: self.done,
@@ -122,7 +122,7 @@ mod call {
         }
     }
 
-    impl Drop for Unconfirmed {
+    impl Drop for Unverified {
         fn drop(&mut self) {
             // SAFETY: the handle is the output just opened, closed once. The event
             // is closed only after a successful close, once, when the driver has no
@@ -179,10 +179,10 @@ mod call {
                 unsafe { CloseHandle(done) };
                 return Err(e);
             }
-            // Until confirmed the port is an `Unconfirmed`, which only closes.
-            let unconfirmed = Unconfirmed { handle, done };
+            // Until confirmed the port is an `Unverified`, which only closes.
+            let unverified = Unverified { handle, done };
             port.verify()?;
-            Ok(unconfirmed.confirm())
+            Ok(unverified.into_output())
         }
 
         /// Sends a channel voice `message` on `channel` as one short message.
@@ -217,7 +217,7 @@ mod call {
         /// Queues a whole System Exclusive message of `payload`, framed by `0xF0`
         /// and `0xF7`, with `midiOutLongMsg` and returns without waiting for the
         /// driver: winmm plays it asynchronously and keeps the header and the bytes
-        /// until it is done. [`long_returned`](Self::long_returned) says when the
+        /// until it is done. [`free_long`](Self::free_long) says when the
         /// driver is done; the event [`as_raw_handle`](AsRawHandle::as_raw_handle)
         /// returns is set as each buffer finishes.
         ///
@@ -238,7 +238,7 @@ mod call {
                 len: message.len(),
                 source,
             })?;
-            if !self.long_returned()? {
+            if !self.free_long()? {
                 return Err(Error::Os {
                     operation: Operation::MidiOutUnprepareHeader,
                     code: MIDIERR_STILLPLAYING as i32,
@@ -294,7 +294,7 @@ mod call {
         ///
         /// `midiOutUnprepareHeader`'s failure other than `MIDIERR_STILLPLAYING`;
         /// the header then stays allocated for good and the port is never closed.
-        pub fn long_returned(&mut self) -> Result<bool, Error> {
+        pub fn free_long(&mut self) -> Result<bool, Error> {
             let Some(pending) = self.pending else {
                 return Ok(true);
             };
@@ -323,7 +323,7 @@ mod call {
 
     impl AsRawHandle for Output {
         /// The auto-reset event the driver sets as it finishes each buffer, for a
-        /// caller that waits for [`long_returned`](Output::long_returned). The
+        /// caller that waits for [`free_long`](Output::free_long). The
         /// output owns it: it is valid until the output is dropped.
         fn as_raw_handle(&self) -> RawHandle {
             self.done

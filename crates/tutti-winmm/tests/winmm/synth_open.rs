@@ -50,7 +50,7 @@ fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
         let mut returned = false;
         for _ in 0..30 {
             if out
-                .long_returned()
+                .free_long()
                 .expect("the header is released or still playing")
             {
                 returned = true;

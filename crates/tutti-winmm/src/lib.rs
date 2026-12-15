@@ -9,12 +9,12 @@
 //! callback on a thread of its own; an output has no callback.
 //!
 //! Units are winmm's own: a short message is a `DWORD` (status byte first, low
-//! byte first), a stamp is milliseconds since the input started in a `u32` that
+//! byte first), a timestamp is milliseconds since the input started in a `u32` that
 //! wraps after 49.7 days, a port is a device index.
 //!
 //! The crate is empty off Windows, except the parts with no OS call, which are
 //! tested on every target: `lifetime` (the open-callback-close protocol, also
-//! modelled under loom), `clock` (the stamp's wrap), and the packing of a short
+//! modelled under loom), `clock` (the timestamp's wrap), and the packing of a short
 //! message in `input` and `output`. Each file holds one concept, with its winmm
 //! calls behind `cfg(windows)`: `ports`, `input`, `output`, `clock`, `error`.
 //!
@@ -25,7 +25,7 @@
 //! | `ports::<Input>()`, `ports::<Output>()`, `Port`, `InputPort`, `OutputPort` | the ports winmm lists now, each owning its list position privately, with what the driver reports of it, the device interface path that names it across a replug, and its friendly name (which the ports of one multi-port device share, so the caller tells them apart by the driver's name) |
 //! | `Input` | an open input (`HMIDIIN`), opened from an `InputPort`: short messages (`Event::ChannelVoice` and `Event::System`, in `tutti_midi1`'s types) and SysEx buffers delivered to a closure on the driver's thread, each with its time since the input started; a panic of the closure is contained and ends the delivery (`panicked`). `close(self) -> Result<(), Error>` is std's `File` shape: it resets, closes the port and waits up to two seconds (each for the callbacks inside, then for the driver's `MIM_CLOSE`) for the driver to confirm, and names a failure (`CloseInHandler`, `HandlerBusy`, `CloseNotConfirmed`, or `Os` with `midiInClose`'s code), leaking the state to stay sound when the driver may still hold it. `Drop` resets and closes without waiting, and leaks only a state a callback is still inside or the driver has not yet confirmed |
 //! | `Error`, `Operation` | one error: the winmm or Win32 function that failed (`Operation`, named as winmm names it) and its code (`raw_os_error`, an `MMRESULT` or a `GetLastError` value cast to `i32` as std does), plus the two checks the binding makes itself: a listed port whose position now holds another device (`PortMoved`), a SysEx message too long for a buffer (`TooLong`), and the three ways an input's `close` ends unsettled (`CloseInHandler`, `HandlerBusy`, `CloseNotConfirmed`) |
-//! | `Output` | an open output (`HMIDIOUT`), opened from an `OutputPort`: a channel voice or system message sent as a short message (`send_channel_voice`, `send_system`), or a System Exclusive payload (`&[U7]`) queued whole between `0xF0` and `0xF7` (`long`; `long_returned` says when the driver has given it back, and the output's raw handle is the event the driver sets as each buffer finishes) |
+//! | `Output` | an open output (`HMIDIOUT`), opened from an `OutputPort`: a channel voice or system message sent as a short message (`send_channel_voice`, `send_system`), or a System Exclusive payload (`&[U7]`) queued whole between `0xF0` and `0xF7` (`long`; `free_long` says when the driver has given it back, and the output's raw handle is the event the driver sets as each buffer finishes) |
 //!
 //! Each `unsafe` block carries one `// SAFETY:` argument where it is introduced;
 //! `undocumented_unsafe_blocks` and `missing_safety_doc` are denied.
@@ -44,7 +44,7 @@
 #[cfg(any(windows, test))]
 mod lifetime;
 
-// The wrap of winmm's stamp: no OS call, tested everywhere.
+// The wrap of winmm's timestamp: no OS call, tested everywhere.
 #[cfg(any(windows, test))]
 mod clock;
 

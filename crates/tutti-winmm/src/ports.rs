@@ -322,7 +322,7 @@ pub struct Port<D: PortKind> {
     device: Device,
     /// The friendly name, read on the first [`name`](Self::name).
     friendly: OnceLock<Option<String>>,
-    side: PhantomData<fn() -> D>,
+    kind: PhantomData<fn() -> D>,
 }
 
 /// Two ports are equal when they are the same position holding the same
@@ -341,7 +341,7 @@ impl<D: PortKind> Clone for Port<D> {
             index: self.index,
             device: self.device.clone(),
             friendly: self.friendly.clone(),
-            side: PhantomData,
+            kind: PhantomData,
         }
     }
 }
@@ -371,7 +371,7 @@ pub fn ports<D: PortKind>() -> Vec<Port<D>> {
                 index,
                 device,
                 friendly: OnceLock::new(),
-                side: PhantomData,
+                kind: PhantomData,
             })
         })
         .collect()

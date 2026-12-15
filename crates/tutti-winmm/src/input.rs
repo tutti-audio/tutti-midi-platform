@@ -11,7 +11,7 @@
 //!
 //! - closing the input marks it closing first, so no callback that has not yet
 //!   looked it up finds anything. [`Input::close`] then waits (bounded by
-//!   `CLOSE_BOUND`) for the callbacks already inside to leave; only a `Closed` it
+//!   `CLOSE_TIMEOUT`) for the callbacks already inside to leave; only a `NoCallbacks` it
 //!   gets back from that lets it reset, unprepare and close the port, and it
 //!   then waits (bounded) for the driver's `MIM_CLOSE`, which says the driver
 //!   holds nothing of the state. Dropping the input is the same without a wait: it
@@ -23,7 +23,7 @@
 //!   a scan of the open inputs' slots, and the handler's `Mutex` in `dispatch`,
 //!   held for the handler's call, inside a `Fuse` that contains a panic of the
 //!   handler. It also calls `SetEvent` (through
-//!   `Requeue::drop` and the worker's wake), which is on the list. It calls no
+//!   `MarkDone::drop` and the worker's wake), which is on the list. It calls no
 //!   other function of the system's, and the buffers go back to winmm only from
 //!   the worker;
 //! - the callback only hands the recorded bytes to the handler and marks the
@@ -76,9 +76,11 @@ mod call {
     use tutti_midi1::{MidiChannel, channel_voice, system};
 
     use super::{Short, unpack};
-    use crate::clock::Stamps;
+    use crate::clock::Timestamps;
     use crate::error::{Error, Operation, check, last_os};
-    use crate::lifetime::{CLOSE_BOUND, Confirm, Outcome, Owner, Poll, Registry, Slot};
+    use crate::lifetime::{
+        AfterClose, CLOSE_TIMEOUT, CallbacksPoll, MimClosePoll, Owner, Registry, Slot,
+    };
     use crate::ports::InputPort;
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -92,7 +94,7 @@ mod call {
     const BUFFER_BYTES: usize = 4096;
 
     /// How often [`Input::close`] looks while it waits, each wait bounded by
-    /// `CLOSE_BOUND`.
+    /// `CLOSE_TIMEOUT`.
     const CLOSE_POLL: Duration = Duration::from_millis(1);
 
     thread_local! {
@@ -117,7 +119,7 @@ mod call {
         }
     }
 
-    /// What winmm delivered, with its stamp.
+    /// What winmm delivered, with its timestamp.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event<'a> {
         /// A channel voice short message (`MIM_DATA`). Running status is already
@@ -147,7 +149,7 @@ mod call {
             at: Duration,
         },
         /// The driver closed the port (`MIM_CLOSE`): the device was removed, or
-        /// the driver was stopped. Nothing is delivered after it. Closing or
+        /// the driver was stopped. Nothing is delivered after it. WaitForCallbacks or
         /// dropping the input then makes no call on the handle, which may be reused,
         /// and leaks its state (the buffers and the handler) for the life of the
         /// process, because the driver may still hold them: once per unplug of an
@@ -155,11 +157,11 @@ mod call {
         Closed,
     }
 
-    /// The handler, and the widening of the stamps winmm gives it: both are used
+    /// The handler, and the widening of the timestamps winmm gives it: both are used
     /// under the one lock, one callback at a time.
-    struct Sink {
+    struct HandlerState {
         handler: Box<dyn FnMut(Event<'_>) + Send>,
-        stamps: Stamps,
+        timestamps: Timestamps,
     }
 
     /// One SysEx buffer. winmm holds the header's address while it is prepared and
@@ -201,7 +203,7 @@ mod call {
 
     /// What the callback, the worker and the owner share.
     struct Shared {
-        handler: Mutex<Sink>,
+        handler: Mutex<HandlerState>,
         /// Contains a panic of the handler: the first one ends the delivery, since the
         /// handler's captured state may be half-updated. The buffers are still given back.
         fuse: Fuse,
@@ -221,7 +223,7 @@ mod call {
 
     /// An open MIDI input, started: winmm's `HMIDIIN`, from `midiInOpen` and
     /// `midiInStart`. [`close`](Self::close) stops it and waits for the driver to
-    /// confirm; dropping it does the same without waiting.
+    /// record_mim_close; dropping it does the same without waiting.
     ///
     /// A `Input` exists only once its port is open, and the port is closed by
     /// `close` or `Drop` and nowhere else, so every path out of `open` after the
@@ -232,7 +234,7 @@ mod call {
     /// buffers and the handler) for the life of the process: the driver may still
     /// hold the headers. That costs one state per unplug of an open port.
     ///
-    /// Closing or dropping a `Input` on the handler's own thread (inside the
+    /// WaitForCallbacks or dropping a `Input` on the handler's own thread (inside the
     /// callback) cannot finish: the handler's own call is one of the callbacks the
     /// close waits for. [`close`](Self::close) returns [`Error::CloseInHandler`];
     /// a drop leaks the port, which stays open with its buffers allocated for the
@@ -302,9 +304,9 @@ mod call {
             port.verify()?;
             let (wake, wait) = wake_event()?;
             let shared = Shared {
-                handler: Mutex::new(Sink {
+                handler: Mutex::new(HandlerState {
                     handler: Box::new(handler),
-                    stamps: Stamps::default(),
+                    timestamps: Timestamps::default(),
                 }),
                 fuse: Fuse::new(),
                 buffers: std::array::from_fn(|_| Buffer::new()),
@@ -360,7 +362,7 @@ mod call {
                 // `Drop` waits for it to end before it closes the port.
                 std::thread::Builder::new()
                     .name("tutti-winmm-in".to_owned())
-                    .spawn(move || requeue(&shared, wait))
+                    .spawn(move || add_buffers(&shared, wait))
                     .map_err(Error::Thread)?
             };
             input.worker = Some(worker);
@@ -407,7 +409,7 @@ mod call {
         /// `File::sync_all`: an explicit call that blocks for the OS, and tells what
         /// went wrong.
         ///
-        /// The wait is bounded, because winmm documents no bound and a driver that
+        /// The wait is bounded, because winmm documents no timeout and a driver that
         /// never answers must not hang the caller: it waits up to two seconds for the
         /// callbacks already running to return, then, after `midiInClose`, up to two
         /// seconds for `MIM_CLOSE`. A driver closes its port in milliseconds.
@@ -422,11 +424,11 @@ mod call {
         ///
         /// [`Error::CloseInHandler`] when called inside the handler (the input is
         /// then left to a drop, which leaks it); [`Error::HandlerBusy`] when a
-        /// callback has not returned within the bound (the port stays open);
+        /// callback has not returned within the timeout (the port stays open);
         /// [`Error::Os`] with `midiInClose`'s code when the close fails, or
         /// `SetEvent`'s when the worker could not be woken (the port stays open);
         /// [`Error::CloseNotConfirmed`] when the driver sent no `MIM_CLOSE` within the
-        /// bound.
+        /// timeout.
         pub fn close(mut self) -> Result<(), Error> {
             if self
                 .owner
@@ -435,20 +437,20 @@ mod call {
             {
                 return Err(Error::CloseInHandler);
             }
-            self.shut(CLOSE_BOUND)
+            self.close_with_timeout(CLOSE_TIMEOUT)
         }
 
-        /// Ends the input: marks it closing, stops the worker, waits up to `bound`
+        /// Ends the input: marks it closing, stops the worker, waits up to `timeout`
         /// for the callbacks inside, resets and closes the port, and waits up to
-        /// `bound` for the driver's `MIM_CLOSE`. A zero `bound` never waits: each
+        /// `timeout` for the driver's `MIM_CLOSE`. A zero `timeout` never waits: each
         /// wait is looked at once, and a state not settled by then is leaked.
-        fn shut(&mut self, bound: Duration) -> Result<(), Error> {
+        fn close_with_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
             let Some(owner) = self.owner.take() else {
                 return Ok(());
             };
             let shared = owner.slot();
             // No callback that looks the id up from here on finds the input.
-            let closing = owner.begin_close(bound);
+            let callback_wait = owner.begin_close(timeout);
             // `midiInClose` runs only after the worker has ended, because a closed
             // handle may be reused by another port and the worker queues buffers on
             // it. A wake that failed would leave that wait for ever, so the task is
@@ -457,7 +459,7 @@ mod call {
             if let Err(error) = shared.worker.wake() {
                 // Dropping the join handle detaches the worker.
                 drop(self.worker.take());
-                drop(closing.leak());
+                drop(callback_wait.leak());
                 return Err(error);
             }
             if let Some(worker) = self.worker.take() {
@@ -468,15 +470,15 @@ mod call {
             // Callbacks that found the input before it was marked finish. This is
             // the only place that reads the clock.
             let origin = Instant::now();
-            let mut closing = closing;
+            let mut callback_wait = callback_wait;
             let closed = loop {
-                match closing.poll(origin.elapsed()) {
-                    Poll::Quiesced(closed) => break closed,
-                    Poll::Waiting(again) => {
-                        closing = again;
+                match callback_wait.poll(origin.elapsed()) {
+                    CallbacksPoll::Ready(closed) => break closed,
+                    CallbacksPoll::Pending(again) => {
+                        callback_wait = again;
                         std::thread::sleep(CLOSE_POLL);
                     }
-                    Poll::TimedOut(leaked) => {
+                    CallbacksPoll::TimedOut(leaked) => {
                         // A callback has not left: it may be in the handler, or
                         // winmm may call it again. The port is left open and the
                         // allocation kept.
@@ -486,32 +488,33 @@ mod call {
                 }
             };
             // The driver's own close (`Event::Closed`) is its confirmation: the
-            // handle is invalid and `teardown` skips the calls.
+            // handle is invalid and `reset_and_close` skips the calls.
             let driver_closed = closed.driver_closed();
             let mut failed = None;
             // A close winmm did not complete may leave it holding the buffers: the
             // `Leaked` keeps the allocation for ever.
-            let confirming = match closed.teardown(|slot| self.teardown(slot, &mut failed)) {
-                Outcome::Closed(confirming) => confirming,
-                Outcome::Leaked(leaked) => {
-                    drop(leaked);
-                    return match failed {
-                        Some(error) => Err(error),
-                        None if driver_closed => Ok(()),
-                        None => Err(Error::CloseNotConfirmed),
-                    };
-                }
-            };
+            let mim_close_wait =
+                match closed.reset_and_close(|slot| self.reset_and_close(slot, &mut failed)) {
+                    AfterClose::Closed(mim_close_wait) => mim_close_wait,
+                    AfterClose::Leaked(leaked) => {
+                        drop(leaked);
+                        return match failed {
+                            Some(error) => Err(error),
+                            None if driver_closed => Ok(()),
+                            None => Err(Error::CloseNotConfirmed),
+                        };
+                    }
+                };
             let origin = Instant::now();
-            let mut confirming = confirming;
+            let mut mim_close_wait = mim_close_wait;
             loop {
-                match confirming.poll(origin.elapsed()) {
-                    Confirm::Confirmed => return Ok(()),
-                    Confirm::Waiting(again) => {
-                        confirming = again;
+                match mim_close_wait.poll(origin.elapsed()) {
+                    MimClosePoll::Received => return Ok(()),
+                    MimClosePoll::Pending(again) => {
+                        mim_close_wait = again;
                         std::thread::sleep(CLOSE_POLL);
                     }
-                    Confirm::TimedOut(leaked) => {
+                    MimClosePoll::TimedOut(leaked) => {
                         // The port is closed but the driver has not said it holds
                         // nothing of the buffers: the allocation is kept.
                         drop(leaked);
@@ -529,15 +532,15 @@ mod call {
         /// the driver has not yet confirmed.
         fn drop(&mut self) {
             // The error of a drop has nowhere to go: the leak is its answer.
-            let _ = self.shut(Duration::ZERO);
+            let _ = self.close_with_timeout(Duration::ZERO);
         }
     }
 
     impl Input {
         /// Resets and closes the port, once no callback is inside. `midiInClose`'s
         /// failure is left in `failed`.
-        fn teardown(&self, closed: &Slot<Shared>, failed: &mut Option<Error>) -> bool {
-            // `Closed::teardown` skips this closure after a driver `MIM_CLOSE`: the
+        fn reset_and_close(&self, closed: &Slot<Shared>, failed: &mut Option<Error>) -> bool {
+            // `NoCallbacks::reset_and_close` skips this closure after a driver `MIM_CLOSE`: the
             // handle is then invalid (Microsoft's `MIM_CLOSE` page) and the state is
             // leaked.
             // SAFETY: `handle` is the open input. A reset stops recording and
@@ -565,7 +568,7 @@ mod call {
     }
 
     /// Gives each done buffer back to winmm until the input closes.
-    fn requeue(shared: &Slot<Shared>, mut wait: Waiter) {
+    fn add_buffers(shared: &Slot<Shared>, mut wait: Waiter) {
         loop {
             if wait.wait().is_err() {
                 shared.dead.store(true, Ordering::Release);
@@ -597,12 +600,12 @@ mod call {
 
     /// Hands a buffer back to the worker when dropped, whichever way `dispatch`
     /// leaves.
-    struct Requeue<'a> {
+    struct MarkDone<'a> {
         shared: &'a Slot<Shared>,
         buffer: &'a Buffer,
     }
 
-    impl Drop for Requeue<'_> {
+    impl Drop for MarkDone<'_> {
         fn drop(&mut self) {
             if !self.shared.closing() {
                 self.buffer.done.store(true, Ordering::Release);
@@ -624,7 +627,7 @@ mod call {
             // The driver's `MIM_CLOSE` for a close that has begun: it holds nothing
             // of the input from here.
             if message == MM_MIM_CLOSE {
-                REGISTRY.confirm(instance);
+                REGISTRY.record_mim_close(instance);
             }
             return;
         };
@@ -633,7 +636,7 @@ mod call {
         // The OS documents the handle as invalid from `MIM_CLOSE` on; recorded
         // before the closing early-out so a close in that window is not lost.
         if message == MM_MIM_CLOSE {
-            shared.note_driver_closed();
+            shared.set_driver_closed();
         }
         if shared.closing() {
             return;
@@ -642,13 +645,13 @@ mod call {
     }
 
     /// Hands the handler `event(at)`, `at` being the time since the input started
-    /// of the stamp `millis`.
+    /// of the timestamp `millis`.
     fn deliver<'a>(shared: &Slot<Shared>, millis: u32, event: &dyn Fn(Duration) -> Event<'a>) {
-        let mut sink = shared.handler.lock();
-        let at = sink.stamps.since_start(millis);
+        let mut state = shared.handler.lock();
+        let at = state.timestamps.since_start(millis);
         // A panic of the handler is read off the fuse (`Input::panicked`); the buffer
         // still goes back to the worker.
-        let _ = shared.fuse.run(|| (sink.handler)(event(at)));
+        let _ = shared.fuse.run(|| (state.handler)(event(at)));
     }
 
     fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {
@@ -677,7 +680,7 @@ mod call {
                 else {
                     return;
                 };
-                let _requeue = Requeue { shared, buffer };
+                let _mark_done = MarkDone { shared, buffer };
                 // SAFETY: winmm has returned the buffer (this is the message that
                 // says so) and the worker has not queued it again, so nothing
                 // writes the header; it is packed, so the field is read unaligned.
@@ -695,8 +698,8 @@ mod call {
                 }
             }
             MM_MIM_CLOSE => {
-                let mut sink = shared.handler.lock();
-                let _ = shared.fuse.run(|| (sink.handler)(Event::Closed));
+                let mut state = shared.handler.lock();
+                let _ = shared.fuse.run(|| (state.handler)(Event::Closed));
             }
             _ => {}
         }

@@ -9,7 +9,6 @@ use crate::endpoint_info::{
     PlatformGroupTerminalBlock, agreed_protocol, device_identity, endpoint_info, function_block,
     group_terminal_block, product_instance_id,
 };
-use crate::error::call as call_error;
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
     IMidiEndpointDeviceInformationStatics, MidiEndpointDeviceInformation,
     MidiEndpointDeviceInformationFilters, MidiEndpointDeviceInformationSortOrder,
@@ -75,12 +74,12 @@ pub fn endpoints(filters: MidiEndpointDeviceInformationFilters) -> Result<Vec<En
         operation: Operation::FindAll,
     })?;
     // Read by index: the collection's `IntoIterator` unwraps a failed read.
-    let count = list.Size().map_err(call_error(Operation::VectorViewSize))?;
+    let count = list.Size().map_err(Error::os(Operation::VectorViewSize))?;
     (0..count)
         .map(|index| {
             let endpoint = list
                 .GetAt(index)
-                .map_err(call_error(Operation::VectorViewGetAt))?;
+                .map_err(Error::os(Operation::VectorViewGetAt))?;
             describe(&endpoint)
         })
         .collect()
@@ -179,12 +178,12 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
     .ok_or(Error::Refused {
         operation: Operation::GetDeclaredFunctionBlocks,
     })?;
-    let count = list.Size().map_err(call_error(Operation::VectorViewSize))?;
+    let count = list.Size().map_err(Error::os(Operation::VectorViewSize))?;
     let blocks = (0..count)
         .map(|index| {
             let block = list
                 .GetAt(index)
-                .map_err(call_error(Operation::VectorViewGetAt))?;
+                .map_err(Error::os(Operation::VectorViewGetAt))?;
             platform_block(&block).map(|block| function_block(&block))
         })
         .collect::<Result<_, _>>()?;
@@ -196,12 +195,12 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
         GetGroupTerminalBlocks() -> Option<IVectorView<MidiGroupTerminalBlock>>
     )? {
         Some(list) => {
-            let count = list.Size().map_err(call_error(Operation::VectorViewSize))?;
+            let count = list.Size().map_err(Error::os(Operation::VectorViewSize))?;
             (0..count)
                 .map(|index| {
                     let block = list
                         .GetAt(index)
-                        .map_err(call_error(Operation::VectorViewGetAt))?;
+                        .map_err(Error::os(Operation::VectorViewGetAt))?;
                     platform_terminal_block(&block).map(|block| group_terminal_block(&block))
                 })
                 .collect::<Result<_, _>>()?
@@ -282,7 +281,7 @@ fn bytes(
     // out parameters are live locals of the types the member writes.
     unsafe { read(this, &raw mut len, &raw mut data) }
         .ok()
-        .map_err(call_error(operation))?;
+        .map_err(Error::os(operation))?;
     if data.is_null() {
         return Ok(Vec::new());
     }

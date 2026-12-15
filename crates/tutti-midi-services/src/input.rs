@@ -324,7 +324,7 @@ impl Connection {
     /// The connection as the event source interface `I`.
     fn source<I: windows_core::Interface>(&self) -> Result<I, Error> {
         windows_core::Interface::cast(&self.connection)
-            .map_err(crate::error::call(Operation::QueryInterface))
+            .map_err(Error::os(Operation::QueryInterface))
     }
 }
 
@@ -364,7 +364,7 @@ fn create(
                 settings.wait_for_endpoint_receipt_on_send,
                 settings.auto_reconnect,
             )
-            .map_err(crate::error::call(
+            .map_err(Error::os(
                 Operation::MidiEndpointConnectionSettingsCreateInstance,
             ))?;
             call!(
@@ -383,8 +383,8 @@ fn create(
     // The id is read once, so that closing never has a call to fail. A failure here leaves
     // the connection the session made registered with it until the session closes: with no
     // id there is nothing to disconnect it by.
-    let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(&connection)
-        .map_err(crate::error::call(Operation::QueryInterface))?;
+    let source: IMidiEndpointConnectionSource =
+        windows_core::Interface::cast(&connection).map_err(Error::os(Operation::QueryInterface))?;
     let id = call!(Operation::ConnectionId, source, ConnectionId() -> windows_core::GUID)?;
     Ok((connection, id))
 }
@@ -409,7 +409,7 @@ where
     if let Some(on_device) = on_device {
         let on_device = Arc::new(Mutex::new(on_device));
         let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(connection)
-            .map_err(crate::error::call(Operation::QueryInterface))?;
+            .map_err(Error::os(Operation::QueryInterface))?;
         let disconnected = device_handler(fuse, &on_device, EndpointDeviceEvent::Disconnected);
         tokens.push(Token::EndpointDeviceDisconnected(call!(
             Operation::EndpointDeviceDisconnected,
@@ -472,8 +472,8 @@ where
                 Ok(())
             },
         );
-    let source: IMidiMessageReceivedEventSource = windows_core::Interface::cast(connection)
-        .map_err(crate::error::call(Operation::QueryInterface))?;
+    let source: IMidiMessageReceivedEventSource =
+        windows_core::Interface::cast(connection).map_err(Error::os(Operation::QueryInterface))?;
     call!(
         Operation::MessageReceived,
         source,

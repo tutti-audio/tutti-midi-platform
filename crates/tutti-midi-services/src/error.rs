@@ -433,11 +433,13 @@ impl core::fmt::Display for Operation {
     }
 }
 
-/// The conversion of a failed call `operation` to its error.
-pub(crate) fn call(operation: Operation) -> impl FnOnce(windows_core::Error) -> Error {
-    move |e| Error::Os {
-        operation,
-        code: e.code().0,
+impl Error {
+    /// The conversion of a failed call `operation` to its error.
+    pub(crate) fn os(operation: Operation) -> impl FnOnce(windows_core::Error) -> Error {
+        move |e| Self::Os {
+            operation,
+            code: e.code().0,
+        }
     }
 }
 

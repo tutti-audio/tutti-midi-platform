@@ -174,7 +174,7 @@ impl Session {
         self.closed = true;
         self.session
             .Close()
-            .map_err(crate::error::call(Operation::MidiSessionClose))
+            .map_err(Error::os(Operation::MidiSessionClose))
     }
 }
 

@@ -4,7 +4,7 @@ use tutti_ump::Ump;
 use windows_core::HSTRING;
 
 use crate::call::{abi, call, statics};
-use crate::clock::{Clock, Frequency};
+use crate::clock::{Clock, TimestampFrequency};
 use crate::input::Connection;
 use crate::sys::Windows::Devices::Midi2::{IMidiApiStatics, MidiApi};
 use crate::sys::Windows::Devices::Midi2::{IMidiSessionStatics, MidiSession};
@@ -42,7 +42,7 @@ impl Session {
     ///
     /// `Error::ApiMissing` when the API is not present, `Error::Os` when a read fails,
     /// `Error::Refused` when the service creates no session (it is not running) and
-    /// `Error::Timestamp` for a clock that reports no frequency.
+    /// `Error::ZeroClockFrequency` for a clock that reports no frequency.
     pub fn create(name: &str) -> Result<Self, Error> {
         let clock = Clock::new()?;
         let statics = statics::<MidiSession, IMidiSessionStatics>()?;
@@ -62,7 +62,7 @@ impl Session {
     /// The frequency of the service's clock, whose ticks are the timestamps `send` takes and
     /// `connect`'s handler receives.
     #[must_use]
-    pub fn frequency(&self) -> Frequency {
+    pub fn timestamp_frequency(&self) -> TimestampFrequency {
         self.clock.frequency
     }
 
@@ -78,7 +78,7 @@ impl Session {
 
     /// Opens a connection to the endpoint with device id `endpoint_id` (an `Endpoint::id`).
     /// `on_message` receives each message the endpoint sends: its timestamp, in ticks of the
-    /// service's clock (see [`frequency`](Self::frequency)), and the message. A
+    /// service's clock (see [`timestamp_frequency`](Self::timestamp_frequency)), and the message. A
     /// message the service delivered that cannot be read is the `Err` it receives in its
     /// place (`Error::Os` for a failed read, `Error::NotAMessage` for a word count that is
     /// not a whole message), so a caller counts each drop. It runs on a thread of the

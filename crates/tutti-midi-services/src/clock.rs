@@ -17,9 +17,9 @@ const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
 /// Ticks per second of the service's clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Frequency(NonZeroU64);
+pub struct TimestampFrequency(NonZeroU64);
 
-impl Frequency {
+impl TimestampFrequency {
     /// The frequency `ticks_per_second`; `None` for zero, which no clock has.
     #[must_use]
     pub fn new(ticks_per_second: u64) -> Option<Self> {
@@ -34,16 +34,16 @@ impl Frequency {
 
     /// The nanoseconds `ticks` ticks last, rounded down; `None` past an `i64`.
     #[must_use]
-    pub fn nanos(self, ticks: u64) -> Option<i64> {
+    pub fn to_nanos(self, ticks: u64) -> Option<i64> {
         let nanos = u128::from(ticks) * NANOS_PER_SECOND / u128::from(self.0.get());
         i64::try_from(nanos).ok()
     }
 
     /// The fewest ticks that last at least `nanos` nanoseconds, so that
-    /// `nanos(ticks(n)) >= n`: a message stamped with them is never stamped before `n`.
+    /// `to_nanos(to_ticks(n)) >= n`: a message timestamped with them is never timestamped before `n`.
     /// `None` for a negative time and past a `u64`.
     #[must_use]
-    pub fn ticks(self, nanos: i64) -> Option<u64> {
+    pub fn to_ticks(self, nanos: i64) -> Option<u64> {
         let nanos = u128::try_from(nanos).ok()?;
         let ticks = (nanos * u128::from(self.0.get())).div_ceil(NANOS_PER_SECOND);
         u64::try_from(ticks).ok()
@@ -55,7 +55,7 @@ impl Frequency {
 /// count of it; the binding passes them as they are.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clock {
-    pub(crate) frequency: Frequency,
+    pub(crate) frequency: TimestampFrequency,
     /// `MidiClock.TimestampConstantSendImmediately`: the timestamp that asks for a send now.
     immediate: u64,
 }
@@ -63,7 +63,7 @@ pub(crate) struct Clock {
 #[cfg(windows)]
 impl Clock {
     /// Reads the clock's frequency from the service's API: `Error::ApiMissing` when the API is
-    /// not present, `Error::Os` when a read fails and `Error::Timestamp` for a clock that
+    /// not present, `Error::Os` when a read fails and `Error::ZeroClockFrequency` for a clock that
     /// reports no frequency.
     pub(crate) fn new() -> Result<Self, Error> {
         let clock = statics::<MidiClock, IMidiClockStatics>()?;
@@ -74,7 +74,7 @@ impl Clock {
             TimestampConstantSendImmediately() -> u64
         )?;
         Ok(Self {
-            frequency: Frequency::new(frequency).ok_or(Error::Timestamp)?,
+            frequency: TimestampFrequency::new(frequency).ok_or(Error::ZeroClockFrequency)?,
             immediate,
         })
     }
@@ -97,8 +97,8 @@ mod tests {
 
     const TEN_MHZ: u64 = 10_000_000;
 
-    fn frequency(ticks_per_second: u64) -> Frequency {
-        Frequency::new(ticks_per_second).expect("a nonzero frequency")
+    fn frequency(ticks_per_second: u64) -> TimestampFrequency {
+        TimestampFrequency::new(ticks_per_second).expect("a nonzero frequency")
     }
 
     /// **A tick lasts one over the frequency**: a second of ticks is a second, and a tick at
@@ -106,21 +106,21 @@ mod tests {
     #[test]
     fn a_tick_lasts_one_over_the_frequency() {
         let f = frequency(TEN_MHZ);
-        assert_eq!(f.nanos(TEN_MHZ), Some(1_000_000_000));
-        assert_eq!(f.nanos(1), Some(100));
-        assert_eq!(f.ticks(1_000_000_000), Some(TEN_MHZ));
-        assert_eq!(f.ticks(100), Some(1));
+        assert_eq!(f.to_nanos(TEN_MHZ), Some(1_000_000_000));
+        assert_eq!(f.to_nanos(1), Some(100));
+        assert_eq!(f.to_ticks(1_000_000_000), Some(TEN_MHZ));
+        assert_eq!(f.to_ticks(100), Some(1));
     }
 
     /// **Nanoseconds to ticks rounds up and ticks to nanoseconds rounds down**: at 3 Hz a
     /// tick is 333,333,333.33 ns.
     #[test]
-    fn the_roundings_never_stamp_a_message_early() {
+    fn the_roundings_never_timestamp_a_message_early() {
         let f = frequency(3);
-        assert_eq!(f.nanos(1), Some(333_333_333));
-        assert_eq!(f.ticks(1), Some(1));
-        assert_eq!(f.ticks(333_333_333), Some(1));
-        assert_eq!(f.ticks(333_333_334), Some(2));
+        assert_eq!(f.to_nanos(1), Some(333_333_333));
+        assert_eq!(f.to_ticks(1), Some(1));
+        assert_eq!(f.to_ticks(333_333_333), Some(1));
+        assert_eq!(f.to_ticks(333_333_334), Some(2));
     }
 
     /// **A time survives the round trip no earlier than it was**, and a tick count survives
@@ -140,7 +140,7 @@ mod tests {
                 86_400_000_000_000,
             ] {
                 let back = f
-                    .nanos(f.ticks(nanos).expect("in range"))
+                    .to_nanos(f.to_ticks(nanos).expect("in range"))
                     .expect("in range");
                 assert!(back >= nanos, "{hz} Hz: {nanos} ns came back as {back} ns");
             }
@@ -148,7 +148,10 @@ mod tests {
         for hz in [1_000, TEN_MHZ, 1_000_000_000] {
             let f = frequency(hz);
             for ticks in [0, 1, 2, 1_000_001, 123_456_789_012] {
-                assert_eq!(f.ticks(f.nanos(ticks).expect("in range")), Some(ticks));
+                assert_eq!(
+                    f.to_ticks(f.to_nanos(ticks).expect("in range")),
+                    Some(ticks)
+                );
             }
         }
     }
@@ -157,14 +160,14 @@ mod tests {
     /// and a count past an `i64` of nanoseconds or a `u64` of ticks.
     #[test]
     fn what_is_out_of_range_is_none() {
-        assert_eq!(Frequency::new(0), None);
-        assert_eq!(frequency(TEN_MHZ).ticks(-1), None);
-        assert_eq!(frequency(1).nanos(u64::MAX), None);
+        assert_eq!(TimestampFrequency::new(0), None);
+        assert_eq!(frequency(TEN_MHZ).to_ticks(-1), None);
+        assert_eq!(frequency(1).to_nanos(u64::MAX), None);
         assert_eq!(
-            frequency(1_000_000_000).ticks(i64::MAX),
+            frequency(1_000_000_000).to_ticks(i64::MAX),
             Some(i64::MAX as u64)
         );
-        assert_eq!(frequency(u64::MAX).ticks(i64::MAX), None);
+        assert_eq!(frequency(u64::MAX).to_ticks(i64::MAX), None);
     }
 }
 
@@ -202,7 +205,12 @@ mod service_tests {
         let first = call!(Operation::Now, service, Now() -> u64).expect("a reading");
         let second = call!(Operation::Now, service, Now() -> u64).expect("a reading");
         let after = qpc();
-        let nanos = |ticks| clock.frequency.nanos(ticks).expect("a reading is in range");
+        let nanos = |ticks| {
+            clock
+                .frequency
+                .to_nanos(ticks)
+                .expect("a reading is in range")
+        };
         let (before, first, second, after) =
             (nanos(before), nanos(first), nanos(second), nanos(after));
         assert!(

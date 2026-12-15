@@ -10,9 +10,9 @@ use std::time::Instant;
 const HANG_GUARD: Duration = Duration::from_secs(60);
 
 /// The deadline of one wait: [`HANG_GUARD`] after it starts.
-pub(crate) struct Wait(Instant);
+pub(crate) struct Deadline(Instant);
 
-impl Wait {
+impl Deadline {
     pub(crate) fn start() -> Self {
         Self(Instant::now() + HANG_GUARD)
     }

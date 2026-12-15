@@ -5,7 +5,7 @@
 //!
 //! The crate takes and returns `tutti-ump`'s `Ump` for a message and the service's own
 //! ticks for a time: the service carries UMP words as they are, and its timestamps are
-//! `QueryPerformanceCounter` ticks, whose rate is `Session::frequency`. Pairing them
+//! `QueryPerformanceCounter` ticks, whose rate is `Session::timestamp_frequency`. Pairing them
 //! with another clock is the caller's.
 //!
 //! The OS API is `Windows.Devices.Midi2` (Windows MIDI Services). Its units are UMP words
@@ -79,7 +79,7 @@ mod ports;
 #[cfg(windows)]
 pub use client::{Session, ensure_service_available};
 #[cfg(windows)]
-pub use clock::Frequency;
+pub use clock::TimestampFrequency;
 #[cfg(windows)]
 pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 #[cfg(windows)]

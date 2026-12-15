@@ -42,12 +42,12 @@ pub enum Error {
     BufferFull,
     /// The service's clock reports no frequency.
     #[error("the service's clock reports no frequency")]
-    Timestamp,
+    ZeroClockFrequency,
     /// The time is further ahead than the service schedules: it refuses a time more than 20 s
     /// ahead of its clock (`MIDI_MAX_ALLOWED_SCHEDULER_SECONDS_INTO_FUTURE`). The refusal is
     /// final for that message.
     #[error("the time is too far ahead for the service to schedule")]
-    TooFarAhead,
+    TimestampOutOfRange,
     /// The service delivered words that are not one whole UMP message.
     #[error("the service delivered {words} words, which are not one UMP message")]
     NotAMessage {

@@ -47,7 +47,7 @@ pub struct EndpointDeviceWatcher {
 
 /// The change handler and the fuse that contains its panics, shared by the four
 /// event handlers.
-struct Sink<F> {
+struct HandlerState<F> {
     handler: Mutex<F>,
     fuse: Arc<Fuse>,
 }
@@ -62,7 +62,7 @@ enum Token {
 }
 
 impl EndpointDeviceWatcher {
-    /// Starts watching the standard endpoints and the diagnostic loopback pair. `on_change`
+    /// Starts reporting changes to the standard endpoints and the diagnostic loopback pair. `on_change`
     /// receives each change on a thread of the service, one at a time; a panic out of it is
     /// contained at the handler's `extern` boundary and ends the delivery
     /// ([`panicked`](Self::panicked)).
@@ -98,7 +98,7 @@ impl EndpointDeviceWatcher {
             operation: Operation::MidiEndpointDeviceWatcherCreate,
         })?;
         let fuse = Arc::new(Fuse::new());
-        let sink = Arc::new(Sink {
+        let state = Arc::new(HandlerState {
             handler: Mutex::new(on_change),
             fuse: Arc::clone(&fuse),
         });
@@ -108,25 +108,29 @@ impl EndpointDeviceWatcher {
             tokens: Vec::new(),
             fuse,
         };
-        this.register(&sink, &loopbacks)?;
+        this.register(&state, &loopbacks)?;
         call!(Operation::Start, this.watcher, Start())?;
         Ok(this)
     }
 
     /// Registers the four handlers, each recording its token as it succeeds.
-    fn register<F>(&mut self, sink: &Arc<Sink<F>>, loopbacks: &LoopbackIds) -> Result<(), Error>
+    fn register<F>(
+        &mut self,
+        state: &Arc<HandlerState<F>>,
+        loopbacks: &LoopbackIds,
+    ) -> Result<(), Error>
     where
         F: FnMut(Result<Notification, Error>) + Send + 'static,
     {
         let call_error = crate::error::call;
         let added = {
-            let (sink, loopbacks) = (Arc::clone(sink), loopbacks.clone());
+            let (state, loopbacks) = (Arc::clone(state), loopbacks.clone());
             TypedEventHandler::<
                 MidiEndpointDeviceWatcher,
                 MidiEndpointDeviceInformationAddedEventArgs,
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationAddedEventArgs>| {
-                    deliver_event(&sink, args, |args| {
+                    deliver_event(&state, args, |args| {
                         call!(Operation::AddedDevice, *args, AddedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::AddedDevice }))
                             .and_then(|device| loopbacks.describe(&device))
@@ -141,13 +145,13 @@ impl EndpointDeviceWatcher {
             .map_err(call_error(Operation::Added))?;
         self.tokens.push(Token::Added(token));
         let removed = {
-            let sink = Arc::clone(sink);
+            let state = Arc::clone(state);
             TypedEventHandler::<
                 MidiEndpointDeviceWatcher,
                 MidiEndpointDeviceInformationRemovedEventArgs,
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationRemovedEventArgs>| {
-                    deliver_event(&sink, args, |args| {
+                    deliver_event(&state, args, |args| {
                         // Only the id is read: what else a departed device still answers
                         // is not defined.
                         call!(Operation::RemovedDevice, *args, RemovedDevice() -> Option<MidiEndpointDeviceInformation>)
@@ -166,13 +170,13 @@ impl EndpointDeviceWatcher {
             .map_err(call_error(Operation::Removed))?;
         self.tokens.push(Token::Removed(token));
         let updated = {
-            let (sink, loopbacks) = (Arc::clone(sink), loopbacks.clone());
+            let (state, loopbacks) = (Arc::clone(state), loopbacks.clone());
             TypedEventHandler::<
                 MidiEndpointDeviceWatcher,
                 MidiEndpointDeviceInformationUpdatedEventArgs,
             >::new(
                 move |_, args: Ref<MidiEndpointDeviceInformationUpdatedEventArgs>| {
-                    deliver_event(&sink, args, |args| {
+                    deliver_event(&state, args, |args| {
                         call!(Operation::UpdatedDevice, *args, UpdatedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::UpdatedDevice }))
                             .and_then(|device| loopbacks.describe(&device))
@@ -187,9 +191,9 @@ impl EndpointDeviceWatcher {
             .map_err(call_error(Operation::Updated))?;
         self.tokens.push(Token::Updated(token));
         let stopped = {
-            let sink = Arc::clone(sink);
+            let state = Arc::clone(state);
             TypedEventHandler::<MidiEndpointDeviceWatcher, IInspectable>::new(move |_, _| {
-                deliver(&sink, Err(Error::WatcherStopped));
+                deliver(&state, Err(Error::WatcherStopped));
                 Ok(())
             })
         };
@@ -204,12 +208,12 @@ impl EndpointDeviceWatcher {
 
 /// Hands the handler one change, or why there is none.
 fn deliver<F: FnMut(Result<Notification, Error>)>(
-    sink: &Sink<F>,
+    state: &HandlerState<F>,
     change: Result<Notification, Error>,
 ) {
     // A panic of the handler is read off the fuse (`EndpointDeviceWatcher::panicked`).
-    let _ = sink.fuse.run(|| {
-        let mut handler = sink.handler.lock();
+    let _ = state.fuse.run(|| {
+        let mut handler = state.handler.lock();
         (*handler)(change);
     });
 }
@@ -217,7 +221,7 @@ fn deliver<F: FnMut(Result<Notification, Error>)>(
 /// The body of an event handler: delivers what `read` makes of the event's arguments, or
 /// `Error::Refused` when the service passes none.
 fn deliver_event<F, A>(
-    sink: &Sink<F>,
+    state: &HandlerState<F>,
     args: Ref<A>,
     read: impl FnOnce(&A) -> Result<Notification, Error>,
 ) -> windows_core::Result<()>
@@ -231,7 +235,7 @@ where
         }),
         read,
     );
-    deliver(sink, change);
+    deliver(state, change);
     Ok(())
 }
 

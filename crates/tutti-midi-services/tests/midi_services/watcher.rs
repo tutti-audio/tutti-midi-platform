@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::mpsc::channel;
 
-use crate::deadline::Wait;
+use crate::deadline::Deadline;
 use tutti_midi_services::{
     EndpointDeviceWatcher, Notification, endpoints, ensure_service_available,
 };
@@ -26,7 +26,7 @@ fn a_started_watcher_reports_each_listed_endpoint_as_added() {
         let _ = tx.send(change);
     })
     .expect("the watcher starts");
-    let wait = Wait::start();
+    let wait = Deadline::start();
     while !waiting.is_empty() {
         let change = wait
             .recv(&changes)

@@ -91,7 +91,7 @@ impl LoopbackIds {
             None
         };
         // One endpoint's unreadable properties leave that endpoint undescribed, not the
-        // listing, a resolve or a watch failed.
+        // listing, a resolve or the watcher failed.
         let info = read_endpoint_info(information).ok();
         Ok(Endpoint {
             id,

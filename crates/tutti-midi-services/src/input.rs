@@ -121,7 +121,7 @@ impl Connection {
     ///
     /// # Errors
     ///
-    /// `Error::Closed` for a closed connection, `Error::TooFarAhead` for one more than 20 s ahead, which the service
+    /// `Error::Closed` for a closed connection, `Error::TimestampOutOfRange` for one more than 20 s ahead, which the service
     /// refuses, `Error::BufferFull` when the service cannot take the message now and
     /// `Error::MessageRefused` for any other refusal.
     pub fn send(&self, at: Option<u64>, ump: &Ump) -> Result<(), Error> {
@@ -153,7 +153,7 @@ impl Connection {
         } else if result.contains(MidiSendMessageResults::BufferFull) {
             Err(Error::BufferFull)
         } else if result.contains(MidiSendMessageResults::TimestampOutOfRange) {
-            Err(Error::TooFarAhead)
+            Err(Error::TimestampOutOfRange)
         } else {
             Err(Error::MessageRefused { bits: result.0 })
         }

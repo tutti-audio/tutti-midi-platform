@@ -123,11 +123,17 @@ fn an_endpoint_lists_its_protocol_and_blocks() {
             port.expect("a block is created"),
         );
         let blocks = NSArray::from_retained_slice(&[keys, port]);
-        endpoint
-            .registerFunctionBlocks_markAsStatic_error(&blocks, true)
-            .expect("the blocks register");
-        endpoint
-            .setEnabled_error(true)
+        // CoreMIDI refuses an endpoint call with `kMIDINotPermitted` for a few
+        // milliseconds while other processes create endpoints, and posts no event
+        // to wait on: the call is repeated for a bounded time.
+        let not_permitted =
+            |error: &objc2::rc::Retained<objc2_foundation::NSError>| error.code() == -10844;
+        let bound = std::time::Duration::from_secs(2);
+        support::attempts(bound, not_permitted, || {
+            endpoint.registerFunctionBlocks_markAsStatic_error(&blocks, true)
+        })
+        .expect("the blocks register");
+        support::attempts(bound, not_permitted, || endpoint.setEnabled_error(true))
             .expect("the endpoint enables");
         endpoint
     };

@@ -110,7 +110,7 @@ pub enum LegacyEvent {
     },
     /// What the system announce port says.
     Notification(Notification),
-    /// Any other event: a queue control, an SMF meta event, a subscription event, or one whose
+    /// Any other event: a queue control, an SMF meta event, or one whose
     /// fields are outside what its message holds. Its data is not given.
     Other,
 }
@@ -130,7 +130,8 @@ impl LegacyEvent {
         // SAFETY: the caller's contract is `decode`'s.
         unsafe { decode(ev, at) }
             .or_else(|| {
-                Notification::of(ev.type_, [ev.data[0], ev.data[1]]).map(Self::Notification)
+                Notification::of(ev.type_, [ev.data[0], ev.data[1], ev.data[2], ev.data[3]])
+                    .map(Self::Notification)
             })
             .unwrap_or(Self::Other)
     }
@@ -982,6 +983,21 @@ mod tests {
                 crate::ClientId::new(130).unwrap(),
                 crate::PortId::new(9).unwrap()
             )))
+        );
+        announce.type_ = sys::SND_SEQ_EVENT_PORT_SUBSCRIBED;
+        announce.data[..4].copy_from_slice(&[130, 9, 4, 1]);
+        assert_eq!(
+            decoded(&announce),
+            LegacyEvent::Notification(Notification::PortSubscribed {
+                sender: crate::Address::new(
+                    crate::ClientId::new(130).unwrap(),
+                    crate::PortId::new(9).unwrap()
+                ),
+                dest: crate::Address::new(
+                    crate::ClientId::new(4).unwrap(),
+                    crate::PortId::new(1).unwrap()
+                ),
+            })
         );
     }
 }

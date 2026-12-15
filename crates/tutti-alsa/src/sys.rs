@@ -267,6 +267,18 @@ pub(crate) const SND_SEQ_EVENT_PORT_EXIT: u8 = 64;
 /// `SND_SEQ_EVENT_PORT_CHANGE` — announced when a port's info is set (its name or
 /// capabilities); the data begins with its address.
 pub(crate) const SND_SEQ_EVENT_PORT_CHANGE: u8 = 65;
+/// `SND_SEQ_EVENT_PORT_SUBSCRIBED` — announced when ports are connected; the data is a
+/// `snd_seq_connect_t` (sender address, then destination address).
+pub(crate) const SND_SEQ_EVENT_PORT_SUBSCRIBED: u8 = 66;
+/// `SND_SEQ_EVENT_PORT_UNSUBSCRIBED` — announced when ports are disconnected; the data is a
+/// `snd_seq_connect_t`.
+pub(crate) const SND_SEQ_EVENT_PORT_UNSUBSCRIBED: u8 = 67;
+/// `SND_SEQ_EVENT_UMP_EP_CHANGE` — a client's UMP Endpoint info changed; the data is a
+/// `snd_seq_ev_ump_notify_t` (client, block).
+pub(crate) const SND_SEQ_EVENT_UMP_EP_CHANGE: u8 = 68;
+/// `SND_SEQ_EVENT_UMP_BLOCK_CHANGE` — a client's UMP Block info changed; the data is a
+/// `snd_seq_ev_ump_notify_t`.
+pub(crate) const SND_SEQ_EVENT_UMP_BLOCK_CHANGE: u8 = 69;
 
 /// `SND_SEQ_ADDRESS_SUBSCRIBERS` — deliver to everything subscribed to the
 /// sending port, rather than to one named address.

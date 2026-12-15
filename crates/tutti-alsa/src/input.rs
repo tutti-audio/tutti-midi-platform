@@ -23,8 +23,8 @@ pub enum Event {
     },
     /// What the system announce port says.
     Notification(Notification),
-    /// Any other event: the sequencer's own event (a port subscribed to, an
-    /// Endpoint changed). Its words are not a message and are not given.
+    /// Any other event: one the sequencer sends that is no message and no
+    /// [`Notification`]. Its words are not given.
     Other,
 }
 
@@ -46,11 +46,7 @@ impl Event {
                 };
             }
         }
-        Notification::of(
-            ev.type_,
-            [ev.ump[0].to_ne_bytes()[0], ev.ump[0].to_ne_bytes()[1]],
-        )
-        .map_or(Self::Other, Self::Notification)
+        Notification::of(ev.type_, ev.ump[0].to_ne_bytes()).map_or(Self::Other, Self::Notification)
     }
 }
 
@@ -88,13 +84,71 @@ impl Client {
 mod tests {
     use super::*;
     use crate::ports::{Address, ClientId, PortId};
+    use tutti_ump::function_block::Number;
 
     fn event(kind: u8, client: u8, port: u8) -> Event {
+        event_data(kind, [client, port, 0, 0])
+    }
+
+    fn event_data(kind: u8, data: [u8; 4]) -> Event {
         Event::from_event(&sys::snd_seq_ump_event_t {
             type_: kind,
-            ump: [u32::from_ne_bytes([client, port, 0, 0]), 0, 0, 0],
+            ump: [u32::from_ne_bytes(data), 0, 0, 0],
             ..Default::default()
         })
+    }
+
+    fn address(client: u8, port: u8) -> Address {
+        Address::new(ClientId::new(client).unwrap(), PortId::new(port).unwrap())
+    }
+
+    /// A subscription notice names the sender and then the destination
+    /// (`snd_seq_connect_t`), and a UMP change names the client and the block
+    /// (`snd_seq_ev_ump_notify_t`).
+    #[test]
+    fn a_subscription_and_a_ump_change_carry_their_payloads() {
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_PORT_SUBSCRIBED, [130, 1, 4, 2]),
+            Event::Notification(Notification::PortSubscribed {
+                sender: address(130, 1),
+                dest: address(4, 2),
+            })
+        );
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_PORT_UNSUBSCRIBED, [4, 2, 130, 1]),
+            Event::Notification(Notification::PortUnsubscribed {
+                sender: address(4, 2),
+                dest: address(130, 1),
+            })
+        );
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_UMP_EP_CHANGE, [130, 0, 0, 0]),
+            Event::Notification(Notification::UmpEpChange(ClientId::new(130).unwrap()))
+        );
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_UMP_BLOCK_CHANGE, [130, 31, 0, 0]),
+            Event::Notification(Notification::UmpBlockChange {
+                client: ClientId::new(130).unwrap(),
+                block: Number::new(31).unwrap(),
+            })
+        );
+        // A destination or block no table has is no announcement.
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_PORT_SUBSCRIBED, [130, 1, 255, 2]),
+            Event::Other
+        );
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_PORT_UNSUBSCRIBED, [130, 1, 4, 254]),
+            Event::Other
+        );
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_UMP_BLOCK_CHANGE, [130, 32, 0, 0]),
+            Event::Other
+        );
+        assert_eq!(
+            event_data(sys::SND_SEQ_EVENT_UMP_EP_CHANGE, [192, 0, 0, 0]),
+            Event::Other
+        );
     }
 
     /// Each announcement kind names its client, and a port kind its port too.
@@ -140,7 +194,7 @@ mod tests {
     #[test]
     fn another_event_is_other_never_a_message() {
         assert_eq!(event(sys::SND_SEQ_EVENT_NOTEON, 130, 9), Event::Other);
-        assert_eq!(event(66, 130, 9), Event::Other);
+        assert_eq!(event(70, 130, 9), Event::Other);
         // An announcement whose bytes are no client or port says nothing.
         assert_eq!(event(sys::SND_SEQ_EVENT_PORT_START, 255, 255), Event::Other);
         assert_eq!(event(sys::SND_SEQ_EVENT_PORT_START, 5, 254), Event::Other);

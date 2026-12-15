@@ -5,6 +5,7 @@ use crate::client::Client;
 use crate::error::Error;
 use crate::ports::{Address, ClientId, PortId};
 use crate::sys;
+use tutti_ump::function_block::Number;
 
 /// An announcement from the system announce port, with the client (and port)
 /// it names.
@@ -23,22 +24,67 @@ pub enum Notification {
     PortExit(Address),
     /// A port's info changed (its name or capabilities): its address.
     PortChange(Address),
+    /// `SND_SEQ_EVENT_PORT_SUBSCRIBED`: ports were connected (`snd_seq_connect_t`).
+    PortSubscribed {
+        /// The sending port.
+        sender: Address,
+        /// The receiving port.
+        dest: Address,
+    },
+    /// `SND_SEQ_EVENT_PORT_UNSUBSCRIBED`: ports were disconnected (`snd_seq_connect_t`).
+    PortUnsubscribed {
+        /// The sending port.
+        sender: Address,
+        /// The receiving port.
+        dest: Address,
+    },
+    /// `SND_SEQ_EVENT_UMP_EP_CHANGE`: a client's UMP Endpoint info changed
+    /// (`snd_seq_ev_ump_notify_t`): its number.
+    UmpEpChange(ClientId),
+    /// `SND_SEQ_EVENT_UMP_BLOCK_CHANGE`: a client's UMP Block info changed
+    /// (`snd_seq_ev_ump_notify_t`).
+    UmpBlockChange {
+        /// The client.
+        client: ClientId,
+        /// The Function Block.
+        block: Number,
+    },
 }
 
 impl Notification {
-    /// What an event of type `kind` announces, if it says a client or port
-    /// started, exited or changed. The event's data begins with `address`, the
-    /// client (and port) it is about; one that is no address is no announcement.
-    pub(crate) fn of(kind: u8, address: [u8; 2]) -> Option<Self> {
-        let client = ClientId::new(address[0]);
-        let address = || Some(Address::new(client?, PortId::new(address[1])?));
+    /// What an event of type `kind` announces, if it is one of the sequencer's own
+    /// notices. The event's data begins with `data`: an address (`snd_seq_addr_t`) for a
+    /// client or port notice, two addresses (`snd_seq_connect_t`) for a subscription and a
+    /// client and block (`snd_seq_ev_ump_notify_t`) for a UMP change. Data that is no
+    /// address, or no block, is no announcement.
+    pub(crate) fn of(kind: u8, data: [u8; 4]) -> Option<Self> {
+        let client = ClientId::new(data[0]);
+        let address = |at: usize| {
+            Some(Address::new(
+                ClientId::new(data[at])?,
+                PortId::new(data[at + 1])?,
+            ))
+        };
         match kind {
             sys::SND_SEQ_EVENT_CLIENT_START => client.map(Self::ClientStart),
             sys::SND_SEQ_EVENT_CLIENT_EXIT => client.map(Self::ClientExit),
             sys::SND_SEQ_EVENT_CLIENT_CHANGE => client.map(Self::ClientChange),
-            sys::SND_SEQ_EVENT_PORT_START => address().map(Self::PortStart),
-            sys::SND_SEQ_EVENT_PORT_EXIT => address().map(Self::PortExit),
-            sys::SND_SEQ_EVENT_PORT_CHANGE => address().map(Self::PortChange),
+            sys::SND_SEQ_EVENT_PORT_START => address(0).map(Self::PortStart),
+            sys::SND_SEQ_EVENT_PORT_EXIT => address(0).map(Self::PortExit),
+            sys::SND_SEQ_EVENT_PORT_CHANGE => address(0).map(Self::PortChange),
+            sys::SND_SEQ_EVENT_PORT_SUBSCRIBED => Some(Self::PortSubscribed {
+                sender: address(0)?,
+                dest: address(2)?,
+            }),
+            sys::SND_SEQ_EVENT_PORT_UNSUBSCRIBED => Some(Self::PortUnsubscribed {
+                sender: address(0)?,
+                dest: address(2)?,
+            }),
+            sys::SND_SEQ_EVENT_UMP_EP_CHANGE => client.map(Self::UmpEpChange),
+            sys::SND_SEQ_EVENT_UMP_BLOCK_CHANGE => Some(Self::UmpBlockChange {
+                client: client?,
+                block: Number::new(data[1])?,
+            }),
             _ => None,
         }
     }

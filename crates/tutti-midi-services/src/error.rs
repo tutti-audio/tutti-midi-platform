@@ -296,10 +296,12 @@ pub enum Operation {
     VectorViewSize,
 }
 
-impl core::fmt::Display for Operation {
-    /// The member as `Class.Member`.
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
+impl Operation {
+    /// The member as `Class.Member`, which `Display` writes: the name Microsoft's reference gives
+    /// it, with a note in parentheses for a handler's registration or removal.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
             Self::Added => "MidiEndpointDeviceWatcher.Added (registering the handler)",
             Self::AddedDevice => "MidiEndpointDeviceInformationAddedEventArgs.AddedDevice",
             Self::ConnectionId => "IMidiEndpointConnectionSource.ConnectionId",
@@ -440,7 +442,14 @@ impl core::fmt::Display for Operation {
             Self::UpdatedDevice => "MidiEndpointDeviceInformationUpdatedEventArgs.UpdatedDevice",
             Self::VectorViewGetAt => "IVectorView.GetAt",
             Self::VectorViewSize => "IVectorView.Size",
-        })
+        }
+    }
+}
+
+impl core::fmt::Display for Operation {
+    /// The member as [`name`](Self::name) gives it.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -471,6 +480,14 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **`Operation::name` is the text `Display` writes**, a `'static` string a caller can keep.
+    #[test]
+    fn an_operation_names_its_member_as_display_does() {
+        let name: &'static str = Operation::CreateEndpointConnection.name();
+        assert_eq!(name, "MidiSession.CreateEndpointConnection");
+        assert_eq!(Operation::Open.to_string(), Operation::Open.name());
+    }
 
     /// **An error's text names the WinRT member as `Class.Member`**, the one a reader finds in
     /// Microsoft's reference, with the `HRESULT` of a failure.

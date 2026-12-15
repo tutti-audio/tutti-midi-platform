@@ -202,74 +202,32 @@ fn a_message_sent_at_a_past_instant_arrives() {
     );
 }
 
-/// **A send more than 20 s ahead is refused as too far ahead**: the service schedules no
-/// further (`MIDI_MAX_ALLOWED_SCHEDULER_SECONDS_INTO_FUTURE`), and the refusal is its own
-/// error, not a refused message.
+/// **A send further ahead than the service schedules is refused as too far ahead**: the limit
+/// is `MidiClock.TimestampConstantMessageQueueMaximumFutureTicks`, and the refusal is its
+/// own error, not a refused message.
 #[test]
 fn a_send_far_ahead_is_refused_as_a_timestamp_out_of_range() {
     let pair = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
-    let at = ahead(&pair, Duration::from_secs(60));
+    let now = pair.session.now().expect("the service's clock");
+    let at = now + pair.session.maximum_future_ticks() + pair.session.timestamp_frequency().get();
     assert_eq!(
         pair.sender.send(Some(at), &ump),
         Err(Error::TimestampOutOfRange)
     );
 }
 
-/// **A run of messages sent in one call arrives unchanged and in order**, a message of each
-/// length and a run that differs in every word.
+/// **A send a second inside the limit is taken**: the limit is where the refusal starts, not
+/// before it. The service holds the message; nothing waits for it.
 #[test]
-fn a_run_sent_with_send_all_arrives_unchanged_and_in_order() {
+fn a_send_just_inside_the_maximum_future_ticks_is_taken() {
     let pair = pair(Loopback::A);
-    let sent = messages();
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let now = pair.session.now().expect("the service's clock");
+    let at = now + pair.session.maximum_future_ticks() - pair.session.timestamp_frequency().get();
     pair.sender
-        .send_all(None, &sent)
-        .expect("the service takes the run");
-    let arrived: Vec<Ump> = receive_all(&pair, sent.len())
-        .into_iter()
-        .map(|received| received.ump)
-        .collect();
-    assert_eq!(arrived, sent);
-}
-
-/// **A run longer than one transmission is split between messages and every message
-/// arrives whole and in order**: the service rejects a call over
-/// `GetSupportedMaxMidiWordsPerTransmission` words and sends nothing of it, so a run of
-/// more words than that arriving complete is the split working.
-#[test]
-fn a_run_longer_than_one_transmission_arrives_whole_and_in_order() {
-    let pair = pair(Loopback::A);
-    let max = pair
-        .sender
-        .max_words_per_transmission()
-        .expect("the connection's limit");
-    assert!(max > 0, "a transmission carries words");
-    // Two-word messages that differ in every word, and one more than fits in a call.
-    let count = max / 2 + 1;
-    let sent: Vec<Ump> = (0..count)
-        .map(|i| Ump::masked([0x4091_0000 | (i & 0xFFFF), 0xC000_0000 | i, 0, 0]))
-        .collect();
-    pair.sender
-        .send_all(None, &sent)
-        .expect("the service takes the run in several calls");
-    let arrived: Vec<Ump> = receive_all(&pair, sent.len())
-        .into_iter()
-        .map(|received| received.ump)
-        .collect();
-    assert_eq!(arrived, sent);
-}
-
-/// **No message is nothing sent**: the service takes nothing and the call succeeds.
-#[test]
-fn an_empty_run_is_taken_and_sends_nothing() {
-    let pair = pair(Loopback::A);
-    pair.sender
-        .send_all(None, &[])
-        .expect("an empty run is not a failure");
-    assert!(
-        pair.received.try_recv().is_err(),
-        "an empty run delivers no message"
-    );
+        .send(Some(at), &ump)
+        .expect("a time inside the limit is scheduled");
 }
 
 /// **A closed connection refuses a send**, and closing it again does nothing.

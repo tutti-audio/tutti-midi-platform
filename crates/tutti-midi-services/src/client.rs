@@ -66,6 +66,14 @@ impl Session {
         self.clock.frequency
     }
 
+    /// How far ahead of [`now`](Self::now) the service schedules a message, in ticks
+    /// (`MidiClock.TimestampConstantMessageQueueMaximumFutureTicks`). A message sent
+    /// further ahead fails with `Error::TimestampOutOfRange`.
+    #[must_use]
+    pub fn maximum_future_ticks(&self) -> u64 {
+        self.clock.maximum_future_ticks
+    }
+
     /// The service's clock now, in ticks: a point to send at or to compare a received
     /// timestamp with.
     ///

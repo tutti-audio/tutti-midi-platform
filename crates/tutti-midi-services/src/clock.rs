@@ -58,6 +58,9 @@ pub(crate) struct Clock {
     pub(crate) frequency: TimestampFrequency,
     /// `MidiClock.TimestampConstantSendImmediately`: the timestamp that asks for a send now.
     immediate: u64,
+    /// `MidiClock.TimestampConstantMessageQueueMaximumFutureTicks`: how far ahead of `Now` the
+    /// service schedules a message.
+    pub(crate) maximum_future_ticks: u64,
 }
 
 #[cfg(windows)]
@@ -73,9 +76,15 @@ impl Clock {
             clock,
             TimestampConstantSendImmediately() -> u64
         )?;
+        let maximum_future_ticks = call!(
+            Operation::TimestampConstantMessageQueueMaximumFutureTicks,
+            clock,
+            TimestampConstantMessageQueueMaximumFutureTicks() -> u64
+        )?;
         Ok(Self {
             frequency: TimestampFrequency::new(frequency).ok_or(Error::ZeroClockFrequency)?,
             immediate,
+            maximum_future_ticks,
         })
     }
 

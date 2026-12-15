@@ -43,9 +43,10 @@ pub enum Error {
     /// The service's clock reports no frequency.
     #[error("the service's clock reports no frequency")]
     ZeroClockFrequency,
-    /// The time is further ahead than the service schedules: it refuses a time more than 20 s
-    /// ahead of its clock (`MIDI_MAX_ALLOWED_SCHEDULER_SECONDS_INTO_FUTURE`). The refusal is
-    /// final for that message.
+    /// The time is further ahead than the service schedules
+    /// (`MidiSendMessageResults.TimestampOutOfRange`; the limit is
+    /// `Session::maximum_future_ticks` ahead of the clock). The refusal is final for that
+    /// message.
     #[error("the time is too far ahead for the service to schedule")]
     TimestampOutOfRange,
     /// The service delivered words that are not one whole UMP message.
@@ -199,6 +200,8 @@ pub enum Operation {
     SupportsSendingJitterReductionTimestamps,
     /// `Timestamp`.
     Timestamp,
+    /// `TimestampConstantMessageQueueMaximumFutureTicks`.
+    TimestampConstantMessageQueueMaximumFutureTicks,
     /// `TimestampConstantSendImmediately`.
     TimestampConstantSendImmediately,
     /// `TimestampFrequency`.

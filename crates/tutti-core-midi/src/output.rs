@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 mod coremidi {
     use crate::client::Client;
-    use crate::clock::Timebase;
+    use crate::clock::HostTime;
     use crate::error::{Error, Operation};
     use crate::ports::{Destination, Endpoint};
     use crate::virtual_endpoint::protocol_id;
@@ -15,16 +15,24 @@ mod coremidi {
     };
     use std::fmt;
     use std::marker::PhantomData;
-    use std::time::Duration;
     use tutti_ump::Ump;
     use tutti_ump::stream::Protocol;
 
     /// A CoreMIDI output port (`MIDIPortRef` made by `MIDIOutputPortCreate`). Owns its port, which is disposed on drop.
     ///
-    /// `Send` and `Sync` without an `unsafe impl`: the port is an opaque `u32`
-    /// reference into CoreMIDI, whose objects are internally synchronised.
+    /// It also owns the buffer each send builds its event list in: one of the most
+    /// CoreMIDI allows a list (65 536 bytes), made in [`new`](Self::new), so a send
+    /// allocates nothing and takes no lock. `send` takes `&mut self` for that buffer,
+    /// which fits CoreMIDI's model of an output port as one MIDI stream to each
+    /// destination (`MIDIOutputPortCreate`'s discussion); a second stream is a second
+    /// port.
+    ///
+    /// `Send` without an `unsafe impl`: the port is an opaque `u32` reference into
+    /// CoreMIDI, whose objects are internally synchronised.
     pub struct Output {
         port: MIDIPortRef,
+        // Zeroed and filled by each send, up to what its packets need.
+        buffer: Box<[u32]>,
     }
 
     impl fmt::Debug for Output {
@@ -48,23 +56,33 @@ mod coremidi {
                 MIDIOutputPortCreate(client.get(), name.as_concrete_TypeRef(), &mut port)
             };
             Error::check(Operation::MIDIOutputPortCreate, status)?;
-            Ok(Self { port })
+            Ok(Self {
+                port,
+                buffer: vec![0; EVENT_LIST_MAX_WORDS].into_boxed_slice(),
+            })
         }
 
         /// Sends `packets` to `destination` as one event list in `protocol`: each is a
-        /// UMP message and the time CoreMIDI holds it until, as a duration since the
-        /// host clock's origin (the clock [`host_ticks`](crate::host_ticks) reads), or
-        /// `None` to deliver it now. CoreMIDI copies the words before the call returns.
+        /// UMP message and the host time CoreMIDI holds it until, or `None` to deliver
+        /// it now (`MIDISendEventList` reads a timestamp of 0 as "now"). CoreMIDI
+        /// copies the words before the call returns. A virtual destination reads the
+        /// stamp as sent, so a message sent with `None` arrives stamped 0.
         ///
-        /// The list is built in a buffer this call allocates, so it is for a control
-        /// thread.
+        /// The timestamps of a list must be in ascending order
+        /// (`MIDIServices.h`, `MIDIEventList`), and `None` is the timestamp 0: a
+        /// `Some` followed by a `None` is descending, and CoreMIDI's behaviour for it
+        /// is not documented. This call does not reorder or check.
+        ///
+        /// The list is built in the port's own buffer: the call allocates nothing and
+        /// takes no lock. A list is at most 65 536 bytes (`MIDIEventListAdd`: "Large
+        /// sysex messages must be sent in smaller event lists"); splitting a longer one
+        /// is the caller's choice, so it is refused.
         ///
         /// # Errors
         ///
-        /// [`Error::EventListFull`]
-        /// when a packet does not fit the list (a message is at most 4 words, so the
-        /// buffer sized for `packets` holds them all), and [`Error::Os`] when
-        /// CoreMIDI refuses the send (the destination went away).
+        /// [`Error::EventListFull`] when the packets, with the headers CoreMIDI adds,
+        /// do not fit in 65 536 bytes, and [`Error::Os`] when CoreMIDI refuses the
+        /// send (the destination went away).
         ///
         /// Only a destination receives; a source is another type:
         ///
@@ -72,26 +90,25 @@ mod coremidi {
         /// use tutti_core_midi::{Endpoint, Output, Source};
         /// use tutti_ump::stream::Protocol;
         ///
-        /// fn send_to_a_source(port: &Output, source: &Endpoint<Source>) {
+        /// fn send_to_a_source(port: &mut Output, source: &Endpoint<Source>) {
         ///     let _ = port.send(source, Protocol::Midi2, &[]);
         /// }
         /// ```
         pub fn send(
-            &self,
+            &mut self,
             destination: &Endpoint<Destination>,
             protocol: Protocol,
-            packets: &[(Option<Duration>, Ump)],
+            packets: &[(Option<HostTime>, Ump)],
         ) -> Result<(), Error> {
             let protocol = protocol_id(protocol);
-            let base = Timebase::get();
             let words: usize = packets.iter().map(|(_, ump)| ump.words().len()).sum();
-            let mut buffer = vec![0u32; capacity(packets.len(), words)];
+            let used = capacity(packets.len(), words).min(self.buffer.len());
             let list = EventList::new(
-                &mut buffer,
+                &mut self.buffer[..used],
                 protocol,
                 packets.iter().map(|(time, ump)| {
                     // The timestamp 0 is "now".
-                    (time.map_or(0, |time| base.ticks(time)), ump.words())
+                    (time.map_or(0, HostTime::get), ump.words())
                 }),
             )?;
             // SAFETY: `self.port` is the live port `new` created, `destination.reference()`
@@ -118,6 +135,11 @@ mod coremidi {
     const PACKET_HEADER_WORDS: usize = 3;
     /// Words `MIDIEventListInit` writes: the header and the first packet's header.
     const INIT_WORDS: usize = HEADER_WORDS + PACKET_HEADER_WORDS;
+    /// The most bytes of an event list CoreMIDI takes (`MIDIEventListAdd`: "The maximum
+    /// size of a event list is 65536 bytes").
+    pub(crate) const EVENT_LIST_MAX_BYTES: usize = 65_536;
+    /// [`EVENT_LIST_MAX_BYTES`] in words.
+    pub(crate) const EVENT_LIST_MAX_WORDS: usize = EVENT_LIST_MAX_BYTES / size_of::<u32>();
     /// Words kept past what the packets need, so a packet's end alignment never decides
     /// whether it fits.
     const SLACK_WORDS: usize = 3;
@@ -136,18 +158,21 @@ mod coremidi {
     }
 
     impl<'a> EventList<'a> {
-        /// Zeroes `buffer` and fills it with a list in `protocol` holding each of `packets` (its time
-        /// timestamp in host ticks, 0 for now, and its UMP words), in order.
+        /// Zeroes `buffer` and fills it with a list in `protocol` holding each of `packets` (its
+        /// timestamp in host ticks, and its UMP words), in order. A buffer past
+        /// [`EVENT_LIST_MAX_BYTES`] is used up to that size.
         ///
         /// # Errors
         ///
         /// [`Error::EventListFull`] when a packet does not fit the buffer, which is
-        /// [`capacity`] words for what it holds.
+        /// [`capacity`] words for what it holds, or the 65 536 bytes of a list.
         pub(crate) fn new<'w>(
             buffer: &'a mut [u32],
             protocol: MIDIProtocolID,
             packets: impl IntoIterator<Item = (MIDITimeStamp, &'w [u32])>,
         ) -> Result<Self, Error> {
+            let room = buffer.len().min(EVENT_LIST_MAX_WORDS);
+            let buffer = &mut buffer[..room];
             if buffer.len() < INIT_WORDS {
                 return Err(Error::EventListFull);
             }
@@ -220,6 +245,27 @@ mod coremidi {
                 EventList::new(&mut tiny, midi2(), []).map(|_| ()),
                 Err(Error::EventListFull)
             );
+        }
+
+        /// A list is at most 65 536 bytes (`MIDIEventListAdd`): 4 000 two-word packets
+        /// (each is its three header words and its words) fill 80 000 bytes, so the
+        /// list is refused whatever the buffer holds, and a list that fits is not.
+        #[test]
+        fn a_list_past_65536_bytes_is_refused() {
+            let words = [0x4090_3C00, 0x8000_0000];
+            // Distinct times, since `MIDIEventListAdd` joins packets of one time.
+            let at = |count: u64| (1..=count).map(|time| (time, &words[..]));
+            let packets: Vec<_> = at(4_000).collect();
+            let mut big = vec![0u32; capacity(packets.len(), packets.len() * 2)];
+            assert!(big.len() * 4 > EVENT_LIST_MAX_BYTES);
+            assert_eq!(
+                EventList::new(&mut big, midi2(), packets).map(|_| ()),
+                Err(Error::EventListFull)
+            );
+            // 3 000 packets are 3 000 * 5 words = 60 000 bytes plus the header.
+            let fits: Vec<_> = at(3_000).collect();
+            let mut buffer = vec![0u32; capacity(fits.len(), fits.len() * 2)];
+            assert!(EventList::new(&mut buffer, midi2(), fits).is_ok());
         }
 
         /// A buffer of `capacity` words holds every packet it was sized for.

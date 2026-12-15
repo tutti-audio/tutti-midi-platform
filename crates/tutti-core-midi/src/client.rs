@@ -165,9 +165,12 @@ mod coremidi {
         ///
         /// The closure is given here, once, because the client is made once and never
         /// disposed: it receives the notifications for the life of the process. It runs
-        /// inside CoreMIDI, on the run loop of the thread that created the client
-        /// ([`run_notifications`] runs that loop): it must not wait on a call into
-        /// CoreMIDI. A panic out of it is contained: the notification is lost and
+        /// inside CoreMIDI, on the run loop that was current where `MIDIClientCreate` was
+        /// first called in the process (`MIDIServices.h`, `MIDINotifyProc`). That is
+        /// this call's thread unless another library in the process created a CoreMIDI
+        /// client before it; then the notifications arrive on that library's run loop
+        /// and not on this thread. [`run_notifications`] runs the calling thread's
+        /// loop. The closure must not wait on a call into CoreMIDI. A panic out of it is contained: the notification is lost and
         /// [`panic_count`](Self::panic_count) counts it.
         ///
         /// Keep the returned client (or a clone) for the process's life: this call is
@@ -274,11 +277,18 @@ mod coremidi {
     /// Runs the calling thread's run loop (`CFRunLoopRun`), in which a client's
     /// notifications arrive.
     ///
-    /// CoreMIDI sends a client's notifications to the run loop of the thread that
-    /// created the process's client ([`Client::new`](crate::Client::new)),
-    /// and only while that thread runs the loop. The call returns when the loop is
-    /// stopped, which nothing here does, and at once when the loop has no source or
-    /// timer: a thread that did not create the process's client has none.
+    /// CoreMIDI sends a client's notifications to the run loop that was current where
+    /// `MIDIClientCreate` was first called in the process (`MIDIServices.h`,
+    /// `MIDINotifyProc`), and only while that thread runs the loop. That is the thread
+    /// of [`Client::new`](crate::Client::new) unless another library in the process
+    /// created a CoreMIDI client first; then it is that library's thread, and this
+    /// call on the thread of `Client::new` returns at once.
+    ///
+    /// **This call waits** until the loop is stopped, which nothing here does: a loop
+    /// that has a source (the thread that created the client has one) keeps the thread
+    /// in this call for the life of the process, so the app runs it on a thread it
+    /// dedicates to it. It returns at once when the loop has no source or timer: a
+    /// thread that did not create the process's client has none.
     pub fn run_notifications() {
         CFRunLoop::run_current();
     }

@@ -10,7 +10,20 @@
 )]
 
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Why the running case did no check, when it did none: set by [`skip`], reported and
+/// cleared by [`main_thread_cases`].
+static SKIPPED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Records that the running case checked nothing, because `reason`. A case that
+/// returns early passes, so the line it prints is the only sign that nothing ran: it
+/// goes to the output of the run as `test <case> ... ok (skipped: <reason>)`.
+pub fn skip(reason: &str) {
+    println!("skipped: {reason}");
+    *SKIPPED.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.to_owned());
+}
 
 /// The major version of the macOS the process runs on (15 for macOS 15.x), from
 /// `sw_vers -productVersion`; `None` off macOS, where the command does not exist.
@@ -70,7 +83,10 @@ pub fn main_thread_cases(cases: &[(&str, fn())]) {
                 .any(|f| if exact { name == f } else { name.contains(f) });
         if chosen {
             case();
-            println!("test {name} ... ok");
+            match SKIPPED.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                Some(reason) => println!("test {name} ... ok (skipped: {reason})"),
+                None => println!("test {name} ... ok"),
+            }
         }
     }
 }

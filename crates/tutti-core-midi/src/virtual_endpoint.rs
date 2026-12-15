@@ -208,38 +208,6 @@ fn platform_block(id: u8, info: &Info, name: Option<&str>) -> Result<PlatformBlo
     })
 }
 
-/// The numbers CoreMIDI gave the blocks, in the order they were registered, from the
-/// `(name, number)` pairs it lists: by name when every registered name is non-empty
-/// and distinct, since a listing need not keep the order, and otherwise in the
-/// listed order, which the count guards. `None` when the listing is not of the
-/// registered blocks: another count, or a name that is not listed exactly once.
-pub(crate) fn numbers_in_registered_order(
-    registered: &[PlatformBlock],
-    listed: &[(String, u8)],
-) -> Option<Vec<u8>> {
-    if registered.len() != listed.len() {
-        return None;
-    }
-    let names: Vec<&str> = registered.iter().map(|b| b.name.as_str()).collect();
-    let distinct = names
-        .iter()
-        .enumerate()
-        .all(|(i, name)| !name.is_empty() && !names[..i].contains(name));
-    if !distinct {
-        return Some(listed.iter().map(|(_, number)| *number).collect());
-    }
-    names
-        .iter()
-        .map(|name| {
-            let mut found = listed.iter().filter(|(listed, _)| listed == name);
-            match (found.next(), found.next()) {
-                (Some((_, number)), None) => Some(*number),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod blocks_tests {
     use super::*;
@@ -425,75 +393,6 @@ mod blocks_tests {
     fn no_blocks_map_to_no_blocks() {
         assert_eq!(platform_blocks(&[]), Ok(Vec::new()));
     }
-
-    fn named(name: &str) -> PlatformBlock {
-        PlatformBlock {
-            name: name.into(),
-            direction: 3,
-            first_group: 0,
-            groups_spanned: 1,
-            max_sysex8_streams: 0,
-            midi1: 0,
-            ui_hint: 0,
-            enabled: true,
-        }
-    }
-
-    fn listed(pairs: &[(&str, u8)]) -> Vec<(String, u8)> {
-        pairs.iter().map(|(n, k)| ((*n).into(), *k)).collect()
-    }
-
-    /// Distinct names are matched by name, so a listing in another order still gives
-    /// each registered block its own number.
-    #[test]
-    fn numbers_are_matched_to_registered_blocks_by_name() {
-        let registered = [named("a"), named("b")];
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("b", 7), ("a", 6)])),
-            Some(vec![6, 7])
-        );
-    }
-
-    /// Names that repeat or are empty cannot identify a block, so the listed order is
-    /// the registered order.
-    #[test]
-    fn numbers_of_unnamed_or_repeated_blocks_follow_the_listed_order() {
-        let registered = [named(""), named("")];
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("", 4), ("", 5)])),
-            Some(vec![4, 5])
-        );
-        let twins = [named("x"), named("x")];
-        assert_eq!(
-            numbers_in_registered_order(&twins, &listed(&[("x", 1), ("x", 2)])),
-            Some(vec![1, 2])
-        );
-    }
-
-    /// A listing of another count, or without a registered name, is not of the
-    /// registered blocks.
-    #[test]
-    fn a_listing_that_is_not_of_the_registered_blocks_has_no_numbers() {
-        let registered = [named("a"), named("b")];
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("a", 1)])),
-            None
-        );
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("a", 1), ("c", 2)])),
-            None
-        );
-        assert_eq!(
-            numbers_in_registered_order(&registered, &listed(&[("a", 1), ("a", 2)])),
-            None
-        );
-        // Unnamed blocks are matched by order, so only the count can refuse a listing.
-        let unnamed = [named(""), named("")];
-        assert_eq!(
-            numbers_in_registered_order(&unnamed, &listed(&[("", 1)])),
-            None
-        );
-    }
 }
 
 /// How `registerFunctionBlocks:markAsStatic:error:` failed.
@@ -618,6 +517,7 @@ mod endpoint_create_tests {
 mod coremidi {
     use super::*;
     use crate::client::Client;
+    use crate::clock::HostTime;
     use crate::endpoint_info::FunctionBlockInfo;
     use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Receiver};
@@ -627,8 +527,7 @@ mod coremidi {
     use core_foundation::string::CFString;
     use coremidi_sys::{
         MIDIDestinationCreateWithProtocol, MIDIEndpointDispose, MIDIEndpointRef, MIDIProtocolID,
-        MIDIReceivedEventList, MIDISourceCreateWithProtocol, MIDITimeStamp, kMIDIProtocol_1_0,
-        kMIDIProtocol_2_0,
+        MIDIReceivedEventList, MIDISourceCreateWithProtocol, kMIDIProtocol_1_0, kMIDIProtocol_2_0,
     };
     use objc2::AnyThread;
     use objc2::rc::{Retained, autoreleasepool};
@@ -641,7 +540,6 @@ mod coremidi {
     use objc2_foundation::{NSArray, NSError, NSString};
     use std::fmt;
     use std::sync::Arc;
-    use std::time::Duration;
     use tutti_midi1::U7;
     use tutti_midi1::device_inquiry::IdentityReply;
     use tutti_rt_lock::RwLock;
@@ -660,9 +558,6 @@ mod coremidi {
         };
         id as MIDIProtocolID
     }
-
-    /// Send this timestamp to mean "now" (CoreMIDI treats 0 as immediate delivery).
-    const MIDI_TIMESTAMP_NOW: MIDITimeStamp = 0;
 
     /// A CoreMIDI virtual source (`MIDISourceCreateWithProtocol`) that speaks the UMP protocol it was created with.
     ///
@@ -705,7 +600,13 @@ mod coremidi {
             Ok(Self { source, protocol })
         }
 
-        /// Publishes one UMP message to the endpoint's subscribers, delivered now.
+        /// Publishes one UMP message to the endpoint's subscribers, stamped `at`.
+        ///
+        /// A virtual source puts the time on what it publishes: a timestamp of 0 is
+        /// not "now" for `MIDIReceivedEventList`, and subscribers read it as the time
+        /// 0 (`MIDIServices.h`: "the driver or virtual source is responsible for
+        /// putting proper timestamps in the packets"). For "now" pass
+        /// [`HostTime::now`].
         ///
         /// The message's words are its type's length (`Ump::words`: a JR Timestamp
         /// is 1 word, a note 1 to 2, SysEx8 4). CoreMIDI copies them, so no lifetime
@@ -716,23 +617,24 @@ mod coremidi {
         /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status, and
         /// [`Error::EventListFull`] when the message does not fit an event list (a
         /// message is at most 4 words, so it always does).
-        pub fn send(&self, ump: &Ump) -> Result<(), Error> {
-            publish(self.source, self.protocol, ump)
+        pub fn send(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
+            publish(self.source, self.protocol, at, ump)
         }
     }
 
-    /// Publishes one UMP message on the source `endpoint` in `protocol`, delivered now.
+    /// Publishes one UMP message on the source `endpoint` in `protocol`, stamped `at`.
     ///
     /// `endpoint` is a live source: the caller keeps it alive across the call, and
     /// disposes it only when no call is running. The list CoreMIDI reads is built here and copied by the call.
     pub(crate) fn publish(
         endpoint: MIDIEndpointRef,
         protocol: MIDIProtocolID,
+        at: HostTime,
         ump: &Ump,
     ) -> Result<(), Error> {
         // A single message is at most 4 words, one packet.
         let mut buffer = [0u32; capacity(1, 4)];
-        let list = EventList::new(&mut buffer, protocol, [(MIDI_TIMESTAMP_NOW, ump.words())])?;
+        let list = EventList::new(&mut buffer, protocol, [(at.get(), ump.words())])?;
         // SAFETY: `endpoint` is a live source (the caller's contract), and `list`
         // points to an initialised event list that outlives the call, which CoreMIDI
         // copies.
@@ -773,12 +675,21 @@ mod coremidi {
         fn a_message_of_each_length_is_sent() {
             let source = VirtualSource::new(test_client(), "tutti-core-midi-test", Protocol::Midi2)
                 .expect("CoreMIDI");
-            assert_eq!(source.send(&Ump::masked([0x0020_1234, 0, 0, 0])), Ok(()));
             assert_eq!(
-                source.send(&Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])),
+                source.send(HostTime::now(), &Ump::masked([0x0020_1234, 0, 0, 0])),
                 Ok(())
             );
-            assert_eq!(source.send(&Ump::masked([0x5001_0000, 1, 2, 3])), Ok(()));
+            assert_eq!(
+                source.send(
+                    HostTime::now(),
+                    &Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                source.send(HostTime::now(), &Ump::masked([0x5001_0000, 1, 2, 3])),
+                Ok(())
+            );
         }
     }
 
@@ -787,10 +698,9 @@ mod coremidi {
     /// handed to the callback given at creation, on CoreMIDI's delivery thread, with
     /// its time. A packet carries several messages back to back, each one's length
     /// in its message type; the callback gets one call per message, in order, with
-    /// its packet's time. The time is the Mach host clock's reading (the one
-    /// [`host_ticks`](crate::host_ticks) reads) as the duration since that clock's
-    /// origin, or `None` when the sender gave no time (a host time of 0: delivery
-    /// now). A packet that ends inside a message drops that tail and counts it
+    /// its packet's time. The time is the packet's own timestamp as a [`HostTime`],
+    /// the Mach host clock's reading ([`HostTime::now`] reads the same clock;
+    /// [`Timebase`](crate::Timebase) converts it to a duration). A packet that ends inside a message drops that tail and counts it
     /// ([`truncated_packets`](Self::truncated_packets)). Owns its endpoint, which is disposed on
     /// drop.
     ///
@@ -840,11 +750,11 @@ mod coremidi {
             on_ump: F,
         ) -> Result<Self, Error>
         where
-            F: FnMut(Option<Duration>, Ump) + Send + 'static,
+            F: FnMut(HostTime, Ump) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             let client = client.get();
-            let receiver = Receiver::ump(on_ump);
+            let mut receiver = Receiver::ump(on_ump);
             let name = CFString::new(name);
             let mut endpoint: MIDIEndpointRef = 0;
             // SAFETY: `client` is a live client, `name` outlives the call, `endpoint`
@@ -861,6 +771,7 @@ mod coremidi {
                 )
             };
             Error::check(Operation::MIDIDestinationCreateWithProtocol, status)?;
+            receiver.handed_over();
             Ok(Self { endpoint, receiver })
         }
 
@@ -969,19 +880,21 @@ mod coremidi {
     }
 
     impl UmpSender {
-        /// Publishes one UMP message to the endpoint's subscribers, delivered now, in
-        /// the protocol the endpoint was created with.
+        /// Publishes one UMP message to the endpoint's subscribers, stamped `at`, in
+        /// the protocol the endpoint was created with. As for
+        /// [`VirtualSource::send`](crate::VirtualSource::send), a stamp of 0 is not
+        /// "now": pass [`HostTime::now`].
         ///
         /// # Errors
         ///
         /// [`Error::EndpointGone`] once the endpoint is dropped, and [`Error::Os`]
         /// when `MIDIReceivedEventList` returns a non-zero status.
-        pub fn send(&self, ump: &Ump) -> Result<(), Error> {
+        pub fn send(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
             let live = self.live.read();
             if !*live {
                 return Err(Error::EndpointGone);
             }
-            publish(self.source, self.protocol, ump)
+            publish(self.source, self.protocol, at, ump)
         }
 
         /// How many packets ended inside a message, whose tail was dropped.
@@ -1038,7 +951,7 @@ mod coremidi {
             on_ump: F,
         ) -> Result<Self, Error>
         where
-            F: FnMut(Option<Duration>, Ump) + Send + 'static,
+            F: FnMut(HostTime, Ump) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             // `ClassType::class` panics on a missing class; the lookup by name is the
@@ -1050,8 +963,9 @@ mod coremidi {
             }
             // Declared before the endpoint, so it drops after the endpoint is taken
             // down: the endpoint's callback reads it.
-            let receiver = Receiver::ump(on_ump);
+            let mut receiver = Receiver::ump(on_ump);
             let endpoint = catch_in_pool(|| allocate(name, protocol, device, instance, &receiver))?;
+            receiver.handed_over();
             Ok(Self {
                 endpoint: DisposeOnDrop::new(endpoint, disable_and_release),
                 protocol,
@@ -1080,8 +994,9 @@ mod coremidi {
         /// CoreMIDI accepts the registration only while the endpoint is disabled, and
         /// numbers the blocks itself, in registration order. `blocks` are given in
         /// number order with their numbers running from 0 without a gap, and each
-        /// handle's [`number`](FunctionBlock::number) reads the number CoreMIDI gave it:
-        /// that is the number other apps read.
+        /// handle's [`number`](FunctionBlock::number) is the number CoreMIDI gave the
+        /// block object passed to it (the endpoint keeps those objects, as macOS 26.6
+        /// was seen to): that is the number other apps read.
         ///
         /// On macOS 15.8.2 the registration has been seen to report failure without an
         /// error after registering the blocks; that is accepted when the endpoint holds
@@ -1095,9 +1010,8 @@ mod coremidi {
         /// the registration (with the `NSError` code `kMIDINotPermitted`, -10844, in the
         /// refusal it gives while other processes create endpoints),
         /// [`Error::NoObject`] when it refuses to make a block or the registration
-        /// reports failure without an error, [`Error::BlockNumber`] for a number the
-        /// spec cannot hold, and [`Error::UnexpectedBlocks`] when CoreMIDI lists blocks
-        /// other than the registered ones.
+        /// reports failure without an error, and [`Error::BlockNumber`] for a number the
+        /// spec cannot hold.
         pub fn register_function_blocks(
             &self,
             blocks: &[(Info, Option<&str>)],
@@ -1110,28 +1024,25 @@ mod coremidi {
                     .iter()
                     .map(function_block)
                     .collect::<Result<Vec<_>, _>>()?;
-                let function_blocks = NSArray::from_retained_slice(&function_blocks);
-                register(endpoint, &function_blocks, blocks.len(), is_static)?;
-                // The handles are the endpoint's own blocks, found by the numbers
-                // CoreMIDI gave: a block the endpoint held before is not one of ours.
-                // SAFETY: a plain getter on the live endpoint.
-                let endpoint_blocks = unsafe { endpoint.mutableFunctionBlocks() };
-                let listed = endpoint_blocks
-                    .iter()
+                let array = NSArray::from_retained_slice(&function_blocks);
+                register(endpoint, &array, blocks.len(), is_static)?;
+                // The endpoint keeps the objects passed, not copies, so each is its
+                // own handle and reads the number CoreMIDI gave it.
+                function_blocks
+                    .into_iter()
                     .map(|block| {
-                        // SAFETY: plain getters on a live block.
-                        let (name, id) =
-                            unsafe { (block.name().to_string(), block.functionBlockID()) };
-                        ((name, id), block)
+                        // SAFETY: a plain getter on a live block.
+                        let id = unsafe { block.functionBlockID() };
+                        Ok((Number::new(id).ok_or(Error::BlockNumber(id))?, block))
                     })
-                    .collect::<Vec<_>>();
-                handles_in_registered_order(&blocks, listed)
+                    .collect::<Result<Vec<_>, Error>>()
             })?;
             Ok(registered
                 .into_iter()
                 .map(|(number, block)| FunctionBlock {
                     block,
                     number,
+                    live: Arc::clone(&self.live),
                     _main: self._main,
                 })
                 .collect())
@@ -1172,6 +1083,10 @@ mod coremidi {
 
         /// A handle that sends on the endpoint's source from any thread. The source is
         /// the one CoreMIDI reports now: take the handle once the endpoint is enabled.
+        /// `MIDIUMPMutableEndpoint.h` does not say the source survives
+        /// [`set_enabled`](Self::set_enabled) `(false)`; on macOS 26.6 the source keeps its
+        /// reference and unique id when the endpoint is hidden and shown again, and a
+        /// handle taken before still publishes on it.
         ///
         /// # Errors
         ///
@@ -1194,6 +1109,11 @@ mod coremidi {
     /// endpoint is up. Each step is one CoreMIDI call and returns its error. A block
     /// of a static registration cannot be changed, and the OS says so in the error.
     ///
+    /// A call after the endpoint is dropped is [`Error::EndpointGone`]: the block is no
+    /// longer the endpoint's, and `MIDIUMPMutableFunctionBlock.h` says a change of a
+    /// registered block is propagated to the system-wide cache. [`number`](Self::number)
+    /// still reads.
+    ///
     /// It stays on the main thread of the endpoint, as the class is documented to:
     ///
     /// ```compile_fail,E0277
@@ -1203,6 +1123,9 @@ mod coremidi {
     pub struct FunctionBlock {
         block: Retained<MIDIUMPMutableFunctionBlock>,
         number: Number,
+        // Whether the endpoint is still up: its drop sets it false, and a call on the
+        // block after that is refused by name.
+        live: Arc<RwLock<bool>>,
         // Makes the type `!Send` and `!Sync` whatever its fields are.
         _main: MainThreadMarker,
     }
@@ -1216,6 +1139,16 @@ mod coremidi {
     }
 
     impl FunctionBlock {
+        /// Runs one CoreMIDI call on the block in a pool and a [`catch`], once the
+        /// endpoint is known to be up.
+        fn call<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+            let live = self.live.read();
+            if !*live {
+                return Err(Error::EndpointGone);
+            }
+            catch_in_pool(f)
+        }
+
         /// The number CoreMIDI gave the block, which other apps read as its Function
         /// Block number.
         #[must_use]
@@ -1228,10 +1161,11 @@ mod coremidi {
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped,
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses (a block of a static registration).
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
-            catch_in_pool(|| {
+            self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setEnabled_error(enabled) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetEnabled, &e))
@@ -1249,19 +1183,21 @@ mod coremidi {
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped, and
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception.
         pub fn info(&self) -> Result<FunctionBlockInfo, Error> {
-            catch_in_pool(|| Ok(crate::endpoint_info::block_info(&self.block)))
+            self.call(|| Ok(crate::endpoint_info::block_info(&self.block)))
         }
 
         /// Renames the block (`setName:error:`).
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped,
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses.
         pub fn set_name(&self, name: &str) -> Result<(), Error> {
-            catch_in_pool(|| {
+            self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setName_error(&NSString::from_str(name)) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetName, &e))
@@ -1291,6 +1227,7 @@ mod coremidi {
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped,
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses.
         pub fn reconfigure(
@@ -1300,7 +1237,7 @@ mod coremidi {
             midi1: Option<Midi1Bandwidth>,
             ui_hint: UserInterfaceHint,
         ) -> Result<(), Error> {
-            catch_in_pool(|| {
+            self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe {
                     self.block
@@ -1316,36 +1253,6 @@ mod coremidi {
         }
     }
 
-    /// The handles of the blocks just registered, with the numbers CoreMIDI gave them,
-    /// in the order of `registered`, from the endpoint's `(name, number)` blocks:
-    /// the ones the endpoint held before are left out, by the number the registered
-    /// blocks start at.
-    fn handles_in_registered_order(
-        registered: &[PlatformBlock],
-        listed: Vec<((String, u8), Retained<MIDIUMPMutableFunctionBlock>)>,
-    ) -> Result<Vec<(Number, Retained<MIDIUMPMutableFunctionBlock>)>, Error> {
-        let before = listed.len().saturating_sub(registered.len());
-        let (pairs, objects): (Vec<_>, Vec<_>) = listed.into_iter().skip(before).unzip();
-        let numbers =
-            numbers_in_registered_order(registered, &pairs).ok_or(Error::UnexpectedBlocks {
-                registered: registered.len(),
-                listed: pairs.len(),
-            })?;
-        numbers
-            .into_iter()
-            .map(|number| {
-                let at = pairs
-                    .iter()
-                    .position(|(_, listed)| *listed == number)
-                    .ok_or(Error::BlockNumber(number))?;
-                Ok((
-                    Number::new(number).ok_or(Error::BlockNumber(number))?,
-                    objects[at].clone(),
-                ))
-            })
-            .collect()
-    }
-
     /// The endpoint, allocated and initialised: disabled, with no Function Blocks.
     fn allocate(
         name: &str,
@@ -1358,8 +1265,8 @@ mod coremidi {
         // arguments, the strings and `info` live across their calls, and the callback
         // block is the receiver's, which CoreMIDI copies before `init` returns. The
         // block outlives the endpoint: the receiver outlives it (`VirtualEndpoint`
-        // takes the endpoint down first), and `Receiver::new` also leaks one
-        // reference to the block.
+        // takes the endpoint down first), and the receiver's drop also leaks one
+        // reference to the block once this call has succeeded.
         unsafe {
             let info = MIDI2DeviceInfo::initWithManufacturerID_family_modelNumber_revisionLevel(
                 MIDI2DeviceInfo::alloc(),

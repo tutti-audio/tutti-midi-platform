@@ -123,8 +123,9 @@ pub enum Error {
     /// one, and it is never disposed (see [`Client`](crate::Client)).
     #[error("the process's CoreMIDI client is already made")]
     ClientExists,
-    /// A message does not fit the event list it is sent in.
-    #[error("the message does not fit the event list")]
+    /// The packets do not fit one event list: CoreMIDI's list holds at most 65 536
+    /// bytes (`MIDIEventListAdd`).
+    #[error("the packets do not fit one event list of at most 65536 bytes")]
     EventListFull,
     /// The endpoint a send was for has been dropped.
     #[error("the endpoint was dropped")]
@@ -139,15 +140,6 @@ pub enum Error {
     /// CoreMIDI numbered a Function Block outside the 5 bits the spec holds.
     #[error("CoreMIDI numbered a Function Block {0}, which the spec cannot hold")]
     BlockNumber(u8),
-    /// CoreMIDI listed blocks other than the ones registered (another count, or a
-    /// registered name that is not listed once).
-    #[error("CoreMIDI listed {listed} Function Blocks for the {registered} registered")]
-    UnexpectedBlocks {
-        /// How many blocks were registered.
-        registered: usize,
-        /// How many CoreMIDI listed.
-        listed: usize,
-    },
     /// The unique id names an object that is not a source (or destination) as asked.
     #[error("CoreMIDI object {0} is not the kind of endpoint asked for")]
     WrongObjectType(UniqueId),

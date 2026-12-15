@@ -5,17 +5,21 @@ use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_midi::{
+    MIDIUMPEndpointWasAddedNotification, MIDIUMPEndpointWasRemovedNotification,
     MIDIUMPEndpointWasUpdatedNotification, MIDIUMPFunctionBlockWasUpdatedNotification,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSNotificationName, NSObjectProtocol, NSOperationQueue,
+};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use std::time::Instant;
 use tutti_core_midi::{
-    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, FunctionBlockInfo, Input, Output,
-    VirtualEndpoint, endpoints, find_destination, find_source,
+    BlockRefusal, Client, Destination, Endpoint, EndpointInfo, Error, FunctionBlock,
+    FunctionBlockInfo, HostTime, Input, Output, Source, VirtualDestination, VirtualEndpoint,
+    VirtualSource, destinations, endpoints, find_destination, find_source, sources,
 };
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
@@ -30,6 +34,11 @@ use tutti_ump::sysex8::MaxStreams;
 use tutti_ump::{Group, Ump};
 
 use crate::support::OsFunctionBlock;
+
+/// What a case that needs `MIDIUMPMutableEndpoint` reports on a macOS before 15, where
+/// it checked the refusal by name and nothing else.
+const BEFORE_15: &str =
+    "macOS before 15 has no MIDIUMPMutableEndpoint: only its refusal was checked";
 
 const KEYS: &str = "tutti-core-midi-test Keys";
 const PORT: &str = "tutti-core-midi-test Port";
@@ -91,7 +100,7 @@ fn create_with(
     instance: &ProductInstanceId,
     blocks: &[(Info, Option<&str>)],
     is_static: bool,
-    on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
+    on_ump: impl FnMut(HostTime, Ump) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
     let retry = |error: &Error| error.raw_os_error() == Some(-10844);
     let endpoint = VirtualEndpoint::new(
@@ -115,7 +124,7 @@ fn create(
     name: &str,
     instance: &ProductInstanceId,
     blocks: &[(Info, Option<&str>)],
-    on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
+    on_ump: impl FnMut(HostTime, Ump) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
     create_with(name, instance, blocks, true, on_ump)
 }
@@ -172,7 +181,7 @@ fn jr() -> Ump {
 /// must be refused by name. The name and the id are unique on the machine, so a
 /// case never meets an endpoint of another case or of another test run.
 fn endpoint(
-    on_ump: impl FnMut(Option<Duration>, Ump) + Send + 'static,
+    on_ump: impl FnMut(HostTime, Ump) + Send + 'static,
 ) -> Option<(VirtualEndpoint, Vec<FunctionBlock>, String)> {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     let id = crate::support::unique_name("tutti-core-midi");
@@ -187,6 +196,7 @@ fn endpoint(
         Some((endpoint, blocks, id))
     } else {
         assert_eq!(created.err(), Some(Error::UmpEndpointUnsupported));
+        crate::support::skip(BEFORE_15);
         None
     }
 }
@@ -214,9 +224,9 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     };
     let ours = listed(&id);
     assert_eq!(ours.protocol, MaybeReserved::Value(Protocol::Midi2));
-    assert!(ours.offered.static_function_blocks);
+    assert!(ours.static_function_blocks);
     assert_eq!(
-        ours.offered.number_of_function_blocks,
+        ours.number_of_function_blocks,
         MaybeReserved::Value(Count::new(2).unwrap())
     );
     assert!(ours.source_unique_id.is_some() && ours.destination_unique_id.is_some());
@@ -299,6 +309,7 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
         // Before macOS 15 there is no endpoint to register on; the block's refusal is
         // checked without CoreMIDI in the unit tests of `platform_blocks`.
         assert_eq!(refused.err(), Some(Error::UmpEndpointUnsupported));
+        crate::support::skip(BEFORE_15);
         return;
     }
     assert_eq!(
@@ -324,6 +335,7 @@ pub(crate) fn a_42_character_instance_id_is_listed_intact() {
     );
     if major < 15 {
         assert_eq!(created.err(), Some(Error::UmpEndpointUnsupported));
+        crate::support::skip(BEFORE_15);
         return;
     }
     let _endpoint = created.expect("macOS 15 accepts 42 characters");
@@ -349,7 +361,7 @@ pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {
     )
     .expect("the destination is listed");
     let client = client();
-    let out = Output::new(client, "tutti-core-midi-test-out").expect("an output port");
+    let mut out = Output::new(client, "tutti-core-midi-test-out").expect("an output port");
     out.send(&destination, Protocol::Midi2, &[(None, jr())])
         .expect("the destination accepts the list");
     while rx
@@ -389,13 +401,317 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
     endpoint
         .sender()
         .expect("the endpoint reports its source")
-        .send(&jr())
+        .send(HostTime::now(), &jr())
         .expect("the source accepts the send");
     while rx
         .recv_timeout(HANG_GUARD)
         .expect("the message published on the source arrives")
         != jr()
     {}
+}
+
+/// **A virtual source's stamp reaches an input port as given** (`MIDIReceivedEventList`:
+/// a timestamp of 0 is not "now", the source puts the time on what it publishes): a
+/// message stamped with the host clock arrives with that time, and one stamped 0
+/// arrives at 0, not replaced by the time of its delivery.
+pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
+    let name = crate::support::unique_name("tutti-core-midi-test-source");
+    let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
+    let listed = sources()
+        .into_iter()
+        .find(|s| s.name().as_deref() == Some(name.as_str()))
+        .expect("the virtual source is listed");
+    let (tx, rx) = mpsc::channel();
+    let _port = Input::connect(
+        client(),
+        "tutti-core-midi-test-in",
+        Protocol::Midi2,
+        &listed,
+        || (),
+        move |(), time, ump| {
+            let _ = tx.send((time, ump));
+        },
+    )
+    .expect("an input port connected to the source");
+    let stamped = HostTime::now();
+    for at in [stamped, HostTime::new(0)] {
+        source.send(at, &jr()).expect("the source accepts the send");
+        let (time, ump) = rx
+            .recv_timeout(HANG_GUARD)
+            .expect("the message published on the source arrives");
+        assert_eq!((time, ump), (at, jr()));
+    }
+}
+
+/// The listed source `name`, as another app finds it.
+fn source_named(name: &str) -> Option<Endpoint<Source>> {
+    sources()
+        .into_iter()
+        .find(|s| s.name().as_deref() == Some(name))
+}
+
+/// The listed destination `name`, as another app finds it.
+fn destination_named(name: &str) -> Option<Endpoint<Destination>> {
+    destinations()
+        .into_iter()
+        .find(|d| d.name().as_deref() == Some(name))
+}
+
+/// A virtual destination `name` whose callback sends each message and its time on the
+/// returned channel, and the listed endpoint it is.
+fn destination(
+    name: &str,
+) -> (
+    VirtualDestination,
+    Endpoint<Destination>,
+    mpsc::Receiver<(HostTime, Ump)>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let made = VirtualDestination::new(client(), name, Protocol::Midi2, move |time, ump| {
+        let _ = tx.send((time, ump));
+    })
+    .expect("a virtual destination");
+    let listed = destination_named(name).expect("the virtual destination is listed");
+    (made, listed, rx)
+}
+
+/// Sends on drop the id of the thread that dropped it: it proves a callback's captured
+/// state is dropped, and where.
+struct DropSignal(mpsc::Sender<std::thread::ThreadId>);
+
+impl Drop for DropSignal {
+    fn drop(&mut self) {
+        let _ = self.0.send(std::thread::current().id());
+    }
+}
+
+/// **A virtual source and a virtual destination leave the listing when dropped**
+/// (`MIDIEndpointDispose`): each is listed under its name while it lives, and not after
+/// its drop returns.
+pub(crate) fn a_dropped_virtual_source_or_destination_leaves_the_listing() {
+    let name = crate::support::unique_name("tutti-core-midi-test-gone");
+    let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
+    assert!(source_named(&name).is_some(), "the source is listed");
+    drop(source);
+    assert!(source_named(&name).is_none(), "the source is gone");
+    let (made, _, _rx) = destination(&name);
+    assert!(destination_named(&name).is_some());
+    drop(made);
+    assert!(
+        destination_named(&name).is_none(),
+        "the destination is gone"
+    );
+}
+
+/// **A dropped UMP endpoint leaves CoreMIDI's UMP listing** (`MIDIUMPMutableEndpoint`
+/// disabled and released): the manager is taken first and the listing is read after
+/// each notification, as another app would, until the endpoint is gone.
+pub(crate) fn a_dropped_ump_endpoint_leaves_the_listing() {
+    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
+    if major < 15 {
+        crate::support::skip(BEFORE_15);
+        return;
+    }
+    let _manager = endpoints().expect("CoreMIDI lists the endpoints");
+    let notifications = Notifications::observe_listing();
+    let Some((endpoint, _blocks, id)) = endpoint(|_, _| {}) else {
+        return;
+    };
+    let is_listed = || {
+        endpoints()
+            .expect("CoreMIDI lists the endpoints")
+            .iter()
+            .any(|e| e.instance.as_deref() == Some(id.as_str()))
+    };
+    notifications.wait_for("the endpoint appears in the listing", is_listed);
+    drop(endpoint);
+    notifications.wait_for("the endpoint leaves the listing", || !is_listed());
+}
+
+/// **A dropped virtual destination calls back no more** (`Drop` of
+/// `VirtualDestination`): its callback is gone, dropped on the dropping thread, as the
+/// drop returns, and a message sent to the removed destination reaches no one. A second
+/// destination, sent to after, shows the output port kept sending.
+pub(crate) fn a_dropped_virtual_destination_calls_back_no_more() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let signal = DropSignal(dropped_tx);
+    let counted = Arc::clone(&calls);
+    let name = crate::support::unique_name("tutti-core-midi-test-counted");
+    let made = VirtualDestination::new(client(), &name, Protocol::Midi2, move |_, ump| {
+        let _signal = &signal;
+        counted.fetch_add(1, Ordering::SeqCst);
+        let _ = tx.send(ump);
+    })
+    .expect("a virtual destination");
+    let listed = destination_named(&name).expect("the virtual destination is listed");
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    out.send(&listed, Protocol::Midi2, &[(None, jr())])
+        .expect("the destination accepts the list");
+    while rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the message sent to the destination arrives")
+        != jr()
+    {}
+    assert!(
+        dropped_rx.try_recv().is_err(),
+        "the callback lives while the destination does"
+    );
+    drop(made);
+    assert_eq!(
+        dropped_rx.try_recv(),
+        Ok(std::thread::current().id()),
+        "the callback is dropped by the drop, on its thread"
+    );
+    let seen = calls.load(Ordering::SeqCst);
+    // The removed destination refuses or ignores the send; the live one shows the
+    // port is still delivering.
+    let _ = out.send(&listed, Protocol::Midi2, &[(None, jr())]);
+    let (_alive, alive, alive_rx) =
+        destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
+    out.send(&alive, Protocol::Midi2, &[(None, jr())])
+        .expect("the live destination accepts the list");
+    alive_rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the live destination receives");
+    assert_eq!(calls.load(Ordering::SeqCst), seen, "no call after the drop");
+}
+
+/// **A dropped input port calls back no more** (`Drop` of `Input`): its callback is
+/// dropped on the dropping thread as the drop returns, and a message the source
+/// publishes after it reaches only the port still connected.
+pub(crate) fn a_dropped_input_port_calls_back_no_more() {
+    let name = crate::support::unique_name("tutti-core-midi-test-source");
+    let source = VirtualSource::new(client(), &name, Protocol::Midi2).expect("a virtual source");
+    let listed = source_named(&name).expect("the virtual source is listed");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+    let signal = DropSignal(dropped_tx);
+    let counted = Arc::clone(&calls);
+    let (tx, rx) = mpsc::channel();
+    let dropping = Input::connect(
+        client(),
+        "tutti-core-midi-test-in-dropped",
+        Protocol::Midi2,
+        &listed,
+        || (),
+        move |(), _, ump| {
+            let _signal = &signal;
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = tx.send(ump);
+        },
+    )
+    .expect("an input port connected to the source");
+    let (kept_tx, kept_rx) = mpsc::channel();
+    let _kept = Input::connect(
+        client(),
+        "tutti-core-midi-test-in-kept",
+        Protocol::Midi2,
+        &listed,
+        || (),
+        move |(), _, ump| {
+            let _ = kept_tx.send(ump);
+        },
+    )
+    .expect("a second input port connected to the source");
+    source
+        .send(HostTime::now(), &jr())
+        .expect("the source accepts the send");
+    assert_eq!(rx.recv_timeout(HANG_GUARD), Ok(jr()));
+    assert_eq!(kept_rx.recv_timeout(HANG_GUARD), Ok(jr()));
+    drop(dropping);
+    assert_eq!(
+        dropped_rx.try_recv(),
+        Ok(std::thread::current().id()),
+        "the callback is dropped by the drop, on its thread"
+    );
+    let seen = calls.load(Ordering::SeqCst);
+    source
+        .send(HostTime::now(), &jr())
+        .expect("the source accepts the send");
+    assert_eq!(
+        kept_rx.recv_timeout(HANG_GUARD),
+        Ok(jr()),
+        "the port still connected receives it"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), seen, "no call after the drop");
+}
+
+/// **An output port delivers to a virtual destination, with its time**
+/// (`MIDISendEventList`): a message sent for a host time arrives with that time, and
+/// one sent with none (the timestamp 0, "now" to the sender) arrives stamped 0: the
+/// receiver reads the stamp as sent, and 0 is a time there, not "now".
+pub(crate) fn a_virtual_destination_receives_what_an_output_port_sends() {
+    let (_made, listed, rx) = destination(&crate::support::unique_name(
+        "tutti-core-midi-test-destination",
+    ));
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    let at = HostTime::now();
+    out.send(&listed, Protocol::Midi2, &[(Some(at), jr())])
+        .expect("the destination accepts the list");
+    assert_eq!(rx.recv_timeout(HANG_GUARD), Ok((at, jr())));
+    out.send(&listed, Protocol::Midi2, &[(None, jr())])
+        .expect("the destination accepts the list");
+    assert_eq!(rx.recv_timeout(HANG_GUARD), Ok((HostTime::new(0), jr())));
+}
+
+/// **A list past 65 536 bytes is refused by name and the port still sends**
+/// (`MIDIEventListAdd`): 4 000 messages of distinct, ascending times are refused with
+/// `EventListFull` before any call to CoreMIDI, and a list that fits arrives.
+pub(crate) fn an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends() {
+    let (_made, listed, rx) = destination(&crate::support::unique_name(
+        "tutti-core-midi-test-destination",
+    ));
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    let now = HostTime::now().get();
+    let note = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let many: Vec<_> = (0..4_000)
+        .map(|i| (Some(HostTime::new(now + i)), note))
+        .collect();
+    assert_eq!(
+        out.send(&listed, Protocol::Midi2, &many),
+        Err(Error::EventListFull)
+    );
+    out.send(&listed, Protocol::Midi2, &[(None, jr())])
+        .expect("a list that fits is sent");
+    assert_eq!(rx.recv_timeout(HANG_GUARD).map(|(_, ump)| ump), Ok(jr()));
+}
+
+/// **A panic in a callback, through the block CoreMIDI calls, ends the delivery and
+/// does not unwind into CoreMIDI** (`Fuse`): the first message reaches the callback,
+/// which panics; the destination reads `panicked`, a second message reaches no callback
+/// and the process runs on.
+pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let name = crate::support::unique_name("tutti-core-midi-test-panics");
+    let made = VirtualDestination::new(client(), &name, Protocol::Midi2, move |_, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        panic!("the callback failed");
+    })
+    .expect("a virtual destination");
+    let listed = destination_named(&name).expect("the virtual destination is listed");
+    let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
+    out.send(&listed, Protocol::Midi2, &[(None, jr())])
+        .expect("the destination accepts the list");
+    // The panic is contained by the block, which then returns to CoreMIDI: the state it
+    // leaves is read, polling it, since the block's return is the event.
+    let start = Instant::now();
+    while !made.panicked() {
+        assert!(start.elapsed() < HANG_GUARD, "the panic was never reported");
+        std::thread::yield_now();
+    }
+    let (_alive, alive, alive_rx) =
+        destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
+    out.send(&listed, Protocol::Midi2, &[(None, jr())])
+        .expect("the destination still accepts the list");
+    out.send(&alive, Protocol::Midi2, &[(None, jr())])
+        .expect("the live destination accepts the list");
+    alive_rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the live destination receives");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "no call after the panic");
 }
 
 /// A sender on another thread sees the endpoint go by name: it sends until the
@@ -417,7 +733,7 @@ pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
             let mut started = false;
             loop {
                 let after_drop = dropped.load(Ordering::SeqCst);
-                let sent = sender.send(&jr());
+                let sent = sender.send(HostTime::now(), &jr());
                 if !started {
                     started = true;
                     let _ = started_tx.send(());
@@ -449,9 +765,12 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
         return;
     };
     let sender = endpoint.sender().expect("the endpoint reports its source");
-    assert_eq!(sender.send(&jr()), Ok(()));
+    assert_eq!(sender.send(HostTime::now(), &jr()), Ok(()));
     drop(endpoint);
-    assert_eq!(sender.send(&jr()), Err(Error::EndpointGone));
+    assert_eq!(
+        sender.send(HostTime::now(), &jr()),
+        Err(Error::EndpointGone)
+    );
     assert_eq!(sender.truncated_packets(), 0);
 }
 
@@ -465,15 +784,29 @@ struct Notifications {
 }
 
 impl Notifications {
+    /// The notifications of a change to an endpoint or a block.
     fn observe() -> Self {
-        let count = Arc::new(AtomicUsize::new(0));
-        let center = NSNotificationCenter::defaultCenter();
-        let names = [
+        Self::observe_names([
             // SAFETY: statics CoreMIDI defines, read on macOS 15 or later.
             unsafe { MIDIUMPEndpointWasUpdatedNotification },
             // SAFETY: as above.
             unsafe { MIDIUMPFunctionBlockWasUpdatedNotification },
-        ];
+        ])
+    }
+
+    /// The notifications of an endpoint's coming and going.
+    fn observe_listing() -> Self {
+        Self::observe_names([
+            // SAFETY: statics CoreMIDI defines, read on macOS 15 or later.
+            unsafe { MIDIUMPEndpointWasAddedNotification },
+            // SAFETY: as above.
+            unsafe { MIDIUMPEndpointWasRemovedNotification },
+        ])
+    }
+
+    fn observe_names(names: [&'static NSNotificationName; 2]) -> Self {
+        let count = Arc::new(AtomicUsize::new(0));
+        let center = NSNotificationCenter::defaultCenter();
         let _observers = names
             .into_iter()
             .map(|name| {
@@ -592,6 +925,7 @@ fn mismatches(expected: &FunctionBlockInfo, actual: &FunctionBlockInfo) -> Vec<S
 pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_registered() {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     if major < 15 {
+        crate::support::skip(BEFORE_15);
         return;
     }
     let id = crate::support::unique_name("tutti-core-midi");
@@ -624,9 +958,9 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
         registered.is_some()
     });
     let registered = registered.expect("the wait ends with the endpoint listed");
-    assert!(!registered.offered.static_function_blocks);
+    assert!(!registered.static_function_blocks);
     assert_eq!(
-        registered.offered.number_of_function_blocks,
+        registered.number_of_function_blocks,
         MaybeReserved::Value(Count::new(2).unwrap())
     );
     let [keys_registered, port_registered] = blocks_of(&registered);
@@ -689,10 +1023,88 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
     problems.extend(mismatches(&port_registered, &port_listed));
     assert!(problems.is_empty(), "the listing: {problems:#?}");
     assert_eq!(
-        listing.offered.number_of_function_blocks,
-        registered.offered.number_of_function_blocks
+        listing.number_of_function_blocks,
+        registered.number_of_function_blocks
     );
     drop(endpoint);
+}
+
+/// **A block outlives its endpoint and refuses by name**: after the endpoint is
+/// dropped, a call on the block it registered is `EndpointGone`, and the block's
+/// number still reads.
+pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
+    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
+    if major < 15 {
+        crate::support::skip(BEFORE_15);
+        return;
+    }
+    let (endpoint, blocks) = create_with(
+        &crate::support::unique_name("tutti-core-midi-test-endpoint"),
+        &instance(&crate::support::unique_name("tutti-core-midi")),
+        &[(keys(), Some(KEYS))],
+        false,
+        |_, _| {},
+    )
+    .expect("macOS 15 creates the endpoint with non-static blocks");
+    let block = &blocks[0];
+    assert_eq!(block.set_name("before"), Ok(()));
+    let number = block.number();
+    drop(endpoint);
+    assert_eq!(block.set_name("after"), Err(Error::EndpointGone));
+    assert_eq!(block.set_enabled(false), Err(Error::EndpointGone));
+    assert_eq!(
+        block.reconfigure(
+            Group::new(1).unwrap(),
+            Direction::Input,
+            None,
+            UserInterfaceHint::Unknown
+        ),
+        Err(Error::EndpointGone)
+    );
+    assert_eq!(block.info().err(), Some(Error::EndpointGone));
+    assert_eq!(block.number(), number);
+}
+
+/// **A sender taken before the endpoint is hidden and shown again still publishes on
+/// its source** (`MIDIUMPMutableEndpoint.h`: `setEnabled:` adds the endpoint to or
+/// removes it from the system-wide cache): the source's unique id is the same after,
+/// and what the old sender publishes reaches a port connected to the source.
+pub(crate) fn a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown() {
+    let Some((endpoint, _blocks, id)) = endpoint(|_, _| {}) else {
+        return;
+    };
+    let before = listed(&id)
+        .source_unique_id
+        .expect("the endpoint has a source");
+    let sender = endpoint.sender().expect("the endpoint reports its source");
+    endpoint.set_enabled(false).expect("the endpoint is hidden");
+    endpoint
+        .set_enabled(true)
+        .expect("the endpoint is published again");
+    let after = listed(&id)
+        .source_unique_id
+        .expect("the endpoint has a source");
+    assert_eq!(after, before, "the source keeps its unique id");
+    let (tx, rx) = mpsc::channel();
+    let _port = Input::connect(
+        client(),
+        "tutti-core-midi-test-in",
+        Protocol::Midi2,
+        &find_source(after).expect("the source is listed"),
+        || (),
+        move |(), _, ump| {
+            let _ = tx.send(ump);
+        },
+    )
+    .expect("an input port connected to the source");
+    sender
+        .send(HostTime::now(), &jr())
+        .expect("the old sender still sends");
+    while rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the message published by the old sender arrives")
+        != jr()
+    {}
 }
 
 /// A second client is refused by name, and the clones of the first name the one
@@ -724,6 +1136,16 @@ pub(crate) fn cases() {
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
         a_second_client_is_refused_by_name,
+        a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown,
+        a_block_outlives_its_endpoint_and_refuses_by_name,
+        a_virtual_sources_stamp_reaches_a_port_as_given,
+        a_dropped_virtual_source_or_destination_leaves_the_listing,
+        a_dropped_ump_endpoint_leaves_the_listing,
+        a_dropped_virtual_destination_calls_back_no_more,
+        a_dropped_input_port_calls_back_no_more,
+        a_virtual_destination_receives_what_an_output_port_sends,
+        an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends,
+        a_panic_through_the_real_block_ends_the_delivery,
         a_changed_non_static_block_reads_the_change_and_is_listed_as_registered,
     ]);
 }

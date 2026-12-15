@@ -35,6 +35,14 @@ pub enum Operation {
     MIDIUMPMutableEndpointRegisterFunctionBlocks,
     /// `-[MIDIUMPMutableEndpoint setEnabled:error:]`.
     MIDIUMPMutableEndpointSetEnabled,
+    /// `-[MIDIUMPMutableEndpoint setName:error:]`.
+    MIDIUMPMutableEndpointSetName,
+    /// `-[MIDIUMPMutableFunctionBlock setEnabled:error:]`.
+    MIDIUMPMutableFunctionBlockSetEnabled,
+    /// `-[MIDIUMPMutableFunctionBlock setName:error:]`.
+    MIDIUMPMutableFunctionBlockSetName,
+    /// `-[MIDIUMPMutableFunctionBlock reconfigureWithFirstGroup:direction:MIDI1Info:UIHint:error:]`.
+    MIDIUMPMutableFunctionBlockReconfigure,
 }
 
 impl fmt::Display for Operation {
@@ -55,6 +63,12 @@ impl fmt::Display for Operation {
                 "MIDIUMPMutableEndpoint registerFunctionBlocks"
             }
             Self::MIDIUMPMutableEndpointSetEnabled => "MIDIUMPMutableEndpoint setEnabled",
+            Self::MIDIUMPMutableEndpointSetName => "MIDIUMPMutableEndpoint setName",
+            Self::MIDIUMPMutableFunctionBlockSetEnabled => "MIDIUMPMutableFunctionBlock setEnabled",
+            Self::MIDIUMPMutableFunctionBlockSetName => "MIDIUMPMutableFunctionBlock setName",
+            Self::MIDIUMPMutableFunctionBlockReconfigure => {
+                "MIDIUMPMutableFunctionBlock reconfigure"
+            }
         })
     }
 }

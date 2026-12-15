@@ -139,6 +139,35 @@ pub(crate) fn platform_blocks(
         .collect()
 }
 
+/// `MIDIUMPFunctionBlockDirection` of the spec's direction.
+pub(crate) fn direction_number(direction: Direction) -> i32 {
+    match direction {
+        Direction::Input => DIRECTION_INPUT,
+        Direction::Output => DIRECTION_OUTPUT,
+        Direction::Bidirectional => DIRECTION_BIDIRECTIONAL,
+    }
+}
+
+/// `MIDIUMPFunctionBlockMIDI1Info` of the spec's MIDI 1.0 port field (`None`: not a
+/// MIDI 1.0 port).
+pub(crate) fn midi1_number(midi1: Option<Midi1Bandwidth>) -> i32 {
+    match midi1 {
+        None => MIDI1_NOT_A_PORT,
+        Some(Midi1Bandwidth::Unrestricted) => MIDI1_UNRESTRICTED,
+        Some(Midi1Bandwidth::Restricted) => MIDI1_RESTRICTED,
+    }
+}
+
+/// `MIDIUMPFunctionBlockUIHint` of the spec's UI hint.
+pub(crate) fn ui_hint_number(hint: UserInterfaceHint) -> i32 {
+    match hint {
+        UserInterfaceHint::Unknown => UI_HINT_UNKNOWN,
+        UserInterfaceHint::Receiver => UI_HINT_RECEIVER,
+        UserInterfaceHint::Sender => UI_HINT_SENDER,
+        UserInterfaceHint::Both => UI_HINT_BOTH,
+    }
+}
+
 fn platform_block(id: u8, info: &Info, name: Option<&str>) -> Result<PlatformBlock, BlockRefusal> {
     if let Some(version) = info.midi_ci_version {
         return Err(BlockRefusal::MidiCiVersion { id, version });
@@ -150,23 +179,15 @@ fn platform_block(id: u8, info: &Info, name: Option<&str>) -> Result<PlatformBlo
         });
     }
     let direction = match info.direction {
-        MaybeReserved::Value(Direction::Input) => DIRECTION_INPUT,
-        MaybeReserved::Value(Direction::Output) => DIRECTION_OUTPUT,
-        MaybeReserved::Value(Direction::Bidirectional) => DIRECTION_BIDIRECTIONAL,
+        MaybeReserved::Value(direction) => direction_number(direction),
         MaybeReserved::Reserved(_) => return Err(BlockRefusal::Reserved(BlockField::Direction)),
     };
     let midi1 = match info.midi1 {
-        None => MIDI1_NOT_A_PORT,
-        Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted)) => MIDI1_UNRESTRICTED,
-        Some(MaybeReserved::Value(Midi1Bandwidth::Restricted)) => MIDI1_RESTRICTED,
+        None => midi1_number(None),
+        Some(MaybeReserved::Value(bandwidth)) => midi1_number(Some(bandwidth)),
         Some(MaybeReserved::Reserved(_)) => return Err(BlockRefusal::Reserved(BlockField::Midi1)),
     };
-    let ui_hint = match info.user_interface_hint {
-        UserInterfaceHint::Unknown => UI_HINT_UNKNOWN,
-        UserInterfaceHint::Receiver => UI_HINT_RECEIVER,
-        UserInterfaceHint::Sender => UI_HINT_SENDER,
-        UserInterfaceHint::Both => UI_HINT_BOTH,
-    };
+    let ui_hint = ui_hint_number(info.user_interface_hint);
     let first_group = info
         .first_group
         .value()
@@ -506,7 +527,7 @@ pub(crate) fn settle_register<E>(
 /// An object that is taken down when dropped unless it was released first.
 ///
 /// An endpoint that is enabled must be disabled before it is released, so an
-/// unfinished creation that is dropped, or fails, takes it down.
+/// endpoint that is dropped takes it down.
 pub(crate) struct TakeDown<T> {
     held: Option<T>,
     dispose: fn(T),
@@ -533,7 +554,8 @@ impl<T> TakeDown<T> {
         }
     }
 
-    /// The object, no longer taken down on drop: the creation finished.
+    /// The object, no longer taken down on drop.
+    #[cfg(test)]
     pub(crate) fn release(&mut self) -> Option<T> {
         self.held.take()
     }
@@ -617,9 +639,9 @@ mod coremidi {
     use tutti_midi1::device_inquiry::IdentityReply;
     use tutti_rt_lock::RwLock;
     use tutti_rt_main_thread::MainThreadMarker;
-    use tutti_ump::Ump;
     use tutti_ump::function_block::{Info, Number};
     use tutti_ump::stream::{ProductInstanceId, Protocol};
+    use tutti_ump::{Group, Ump};
 
     /// CoreMIDI's id (`MIDIProtocolID`) for the protocol a virtual endpoint
     /// carries: `kMIDIProtocol_1_0` for MIDI 1.0 channel voice messages in UMP
@@ -865,20 +887,33 @@ mod coremidi {
         u16::from(bytes[0].get()) | (u16::from(bytes[1].get()) << 7)
     }
 
-    /// A CoreMIDI virtual UMP Endpoint (`MIDIUMPMutableEndpoint`) that declares its
-    /// Function Blocks.
+    /// A CoreMIDI virtual UMP Endpoint (`MIDIUMPMutableEndpoint`).
     ///
-    /// [`new`](Self::new) makes it: it registers the blocks as static, enables the
-    /// endpoint and reads the blocks back, each CoreMIDI call once, in that order.
+    /// The type is the OS's object and its steps are the OS's, each one CoreMIDI call
+    /// made once, returning that call's error:
     ///
-    /// Other apps see one UMP Endpoint with the blocks it was created with, a source
-    /// they read from and a destination they write to. Its [`sender`](Self::sender)
+    /// 1. [`new`](Self::new) makes the endpoint, disabled
+    ///    (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`);
+    /// 2. [`register_function_blocks`](Self::register_function_blocks) registers its
+    ///    Function Blocks (`registerFunctionBlocks:markAsStatic:error:`), which
+    ///    CoreMIDI accepts only while the endpoint is disabled;
+    /// 3. [`set_enabled`](Self::set_enabled) publishes it to other apps
+    ///    (`setEnabled:error:`); [`set_name`](Self::set_name) renames it.
+    ///
+    /// A caller that wants all three composes them, and retries a refusal with
+    /// `kMIDINotPermitted` (-10844), which CoreMIDI has been seen to give while
+    /// other processes create endpoints and to accept a few milliseconds later; no
+    /// step here tries again.
+    ///
+    /// Once enabled, other apps see one UMP Endpoint with its blocks, a source they
+    /// read from and a destination they write to. Its [`sender`](Self::sender)
     /// publishes on the source, and `on_ump` receives what is written to the
     /// destination, as [`VirtualDestination`](crate::VirtualDestination)'s callback does (the
     /// same receive block and drop order). Dropping it disables the
     /// endpoint, which removes it from other apps, and then releases it.
     ///
-    /// It stays on the main thread that made it:
+    /// Every call is a main-thread call, as Apple documents the class: the type holds
+    /// the [`MainThreadMarker`] given to [`new`](Self::new) and stays on that thread:
     ///
     /// ```compile_fail,E0277
     /// fn send<T: Send>() {}
@@ -886,10 +921,11 @@ mod coremidi {
     /// ```
     #[must_use = "dropping it removes the endpoint"]
     pub struct VirtualEndpoint {
-        // `None` only while `Drop` releases it.
-        endpoint: Option<Retained<MIDIUMPMutableEndpoint>>,
-        sender: UmpSender,
-        blocks: Vec<Number>,
+        // Disabled and released when dropped (see `Drop`), after the body below.
+        endpoint: TakeDown<Retained<MIDIUMPMutableEndpoint>>,
+        protocol: MIDIProtocolID,
+        live: Arc<RwLock<bool>>,
+        counts: Counts,
         // Makes the type `!Send` and `!Sync` whatever its fields are.
         _main: MainThreadMarker,
         // Dropped after the endpoint is disabled and released (see `Drop`).
@@ -898,10 +934,7 @@ mod coremidi {
 
     impl core::fmt::Debug for VirtualEndpoint {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            f.debug_struct("VirtualEndpoint")
-                .field("source", &self.sender.source)
-                .field("blocks", &self.blocks)
-                .finish_non_exhaustive()
+            f.debug_struct("VirtualEndpoint").finish_non_exhaustive()
         }
     }
 
@@ -958,25 +991,20 @@ mod coremidi {
         }
     }
 
-    /// What a creation owns of CoreMIDI: the endpoint and the blocks it registers.
-    /// Both are Objective-C objects, so both are released inside the guarded disposal.
-    struct Held {
-        endpoint: Retained<MIDIUMPMutableEndpoint>,
-        function_blocks: Retained<NSArray<MIDIUMPMutableFunctionBlock>>,
+    /// Runs one CoreMIDI step in a pool and a [`catch`]: nothing autoreleased escapes
+    /// the pool, and an Objective-C exception is [`Error::Exception`].
+    fn step<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        autoreleasepool(|_| catch(f)).and_then(|inner| inner)
     }
 
     impl VirtualEndpoint {
         /// Creates the endpoint `name` on `client`, carrying `protocol`, identified as
         /// `device` (the Device Identity, M2-104 §7.1.3) with Product Instance Id
-        /// `instance` (§7.1.5, `None` for none), registers `blocks` as its static
-        /// Function Blocks and enables it. `on_ump` gets each message sent to it, on
-        /// CoreMIDI's delivery thread. `main` proves the caller is on the main thread.
-        ///
-        /// Each CoreMIDI call is made once: a refusal is returned as it came, with the
-        /// endpoint taken down, so no endpoint is left published. CoreMIDI has been seen
-        /// to refuse the registration and the enable with `kMIDINotPermitted` while
-        /// other processes create endpoints and to accept the same call a few
-        /// milliseconds later; this call does not try again.
+        /// `instance` (§7.1.5, `None` for none)
+        /// (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`).
+        /// It starts disabled and has no Function Blocks. `on_ump` gets each message
+        /// sent to it, on CoreMIDI's delivery thread. `main` proves the caller is on the
+        /// main thread.
         ///
         /// `client` proves the process has a CoreMIDI client, so it has connected to the
         /// MIDI server. The endpoint API takes no client, and with no connection and the
@@ -984,27 +1012,11 @@ mod coremidi {
         /// cannot catch: the process aborts. The proof does not cover a server that dies
         /// after the client was made.
         ///
-        /// CoreMIDI numbers the blocks itself, in registration order. `blocks` are
-        /// given in number order with their numbers running from 0 without a gap, and
-        /// [`blocks`](Self::blocks) reads back the numbers CoreMIDI gave them: those are
-        /// the numbers other apps read.
-        ///
-        /// On macOS 15.8.2 the registration has been seen to report failure without an
-        /// error after registering the blocks; that is accepted when the endpoint holds
-        /// as many blocks as were registered.
-        ///
         /// # Errors
         ///
-        /// [`Error::Block`] for a block CoreMIDI cannot carry (checked before the class
-        /// lookup, so it is the same on every macOS), [`Error::UmpEndpointUnsupported`]
-        /// before macOS 15, [`Error::Exception`] when CoreMIDI raises an Objective-C
-        /// exception, [`Error::Objc`] when it refuses a call (the registration and the
-        /// enable, with the `NSError` code `kMIDINotPermitted`, -10844, in the refusal
-        /// CoreMIDI gives while other processes create endpoints), [`Error::NoObject`]
-        /// when it refuses to make the endpoint or the registration reports failure without an error,
-        /// [`Error::BlockNumber`] for a number the spec cannot hold, and
-        /// [`Error::BlockReadBack`] when CoreMIDI lists blocks other than the
-        /// registered ones.
+        /// [`Error::UmpEndpointUnsupported`] before macOS 15, [`Error::Exception`] when
+        /// CoreMIDI raises an Objective-C exception, and [`Error::NoObject`] when it
+        /// refuses to make the endpoint.
         #[allow(
             clippy::too_many_arguments,
             reason = "every one is a field of the endpoint's creation"
@@ -1016,14 +1028,12 @@ mod coremidi {
             protocol: Protocol,
             device: &IdentityReply,
             instance: Option<&ProductInstanceId>,
-            blocks: &[(Info, Option<&str>)],
             on_ump: F,
         ) -> Result<Self, Error>
         where
             F: FnMut(Option<Duration>, Ump) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
-            let blocks = platform_blocks(blocks)?;
             // `ClassType::class` panics on a missing class; the lookup by name is the
             // availability check.
             if AnyClass::get(c"MIDIUMPMutableEndpoint").is_none()
@@ -1031,156 +1041,311 @@ mod coremidi {
             {
                 return Err(Error::UmpEndpointUnsupported);
             }
-            // Declared before `held`, so it drops after the endpoint is taken down: the
-            // endpoint's callback reads it.
+            // Declared before the endpoint, so it drops after the endpoint is taken
+            // down: the endpoint's callback reads it.
             let receiver = Receiver::ump(on_ump);
-            // Nothing autoreleased escapes the pool: the endpoint and the array are
-            // owned (+1).
-            let (endpoint, function_blocks) = autoreleasepool(|_| {
-                catch(|| allocate(name, protocol, device, instance, &blocks, &receiver))
-            })
-            .and_then(|inner| inner)?;
-            // Taken down on an error return, since the endpoint may be enabled by then.
-            let mut held = TakeDown::new(
-                Held {
-                    endpoint,
-                    function_blocks,
-                },
-                take_down,
-            );
-            let (source, numbers) = held
-                .get()
-                .map_or(Err(Error::EndpointGone), |live| bring_up(live, &blocks))?;
-            let Some(held) = held.release() else {
-                return Err(Error::EndpointGone);
-            };
-            // The blocks were registered and are no longer needed: released with the
-            // exceptions caught, as the endpoint's own release is.
-            let function_blocks = held.function_blocks;
-            let _ = autoreleasepool(|_| catch(|| drop(function_blocks)));
+            let endpoint = step(|| allocate(name, protocol, device, instance, &receiver))?;
             Ok(Self {
-                endpoint: Some(held.endpoint),
-                sender: UmpSender {
-                    source,
-                    protocol,
-                    live: Arc::new(RwLock::new(true)),
-                    counts: receiver.counts(),
-                },
-                blocks: numbers,
+                endpoint: TakeDown::new(endpoint, disable_and_release),
+                protocol,
+                live: Arc::new(RwLock::new(true)),
+                counts: receiver.counts(),
                 _main: main,
                 _receiver: receiver,
             })
         }
 
-        /// A handle that sends on the endpoint's source from any thread.
-        pub fn sender(&self) -> UmpSender {
-            self.sender.clone()
+        /// The live endpoint object.
+        fn object(&self) -> Result<&Retained<MIDIUMPMutableEndpoint>, Error> {
+            self.endpoint.get().ok_or(Error::EndpointGone)
         }
 
-        /// The numbers CoreMIDI gave the blocks, indexed by the number each was given:
-        /// `blocks()[n]` is the number other apps read for the block created as number
-        /// `n` (the given numbers run 0, 1, 2 without a gap).
-        #[must_use]
-        pub fn blocks(&self) -> &[Number] {
-            &self.blocks
+        /// Registers `blocks` as the endpoint's Function Blocks
+        /// (`registerFunctionBlocks:markAsStatic:error:`) and returns a handle to each,
+        /// in the order given. With `is_static` the blocks cannot change afterwards, and
+        /// the OS refuses a disabled block; without it a block's
+        /// [`reconfigure`](FunctionBlock::reconfigure),
+        /// [`set_enabled`](FunctionBlock::set_enabled) and
+        /// [`set_name`](FunctionBlock::set_name) change it while the endpoint is up.
+        /// Other apps see the endpoint's blocks as the Function Block Info the spec
+        /// defines (M2-104 §7.1.8).
+        ///
+        /// CoreMIDI accepts the registration only while the endpoint is disabled, and
+        /// numbers the blocks itself, in registration order. `blocks` are given in
+        /// number order with their numbers running from 0 without a gap, and each
+        /// handle's [`number`](FunctionBlock::number) reads the number CoreMIDI gave it:
+        /// that is the number other apps read.
+        ///
+        /// On macOS 15.8.2 the registration has been seen to report failure without an
+        /// error after registering the blocks; that is accepted when the endpoint holds
+        /// as many blocks as were registered.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Block`] for a block CoreMIDI cannot carry (checked before any
+        /// CoreMIDI call, so it is the same on every macOS), [`Error::Exception`] when
+        /// CoreMIDI raises an Objective-C exception, [`Error::Objc`] when it refuses
+        /// the registration (with the `NSError` code `kMIDINotPermitted`, -10844, in the
+        /// refusal it gives while other processes create endpoints),
+        /// [`Error::NoObject`] when it refuses to make a block or the registration
+        /// reports failure without an error, [`Error::BlockNumber`] for a number the
+        /// spec cannot hold, and [`Error::BlockReadBack`] when CoreMIDI lists blocks
+        /// other than the registered ones.
+        pub fn register_function_blocks(
+            &self,
+            blocks: &[(Info, Option<&str>)],
+            is_static: bool,
+        ) -> Result<Vec<FunctionBlock>, Error> {
+            let blocks = platform_blocks(blocks)?;
+            let endpoint = self.object()?;
+            let registered = step(|| {
+                let function_blocks = blocks
+                    .iter()
+                    .map(function_block)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let function_blocks = NSArray::from_retained_slice(&function_blocks);
+                register(endpoint, &function_blocks, blocks.len(), is_static)?;
+                // The handles are the endpoint's own blocks, found by the numbers
+                // CoreMIDI gave: a block the endpoint held before is not one of ours.
+                // SAFETY: a plain getter on the live endpoint.
+                let held = unsafe { endpoint.mutableFunctionBlocks() };
+                let listed = held
+                    .iter()
+                    .map(|block| {
+                        // SAFETY: plain getters on a live block.
+                        let (name, id) =
+                            unsafe { (block.name().to_string(), block.functionBlockID()) };
+                        ((name, id), block)
+                    })
+                    .collect::<Vec<_>>();
+                handles_in_registered_order(&blocks, listed)
+            })?;
+            Ok(registered
+                .into_iter()
+                .map(|(number, block)| FunctionBlock {
+                    block,
+                    number,
+                    _main: self._main,
+                })
+                .collect())
+        }
+
+        /// Enables or disables the endpoint (`setEnabled:error:`): an enabled endpoint is
+        /// visible to other apps (it is in the system-wide UMP endpoint cache); a
+        /// disabled one is not. Function Blocks are registered while it is disabled.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::Objc`] when it refuses (`kMIDINotPermitted`, -10844, in the refusal
+        /// it gives while other processes create endpoints).
+        pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+            let endpoint = self.object()?;
+            step(|| {
+                // SAFETY: a plain message to the live endpoint.
+                unsafe { endpoint.setEnabled_error(enabled) }
+                    .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetEnabled, &e))
+            })
+        }
+
+        /// Renames the endpoint (`setName:error:`).
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::Objc`] when it refuses.
+        pub fn set_name(&self, name: &str) -> Result<(), Error> {
+            let endpoint = self.object()?;
+            step(|| {
+                // SAFETY: a plain message to the live endpoint.
+                unsafe { endpoint.setName_error(&NSString::from_str(name)) }
+                    .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetName, &e))
+            })
+        }
+
+        /// A handle that sends on the endpoint's source from any thread. The source is
+        /// the one CoreMIDI reports now: take the handle once the endpoint is enabled.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception.
+        pub fn sender(&self) -> Result<UmpSender, Error> {
+            let endpoint = self.object()?;
+            // SAFETY: a plain getter on the live endpoint.
+            let source = step(|| Ok(unsafe { endpoint.MIDISource() }))?;
+            Ok(UmpSender {
+                source,
+                protocol: self.protocol,
+                live: Arc::clone(&self.live),
+                counts: self.counts.clone(),
+            })
         }
     }
 
-    /// The endpoint, allocated and initialised and not yet registered, with its blocks
-    /// as the array to register.
+    /// A Function Block registered on a [`VirtualEndpoint`]
+    /// (`MIDIUMPMutableFunctionBlock`), by which the block is changed while the
+    /// endpoint is up. Each step is one CoreMIDI call and returns its error. A block
+    /// of a static registration cannot be changed, and the OS says so in the error.
+    ///
+    /// It stays on the main thread of the endpoint, as the class is documented to:
+    ///
+    /// ```compile_fail,E0277
+    /// fn send<T: Send>() {}
+    /// send::<tutti_core_midi::FunctionBlock>();
+    /// ```
+    pub struct FunctionBlock {
+        block: Retained<MIDIUMPMutableFunctionBlock>,
+        number: Number,
+        // Makes the type `!Send` and `!Sync` whatever its fields are.
+        _main: MainThreadMarker,
+    }
+
+    impl core::fmt::Debug for FunctionBlock {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("FunctionBlock")
+                .field("number", &self.number)
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl FunctionBlock {
+        /// The number CoreMIDI gave the block, which other apps read as its Function
+        /// Block number.
+        #[must_use]
+        pub fn number(&self) -> Number {
+            self.number
+        }
+
+        /// Enables or disables the block (`setEnabled:error:`): the Active flag of its
+        /// Function Block Info (M2-104 §7.1.8).
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::Objc`] when it refuses (a block of a static registration).
+        pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+            step(|| {
+                // SAFETY: a plain message to the live block.
+                unsafe { self.block.setEnabled_error(enabled) }
+                    .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetEnabled, &e))
+            })
+        }
+
+        /// Renames the block (`setName:error:`).
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::Objc`] when it refuses.
+        pub fn set_name(&self, name: &str) -> Result<(), Error> {
+            step(|| {
+                // SAFETY: a plain message to the live block.
+                unsafe { self.block.setName_error(&NSString::from_str(name)) }
+                    .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetName, &e))
+            })
+        }
+
+        /// Moves the block to `first_group` and changes its direction, MIDI 1.0 port
+        /// field and UI hint
+        /// (`reconfigureWithFirstGroup:direction:MIDI1Info:UIHint:error:`): the fields of
+        /// its Function Block Info (M2-104 §7.1.8). `midi1` is `None` for a block that
+        /// is not a MIDI 1.0 port. The Groups it spans do not change, and CoreMIDI
+        /// refuses a move whose last Group is past the 16 the spec holds, and a block
+        /// of a static registration.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::Objc`] when it refuses.
+        pub fn reconfigure(
+            &self,
+            first_group: Group,
+            direction: Direction,
+            midi1: Option<Midi1Bandwidth>,
+            ui_hint: UserInterfaceHint,
+        ) -> Result<(), Error> {
+            step(|| {
+                // SAFETY: a plain message to the live block.
+                unsafe {
+                    self.block
+                        .reconfigureWithFirstGroup_direction_MIDI1Info_UIHint_error(
+                            first_group.get(),
+                            MIDIUMPFunctionBlockDirection(direction_number(direction)),
+                            MIDIUMPFunctionBlockMIDI1Info(midi1_number(midi1)),
+                            MIDIUMPFunctionBlockUIHint(ui_hint_number(ui_hint)),
+                        )
+                }
+                .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockReconfigure, &e))
+            })
+        }
+    }
+
+    /// The handles of the blocks just registered, with the numbers CoreMIDI gave them,
+    /// in the order of `registered`, from the endpoint's `(name, number)` blocks:
+    /// the ones the endpoint held before are left out, by the number the registered
+    /// blocks start at.
+    fn handles_in_registered_order(
+        registered: &[PlatformBlock],
+        listed: Vec<((String, u8), Retained<MIDIUMPMutableFunctionBlock>)>,
+    ) -> Result<Vec<(Number, Retained<MIDIUMPMutableFunctionBlock>)>, Error> {
+        let before = listed.len().saturating_sub(registered.len());
+        let (pairs, objects): (Vec<_>, Vec<_>) = listed.into_iter().skip(before).unzip();
+        let numbers =
+            numbers_in_registered_order(registered, &pairs).ok_or(Error::BlockReadBack {
+                registered: registered.len(),
+                listed: pairs.len(),
+            })?;
+        numbers
+            .into_iter()
+            .map(|number| {
+                let at = pairs
+                    .iter()
+                    .position(|(_, listed)| *listed == number)
+                    .ok_or(Error::BlockNumber(number))?;
+                Ok((
+                    Number::new(number).ok_or(Error::BlockNumber(number))?,
+                    objects[at].clone(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The endpoint, allocated and initialised: disabled, with no Function Blocks.
     fn allocate(
         name: &str,
         protocol: MIDIProtocolID,
         device: &IdentityReply,
         instance: Option<&ProductInstanceId>,
-        blocks: &[PlatformBlock],
         receiver: &Receiver,
-    ) -> Result<
-        (
-            Retained<MIDIUMPMutableEndpoint>,
-            Retained<NSArray<MIDIUMPMutableFunctionBlock>>,
-        ),
-        Error,
-    > {
-        let function_blocks = blocks
-            .iter()
-            .map(function_block)
-            .collect::<Result<Vec<_>, _>>()?;
-        let function_blocks = NSArray::from_retained_slice(&function_blocks);
+    ) -> Result<Retained<MIDIUMPMutableEndpoint>, Error> {
         // SAFETY: every initialiser is sent to a freshly allocated object with valid
         // arguments, the strings and `info` live across their calls, and the callback
         // block is the receiver's, which CoreMIDI copies before `init` returns. The
-        // block outlives the endpoint: the receiver outlives it (`VirtualEndpoint::new`
-        // and `VirtualEndpoint` take the endpoint down first), and `Receiver::new` also
-        // leaks one reference to the block.
-        let endpoint = unsafe {
-        let info = MIDI2DeviceInfo::initWithManufacturerID_family_modelNumber_revisionLevel(
-            MIDI2DeviceInfo::alloc(),
-            MIDI2DeviceManufacturer {
-                sysExIDByte: device.manufacturer.to_bytes().map(U7::get),
-            },
-            uinteger14(device.family_code),
-            uinteger14(device.family_member_code),
-            MIDI2DeviceRevisionLevel {
-                revisionLevel: device.software_revision_level.get().map(U7::get),
-            },
-        );
-        MIDIUMPMutableEndpoint::initWithName_deviceInfo_productInstanceID_MIDIProtocol_destinationCallback(
-            MIDIUMPMutableEndpoint::alloc(),
-            &NSString::from_str(name),
-            &info,
-            &NSString::from_str(instance.map_or("", ProductInstanceId::as_str)),
-            Protocol_(protocol),
-            receiver.block().cast::<DynBlock<_>>(),
-        )
-    }
-    .ok_or(Error::NoObject(Operation::MIDIUMPMutableEndpointInit))?;
-        Ok((endpoint, function_blocks))
-    }
-
-    /// Registers the blocks, enables the endpoint and reads the blocks back, each once,
-    /// in a pool and a [`catch`]: the source and the numbers CoreMIDI gave the blocks.
-    fn bring_up(
-        live: &Held,
-        blocks: &[PlatformBlock],
-    ) -> Result<(MIDIEndpointRef, Vec<Number>), Error> {
-        // Nothing autoreleased escapes the pool: what leaves is a `u32` and bytes.
-        autoreleasepool(|_| {
-            catch(|| {
-                register(&live.endpoint, &live.function_blocks, blocks.len())?;
-                enable(&live.endpoint)?;
-                read_back(&live.endpoint, blocks)
-            })
-        })
-        .and_then(|inner| inner)
-    }
-
-    /// The source of the enabled `endpoint` and the numbers CoreMIDI gave its blocks,
-    /// in the order of `blocks`. Called inside [`catch`].
-    fn read_back(
-        endpoint: &MIDIUMPMutableEndpoint,
-        blocks: &[PlatformBlock],
-    ) -> Result<(MIDIEndpointRef, Vec<Number>), Error> {
-        // SAFETY: plain getters on the live endpoint and its blocks.
-        let (source, listed) = unsafe {
-            (
-                endpoint.MIDISource(),
-                endpoint
-                    .functionBlocks()
-                    .iter()
-                    .map(|block| (block.name().to_string(), block.functionBlockID()))
-                    .collect::<Vec<_>>(),
+        // block outlives the endpoint: the receiver outlives it (`VirtualEndpoint`
+        // takes the endpoint down first), and `Receiver::new` also leaks one
+        // reference to the block.
+        unsafe {
+            let info = MIDI2DeviceInfo::initWithManufacturerID_family_modelNumber_revisionLevel(
+                MIDI2DeviceInfo::alloc(),
+                MIDI2DeviceManufacturer {
+                    sysExIDByte: device.manufacturer.to_bytes().map(U7::get),
+                },
+                uinteger14(device.family_code),
+                uinteger14(device.family_member_code),
+                MIDI2DeviceRevisionLevel {
+                    revisionLevel: device.software_revision_level.get().map(U7::get),
+                },
+            );
+            MIDIUMPMutableEndpoint::initWithName_deviceInfo_productInstanceID_MIDIProtocol_destinationCallback(
+                MIDIUMPMutableEndpoint::alloc(),
+                &NSString::from_str(name),
+                &info,
+                &NSString::from_str(instance.map_or("", ProductInstanceId::as_str)),
+                Protocol_(protocol),
+                receiver.block().cast::<DynBlock<_>>(),
             )
-        };
-        let numbers = numbers_in_registered_order(blocks, &listed).ok_or(Error::BlockReadBack {
-            registered: blocks.len(),
-            listed: listed.len(),
-        })?;
-        let numbers = numbers
-            .into_iter()
-            .map(|number| Number::new(number).ok_or(Error::BlockNumber(number)))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((source, numbers))
+        }
+        .ok_or(Error::NoObject(Operation::MIDIUMPMutableEndpointInit))
     }
 
     /// The failure of `registerFunctionBlocks:markAsStatic:error:` for an `NSError`
@@ -1210,26 +1375,28 @@ mod coremidi {
         code == 0 && domain == "__objc2.missingError"
     }
 
-    /// Registers `function_blocks` (`count` of them) as static. A `NO`
+    /// Registers `function_blocks` (`count` of them), as static when `is_static`. A `NO`
     /// without an `NSError` is accepted when the endpoint holds `count` blocks, and is
     /// [`Error::NoObject`] otherwise. A refusal keeps its `NSError`. Called inside [`catch`].
     fn register(
         endpoint: &MIDIUMPMutableEndpoint,
         function_blocks: &NSArray<MIDIUMPMutableFunctionBlock>,
         count: usize,
+        is_static: bool,
     ) -> Result<(), Error> {
         let operation = Operation::MIDIUMPMutableEndpointRegisterFunctionBlocks;
         // SAFETY: plain messages to the live endpoint with an array of live blocks.
-        let result =
-            unsafe { endpoint.registerFunctionBlocks_markAsStatic_error(function_blocks, true) }
-                .map_err(|e| {
-                    classify(
-                        operation,
-                        e.code(),
-                        e.domain().to_string(),
-                        e.localizedDescription().to_string(),
-                    )
-                });
+        let result = unsafe {
+            endpoint.registerFunctionBlocks_markAsStatic_error(function_blocks, is_static)
+        }
+        .map_err(|e| {
+            classify(
+                operation,
+                e.code(),
+                e.domain().to_string(),
+                e.localizedDescription().to_string(),
+            )
+        });
         settle_register(
             result,
             count,
@@ -1237,14 +1404,6 @@ mod coremidi {
             || unsafe { endpoint.mutableFunctionBlocks() }.count(),
             Error::NoObject(operation),
         )
-    }
-
-    /// Enables `endpoint`. A refusal keeps its `NSError` domain and description in the
-    /// [`Error`]. Called inside [`catch`].
-    fn enable(endpoint: &MIDIUMPMutableEndpoint) -> Result<(), Error> {
-        // SAFETY: a plain message to the live endpoint.
-        unsafe { endpoint.setEnabled_error(true) }
-            .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetEnabled, &e))
     }
 
     /// The Objective-C Function Block for `block`.
@@ -1279,17 +1438,6 @@ mod coremidi {
         )
     }
 
-    /// Takes a creation down: disables the endpoint and releases it and the blocks it
-    /// registered, each release inside its own [`catch`] and pool.
-    fn take_down(held: Held) {
-        let Held {
-            endpoint,
-            function_blocks,
-        } = held;
-        disable_and_release(endpoint);
-        let _ = autoreleasepool(|_| catch(|| drop(function_blocks)));
-    }
-
     /// Disables `endpoint` and releases it, each in its own [`catch`] (releasing runs the
     /// object's dealloc), so a disable that raises still releases. A refusal or an
     /// exception has nowhere to go: the object is released either way, which removes
@@ -1308,11 +1456,9 @@ mod coremidi {
         fn drop(&mut self) {
             // Waits for a send in flight, then sends are refused by name: nothing
             // reaches CoreMIDI once this releases the lock.
-            *self.sender.live.write() = false;
-            if let Some(endpoint) = self.endpoint.take() {
-                disable_and_release(endpoint);
-            }
-            // `receiver` drops after this body, with its callback emptied.
+            *self.live.write() = false;
+            // The endpoint is disabled and released by `endpoint`'s drop, after this
+            // body; `receiver` drops after that, with its callback emptied.
         }
     }
 

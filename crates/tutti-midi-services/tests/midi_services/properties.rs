@@ -41,8 +41,12 @@ fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
             MaybeReserved::Value(Count::new(0).unwrap())
         );
         assert!(declared.blocks.is_empty(), "{which:?}: {declared:?}");
-        // A loopback endpoint runs no discovery, so there is none left to wait for
-        // (`IsEndpointDiscoveryComplete` is true from the moment the endpoint is created).
-        assert!(declared.discovery_complete, "{which:?}: {declared:?}");
+        // A loopback endpoint is MIDI 2.0 and nothing on the other side answers its
+        // discovery, so `IsEndpointDiscoveryComplete` stays false (read over 35 s on Windows 11
+        // 25H2 with MIDI Services Preview 15). Microsoft's `MidiEndpointDeviceInformation` page
+        // says it "is true from the moment the endpoint is created" only for "an endpoint that
+        // doesn't use discovery in the protocol, such as a MIDI 1.0 device", and calls it "a
+        // useful hint, not a promise" that "stays false if discovery was stopped partway".
+        assert!(!declared.discovery_complete, "{which:?}: {declared:?}");
     }
 }

@@ -218,17 +218,58 @@ fn a_send_far_ahead_is_refused_as_a_timestamp_out_of_range() {
     );
 }
 
-/// **A send a second inside the limit is taken**: the limit is where the refusal starts, not
-/// before it. The service holds the message; nothing waits for it.
+/// How far ahead the service takes a send on Windows 11 25H2 (build 26200.10251) with Windows
+/// MIDI Services Preview 15: about 20 s (taken at 20.0 s and refused at 20.1 s, bisected on a
+/// loopback, the same on every run). Microsoft's `MidiClock` page says of
+/// `TimestampConstantMessageQueueMaximumFutureTicks`, which reads 3e9 ticks here, "How far
+/// ahead you can schedule a message, in ticks. It's currently five minutes." so the service
+/// does not do what the constant says. A service that honours the constant fails
+/// `a_send_just_over_the_observed_limit_is_refused`, which says the limit moved.
+const OBSERVED_LIMIT_SECONDS: u64 = 20;
+
+/// **A send a few seconds ahead is taken**: the service holds the message; nothing waits for
+/// it.
 #[test]
-fn a_send_just_inside_the_maximum_future_ticks_is_taken() {
+fn a_send_a_few_seconds_ahead_is_taken() {
     let pair = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
     let now = pair.session.now().expect("the service's clock");
-    let at = now + pair.session.maximum_future_ticks() - pair.session.timestamp_frequency().get();
+    let at = now + 5 * pair.session.timestamp_frequency().get();
+    assert!(at < now + pair.session.maximum_future_ticks());
     pair.sender
         .send_at(at, &ump)
         .expect("a time inside the limit is scheduled");
+}
+
+/// **A send half a second under the observed limit is taken** (`OBSERVED_LIMIT_SECONDS`).
+#[test]
+fn a_send_just_under_the_observed_limit_is_taken() {
+    let pair = pair(Loopback::A);
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let ticks = pair.session.timestamp_frequency().get();
+    let at = pair.session.now().expect("the service's clock") + OBSERVED_LIMIT_SECONDS * ticks
+        - ticks / 2;
+    pair.sender
+        .send_at(at, &ump)
+        .expect("a time under the observed limit is scheduled");
+}
+
+/// **A send half a second over the observed limit is refused as too far ahead**
+/// (`OBSERVED_LIMIT_SECONDS`), though it is well inside the constant
+/// `maximum_future_ticks` reports.
+#[test]
+fn a_send_just_over_the_observed_limit_is_refused() {
+    let pair = pair(Loopback::A);
+    let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    let ticks = pair.session.timestamp_frequency().get();
+    let at = pair.session.now().expect("the service's clock")
+        + OBSERVED_LIMIT_SECONDS * ticks
+        + ticks / 2;
+    assert!(at < pair.session.now().expect("the clock") + pair.session.maximum_future_ticks());
+    assert_eq!(
+        pair.sender.send_at(at, &ump),
+        Err(Error::TimestampOutOfRange)
+    );
 }
 
 /// **A connection made with settings and a device handler opens, carries messages, and

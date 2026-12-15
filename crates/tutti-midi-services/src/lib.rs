@@ -63,6 +63,25 @@
 //! # fn main() {}
 //! ```
 //!
+//! # The API's DLL
+//!
+//! The crate calls the `Windows.Devices.Midi2` runtime classes, which Windows activates from
+//! `Windows.Devices.Midi2.dll`. A Windows build that has the API in-box supplies it; on any
+//! other the app ships the DLL beside its executable (the `Windows.Devices.Midi2` NuGet package
+//! puts it there), because the runtime finds it only in the application's directory and the
+//! system directories, never on `PATH`. Microsoft's `MidiApi.IsSystemProvided` page says it
+//! "Returns true when your app is using the copy of the API that comes with Windows, in the
+//! Windows system folder. Returns false when it's using its own copy, such as the one the
+//! Windows.Devices.Midi2 NuGet package puts next to your app." A call without either fails with
+//! `Error::ApiMissing`.
+//!
+//! No initialization call stands in for the copy at this API version: the C++ sample of
+//! Microsoft's repository (`samples/cpp-winrt/basics`, against `Windows.Devices.Midi2`
+//! 0.99.111-preview.17) calls only `init_apartment` and `MidiApi::EnsureServiceAvailable`, the
+//! installed runtime's DLL (in `Windows MIDI Services\Tools`) has no initializer class, and
+//! `MidiDesktopAppSdkInitializer.InitializeSdkRuntime` is of the 1.0 packages'
+//! `Microsoft.Windows.Devices.Midi2` namespace, a different API.
+//!
 //! # Features
 //!
 //! - `services-tests`: the test suites that open the diagnostic loopback endpoints. They need

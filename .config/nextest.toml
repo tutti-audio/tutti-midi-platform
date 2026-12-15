@@ -1,0 +1,18 @@
+# The `services-tests` suites open the service's two diagnostic loopback endpoints, which every
+# process that connects to them shares: what one test sends to A arrives in every other test's
+# connection to B. They run one at a time.
+[test-groups.midi-services-loopback]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(tutti-midi-services) and binary(midi_services)'
+test-group = 'midi-services-loopback'
+
+# A loopback pair made or removed by one `tutti-winmm` loopback test moves the others'
+# ports in winmm's list (an open then fails as `PortMoved`), so those run one at a time.
+[test-groups.winmm-loopback]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(tutti-winmm) and binary(winmm) and test(/^loopback::/)'
+test-group = 'winmm-loopback'

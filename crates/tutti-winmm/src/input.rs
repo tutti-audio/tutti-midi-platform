@@ -388,15 +388,20 @@ mod call {
                 dead: AtomicBool::new(false),
                 worker: wake,
             };
-            for buffer in &shared.buffers {
-                // SAFETY: the header is not yet shared with winmm or any thread.
+            let owner = REGISTRY.open(shared);
+            let id = owner.id();
+            // The buffers point at their own bytes, so this is done where the state
+            // now lives: `open` moved it into the registry's allocation, which never
+            // moves again, and a pointer taken before the move would address the
+            // moved-from copy.
+            for buffer in &owner.slot().buffers {
+                // SAFETY: winmm has not been given the id yet, so no callback reads
+                // the header, and winmm gets the header only at `midiInPrepareHeader` below.
                 unsafe {
                     (*buffer.header()).lpData = buffer.data.get().cast();
                     (*buffer.header()).dwBufferLength = BUFFER_BYTES as u32;
                 }
             }
-            let owner = REGISTRY.open(shared);
-            let id = owner.id();
             let mut handle: HMIDIIN = std::ptr::null_mut();
             // SAFETY: `handle` is a live out-pointer. The callback has the
             // `MIDIINPROC` signature, and the instance value is an id, which names

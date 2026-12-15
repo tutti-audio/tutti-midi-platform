@@ -28,6 +28,11 @@ pub enum Notification {
     Removed(String),
     /// An endpoint's properties changed, its name among them.
     Updated(Endpoint),
+    /// The first pass of finding endpoints is done (`MidiEndpointDeviceWatcher.EnumerationCompleted`):
+    /// every endpoint present when the watcher started has been reported as `Added`. Endpoints
+    /// can still be added or removed after it. Use it to decide when the list is enough to
+    /// show a first list.
+    EnumerationCompleted,
 }
 
 /// A running `MidiEndpointDeviceWatcher` over the service's endpoint list. The type has the
@@ -45,7 +50,7 @@ pub struct EndpointDeviceWatcher {
     fuse: Arc<Fuse>,
 }
 
-/// The change handler and the fuse that contains its panics, shared by the four
+/// The change handler and the fuse that contains its panics, shared by the five
 /// event handlers.
 struct HandlerState<F> {
     handler: Mutex<F>,
@@ -58,6 +63,7 @@ enum Token {
     Added(i64),
     Removed(i64),
     Updated(i64),
+    EnumerationCompleted(i64),
     Stopped(i64),
 }
 
@@ -78,7 +84,8 @@ impl EndpointDeviceWatcher {
     /// (`Error::WatcherStopped`), is the `Err` it receives in its place: the list it is
     /// keeping is then out of date.
     ///
-    /// The service reports every endpoint already present as an `Added` first.
+    /// The service reports every endpoint already present as an `Added` first, then
+    /// `Notification::EnumerationCompleted`.
     ///
     /// `on_change` is dropped when the service releases the last reference to its handlers,
     /// which can be on a thread of the API after the watcher is dropped, so its `Drop`
@@ -121,7 +128,7 @@ impl EndpointDeviceWatcher {
         Ok(this)
     }
 
-    /// Registers the four handlers, each recording its token as it succeeds.
+    /// Registers the five handlers, each recording its token as it succeeds.
     fn register<F>(
         &mut self,
         state: &Arc<HandlerState<F>>,
@@ -200,6 +207,19 @@ impl EndpointDeviceWatcher {
             Updated(windows_core::Interface::as_raw(&updated)) -> i64
         )?;
         self.tokens.push(Token::Updated(token));
+        let completed = {
+            let state = Arc::clone(state);
+            TypedEventHandler::<MidiEndpointDeviceWatcher, IInspectable>::new(move |_, _| {
+                deliver(&state, Ok(Notification::EnumerationCompleted));
+                Ok(())
+            })
+        };
+        let token = call!(
+            Operation::EnumerationCompleted,
+            self.watcher,
+            EnumerationCompleted(windows_core::Interface::as_raw(&completed)) -> i64
+        )?;
+        self.tokens.push(Token::EnumerationCompleted(token));
         let stopped = {
             let state = Arc::clone(state);
             TypedEventHandler::<MidiEndpointDeviceWatcher, IInspectable>::new(move |_, _| {
@@ -272,6 +292,11 @@ impl Drop for EndpointDeviceWatcher {
                 Token::Updated(t) => {
                     call!(Operation::RemoveUpdated, self.watcher, RemoveUpdated(t))
                 }
+                Token::EnumerationCompleted(t) => call!(
+                    Operation::RemoveEnumerationCompleted,
+                    self.watcher,
+                    RemoveEnumerationCompleted(t)
+                ),
                 Token::Stopped(t) => {
                     call!(Operation::RemoveStopped, self.watcher, RemoveStopped(t))
                 }

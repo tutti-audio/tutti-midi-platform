@@ -112,6 +112,8 @@ pub enum Operation {
     DisconnectEndpointConnection,
     /// `MidiEndpointDeviceInformation.EndpointDeviceId`.
     EndpointDeviceId,
+    /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (registering the handler).
+    EnumerationCompleted,
     /// `MidiApi.EnsureServiceAvailable`.
     EnsureServiceAvailable,
     /// The arguments of the event handlers of `MidiEndpointDeviceWatcher`.
@@ -170,6 +172,8 @@ pub enum Operation {
     RemoveAdded,
     /// `MidiEndpointConnection.MessageReceived` (removing the handler).
     RemoveMessageReceived,
+    /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (removing the handler).
+    RemoveEnumerationCompleted,
     /// `MidiEndpointDeviceWatcher.Removed` (removing the handler).
     RemoveRemoved,
     /// `MidiEndpointDeviceWatcher.Stopped` (removing the handler).
@@ -243,6 +247,12 @@ impl core::fmt::Display for Operation {
             Self::DisconnectEndpointConnection => "MidiSession.DisconnectEndpointConnection",
             Self::EndpointDeviceId => "MidiEndpointDeviceInformation.EndpointDeviceId",
             Self::EnsureServiceAvailable => "MidiApi.EnsureServiceAvailable",
+            Self::EnumerationCompleted => {
+                "MidiEndpointDeviceWatcher.EnumerationCompleted (registering the handler)"
+            }
+            Self::RemoveEnumerationCompleted => {
+                "MidiEndpointDeviceWatcher.EnumerationCompleted (removing the handler)"
+            }
             Self::EventArguments => "MidiEndpointDeviceWatcher event arguments",
             Self::FillWordArray => "MidiMessageReceivedEventArgs.FillWordArray",
             Self::FindAll => "MidiEndpointDeviceInformation.FindAll",

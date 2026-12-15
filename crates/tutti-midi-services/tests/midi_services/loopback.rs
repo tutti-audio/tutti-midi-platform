@@ -218,14 +218,20 @@ fn a_send_far_ahead_is_refused_as_a_timestamp_out_of_range() {
     );
 }
 
-/// **A send a second inside the limit is taken**: the limit is where the refusal starts, not
-/// before it. The service holds the message; nothing waits for it.
+/// **A send a few seconds ahead is taken**: the service holds the message; nothing waits
+/// for it. The service takes it although the limit is further out. Microsoft's `MidiClock`
+/// page says of `TimestampConstantMessageQueueMaximumFutureTicks` "How far ahead you can
+/// schedule a message, in ticks. It's currently five minutes." and a build of Windows 11 25H2
+/// with MIDI Services Preview 15 refuses a send from 21 s ahead (and takes one 20 s ahead), so
+/// the boundary is not pinned here: only a send well inside it, and the refusal beyond the
+/// constant (above).
 #[test]
-fn a_send_just_inside_the_maximum_future_ticks_is_taken() {
+fn a_send_a_few_seconds_ahead_is_taken() {
     let pair = pair(Loopback::A);
     let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
     let now = pair.session.now().expect("the service's clock");
-    let at = now + pair.session.maximum_future_ticks() - pair.session.timestamp_frequency().get();
+    let at = now + 5 * pair.session.timestamp_frequency().get();
+    assert!(at < now + pair.session.maximum_future_ticks());
     pair.sender
         .send_at(at, &ump)
         .expect("a time inside the limit is scheduled");

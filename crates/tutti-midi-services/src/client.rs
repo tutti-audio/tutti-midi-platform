@@ -72,7 +72,9 @@ impl Session {
 
     /// How far ahead of [`now`](Self::now) the service schedules a message, in ticks
     /// (`MidiClock.TimestampConstantMessageQueueMaximumFutureTicks`). A message sent
-    /// further ahead fails with `Error::TimestampOutOfRange`.
+    /// further ahead fails with `Error::TimestampOutOfRange`. Microsoft documents the constant as
+    /// five minutes; Windows 11 25H2 with MIDI Services Preview 15 refused a send 21 s ahead, so
+    /// the constant is the most a send can ask for, and the service may refuse earlier.
     #[must_use]
     pub fn maximum_future_ticks(&self) -> u64 {
         self.clock.maximum_future_ticks

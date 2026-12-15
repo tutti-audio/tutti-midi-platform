@@ -123,8 +123,9 @@ pub enum Error {
     /// one, and it is never disposed (see [`Client`](crate::Client)).
     #[error("the process's CoreMIDI client is already made")]
     ClientExists,
-    /// A message does not fit the event list it is sent in.
-    #[error("the message does not fit the event list")]
+    /// The packets do not fit one event list: CoreMIDI's list holds at most 65 536
+    /// bytes (`MIDIEventListAdd`).
+    #[error("the packets do not fit one event list of at most 65536 bytes")]
     EventListFull,
     /// The endpoint a send was for has been dropped.
     #[error("the endpoint was dropped")]

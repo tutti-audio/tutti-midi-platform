@@ -86,6 +86,12 @@ mod coremidi {
     /// It takes no [`Client`](crate::Client): the listing is reached
     /// where no client may be started, and the exception CoreMIDI raises here with
     /// no MIDI server is one the crate's exception catch catches.
+    ///
+    /// It takes no [`MainThreadMarker`](tutti_rt_main_thread::MainThreadMarker) either,
+    /// but `MIDIUMPEndpointManager.h` documents the manager as a singleton and says
+    /// nothing of the threads that may read it, so that is not a guarantee: it has
+    /// been called from a non-main thread on macOS 26.6 (the integration test of
+    /// this function runs on a worker thread).
     pub fn endpoints() -> Result<Vec<EndpointInfo>, Error> {
         // `ClassType::class` panics on a missing class; the lookup by name is the
         // availability check.
@@ -95,9 +101,10 @@ mod coremidi {
         autoreleasepool(|_| {
             catch(|| {
                 // SAFETY: the class exists (checked above), `sharedInstance` and
-                // `UMPEndpoints` take no arguments and are safe to call from any thread
-                // (Apple documents the manager as a shared singleton), and the arrays
-                // they return are owned (`Retained`), so they outlive the reads.
+                // `UMPEndpoints` take no arguments, and the arrays they return are
+                // owned (`Retained`), so they outlive the reads. The header names no
+                // thread the manager may be read on: this relies on what was observed
+                // (see the docs above), and takes no object the caller must keep.
                 let endpoints = unsafe { MIDIUMPEndpointManager::sharedInstance().UMPEndpoints() };
                 endpoints.iter().map(|e| endpoint_info(&e)).collect()
             })

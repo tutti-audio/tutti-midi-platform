@@ -13,9 +13,13 @@
 //! `OSStatus` codes, `MIDIUniqueID`, and UMP words. There is no `sys.rs`: the
 //! raw declarations are the `coremidi-sys` and `objc2-core-midi` crates'.
 //!
-//! The crate makes no policy choice: it retries nothing, waits for nothing and starts
-//! no thread. Each function makes the CoreMIDI call it names once and returns the
-//! `OSStatus` of a failure. CoreMIDI calls back on threads of its own: an input
+//! The crate makes no policy choice: it retries nothing and starts no thread. Each
+//! function makes the CoreMIDI call it names once and returns the `OSStatus` of a
+//! failure. It waits in three places, each named in the docs of what waits: dropping an
+//! `Input`, a `VirtualDestination` or a `VirtualEndpoint` waits for a callback in
+//! progress on CoreMIDI's thread (the app's own closure, so a drop inside that closure
+//! deadlocks); an `UmpSender::send` waits for a drop of its endpoint in progress; and
+//! `run_notifications` waits until its run loop is stopped. CoreMIDI calls back on threads of its own: an input
 //! port's, a virtual destination's and an endpoint's receive callbacks and a
 //! virtual endpoint's block on its delivery thread, and a client's notification
 //! closure on the run loop where `MIDIClientCreate` was first called in the process

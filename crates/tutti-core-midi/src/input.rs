@@ -45,7 +45,7 @@ mod coremidi {
     /// delivered list first makes a state with `new_list`, which every message of the
     /// list is handed, so what a list shares (a reading of a clock) is made once for it. A packet
     /// that ends inside a message drops that tail and counts it
-    /// ([`truncated_packets`](Self::truncated_packets)). Owns its port: the drop disconnects its source
+    /// ([`losses`](Self::losses)). Owns its port: the drop disconnects its source
     /// (`MIDIPortDisconnectSource`), then disposes the port.
     ///
     /// A panic out of the callback is contained and ends the delivery: the callback

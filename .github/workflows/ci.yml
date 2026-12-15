@@ -83,25 +83,10 @@ jobs:
       - run: cargo nextest run -p tutti-winmm -p tutti-midi-services --locked
       - run: cargo test -p tutti-winmm -p tutti-midi-services --doc --locked
 
-  # The suites that open the diagnostic loopback endpoints (`services-tests`) and the built-in
-  # synth (`synth-tests`) need the MIDI service and an audio endpoint. A hosted runner has
-  # neither: the Windows MIDI Services service is not installed there, so the first call fails
-  # with `ApiMissing` (`REGDB_E_CLASSNOTREG`) and the job fails on the runner, not on the code.
-  # It stays non-required (`continue-on-error`, absent from `result`'s `needs`) and is run on a
-  # machine with the service, where it also checks that the service's clock is
-  # `QueryPerformanceCounter`.
-  windows-os:
-    runs-on: windows-latest
-    continue-on-error: true
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest@0.9.145
-      - run: cargo nextest run -p tutti-midi-services --features services-tests --locked
-      - run: cargo nextest run -p tutti-winmm --features synth-tests --locked
+  # The suites that need the Windows MIDI Services service (`services-tests`) and the built-in GS
+  # synth (`synth-tests`) do not run here: a hosted runner is Windows Server, which has neither the
+  # service (`midisrv` ships with Windows 11 only; its transports installer refuses Server) nor the
+  # synth. They run on a Windows 11 machine (README, "Testing"); the `windows` job above runs the rest.
 
   # The registry in tutti-winmm's `lifetime.rs` is compiled on every target, and its loom
   # model checks every interleaving of an OS callback with the teardown.

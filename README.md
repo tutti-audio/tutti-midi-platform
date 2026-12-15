@@ -21,6 +21,21 @@ A crate is empty on the platforms it does not target, so the workspace builds ev
 
 The crates use the specification crates of [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec) (`tutti-ump`, `tutti-midi1`) and the runtime crates of [tutti-rt](https://github.com/tutti-audio/tutti-rt) (`tutti-rt-panic`, `tutti-rt-lock`, `tutti-rt-main-thread`). Their types appear in these crates' signatures, so use the same versions. All are git dependencies pinned by revision until they are on crates.io.
 
+## Testing
+
+CI runs every suite that a hosted runner can run: Linux (the ALSA suites with the kernel's `snd-seq`), macOS (the CoreMIDI
+suites beside a client kept alive for the run) and Windows (everything in `tutti-winmm` and `tutti-midi-services` that needs
+no MIDI service). Two Windows suites need a Windows 11 machine, because a hosted runner is Windows Server, which has neither
+the Windows MIDI Services service nor the built-in GS synth:
+
+```text
+cargo nextest run -p tutti-midi-services --features services-tests   # the service's diagnostic loopback endpoints
+cargo nextest run -p tutti-winmm --features synth-tests               # the Microsoft GS Wavetable Synth
+```
+
+The first needs the Windows MIDI Services SDK Runtime and Tools and its Transports installed, with the service started once
+before the run (open and close one session) rather than restarted.
+
 ## Minimum Rust version
 
 Rust 1.100, the toolchain `rust-toolchain.toml` pins. Raising it is a minor release.

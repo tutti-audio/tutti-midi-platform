@@ -1,8 +1,6 @@
 //! The sequencer's announce port: what it says when a client or port starts, exits or
 //! changes.
 
-use crate::client::Client;
-use crate::error::Error;
 use crate::ports::{Address, ClientId, PortId};
 use crate::sys;
 use tutti_ump::function_block::Number;
@@ -87,17 +85,5 @@ impl Notification {
             }),
             _ => None,
         }
-    }
-}
-
-impl Client {
-    /// Subscribes `port` to the system announce port, which sends an event
-    /// whenever a client or port starts, exits or changes.
-    ///
-    /// # Errors
-    ///
-    /// `snd_seq_connect_from`'s code.
-    pub fn connect_from_announce(&self, port: PortId) -> Result<(), Error> {
-        self.connect_from(port, Address::ANNOUNCE)
     }
 }

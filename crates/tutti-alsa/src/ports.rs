@@ -726,7 +726,9 @@ impl Client {
         check(rc, Operation::DeleteSimplePort).map(drop)
     }
 
-    /// Subscribes `port` to what the port at `source` sends.
+    /// Subscribes `port` to what the port at `source` sends. `source` is
+    /// [`Address::ANNOUNCE`] for the system announce port, which sends an event
+    /// whenever a client or port starts, exits or changes.
     ///
     /// # Errors
     ///

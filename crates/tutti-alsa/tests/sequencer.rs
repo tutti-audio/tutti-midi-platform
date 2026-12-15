@@ -651,7 +651,7 @@ impl Announced {
             )
             .expect("a port");
         client
-            .connect_from_announce(port)
+            .connect_from(port, Address::ANNOUNCE)
             .expect("a subscription to the announce port");
         Self { client }
     }

@@ -6,62 +6,16 @@ use std::ffi::CStr;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::os::raw::c_char;
 
-use crate::client::{Client, c_name};
+use crate::client::{Client, ClientId, c_name};
 use crate::error::{Error, Operation, check};
 use crate::record::Record;
 use crate::sys;
 
-/// The sequencer's client table holds 192 clients (the kernel's SNDRV_SEQ_MAX_CLIENTS):
-/// the numbers `0..=191`. Above them are the broadcast addresses.
-const CLIENTS: u8 = 192;
 /// A client holds 254 ports (the kernel's SNDRV_SEQ_MAX_PORTS): the numbers `0..=253`.
 /// 254 and 255 name "the subscribers" and "everyone".
 const PORTS: u8 = 254;
 
-// `ClientId`, `PortId` and `Address` are range types written by hand; `Address` is a pair.
-
-/// A client's number in the sequencer: `0..=191`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ClientId(u8);
-
-impl ClientId {
-    /// The client `raw`; `None` past the sequencer's client table.
-    #[must_use]
-    pub const fn new(raw: u8) -> Option<Self> {
-        if raw < CLIENTS { Some(Self(raw)) } else { None }
-    }
-
-    /// From alsa-lib's integer; `None` when it is no client.
-    pub(crate) fn from_int(raw: i32) -> Option<Self> {
-        Self::new(u8::try_from(raw).ok()?)
-    }
-
-    /// The number.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-}
-
-impl std::fmt::Display for ClientId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl From<ClientId> for u8 {
-    fn from(id: ClientId) -> Self {
-        id.0
-    }
-}
-
-impl TryFrom<u8> for ClientId {
-    type Error = u8;
-
-    fn try_from(raw: u8) -> Result<Self, u8> {
-        Self::new(raw).ok_or(raw)
-    }
-}
+// `PortId` and `Address` are range types written by hand; `Address` is a pair.
 
 /// A port's number within its client: `0..=253`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -118,7 +72,7 @@ impl Address {
     /// The system client's announce port (`SND_SEQ_CLIENT_SYSTEM`,
     /// `SND_SEQ_PORT_SYSTEM_ANNOUNCE`), which sends an event whenever a client or
     /// port starts, exits or changes.
-    pub const ANNOUNCE: Self = Self::new(ClientId(0), PortId(1));
+    pub const ANNOUNCE: Self = Self::new(ClientId::new(0).unwrap(), PortId(1));
 
     /// The port `port` of client `client`.
     #[must_use]

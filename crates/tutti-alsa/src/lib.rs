@@ -99,16 +99,14 @@ mod sys;
 #[cfg(alsa_ump_create)]
 mod ump_endpoint;
 
-pub use client::{Client, UmpVersion};
+pub use client::{Client, ClientId, UmpVersion};
 pub use clock::Queue;
 pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 pub use error::{Error, Operation};
 pub use input::Event;
 pub use legacy::LegacyEvent;
 pub use notification::Notification;
-pub use ports::{
-    Address, ClientId, ClientInfo, Clients, PortCaps, PortId, PortInfo, PortType, Ports,
-};
+pub use ports::{Address, ClientInfo, Clients, PortCaps, PortId, PortInfo, PortType, Ports};
 
 #[cfg(test)]
 mod tests {

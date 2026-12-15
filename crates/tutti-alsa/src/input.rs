@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use crate::client::{Client, EAGAIN};
+use crate::client::Client;
+use crate::error::EAGAIN;
 use crate::error::{Error, Operation, check};
 use crate::notification::Notification;
 use crate::ports::{Address, route_of};
@@ -144,7 +145,8 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{Address, ClientId, PortId};
+    use crate::client::ClientId;
+    use crate::ports::{Address, PortId};
     use tutti_ump::function_block::Number;
 
     fn event(kind: u8, client: u8, port: u8) -> Event {

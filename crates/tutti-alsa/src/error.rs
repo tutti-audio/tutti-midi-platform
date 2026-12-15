@@ -1,5 +1,11 @@
 //! An alsa-lib failure: the call and its code.
 
+/// `-EAGAIN`: nothing queued yet on a non-blocking client.
+pub(crate) const EAGAIN: i32 = -libc::EAGAIN;
+
+/// `-ENOSPC`: the input FIFO of the sequencer overran and events were lost.
+pub(crate) const ENOSPC: i32 = -libc::ENOSPC;
+
 /// An alsa-lib function this crate calls, named in the errors it raises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -246,14 +252,14 @@ impl Error {
     /// events were lost (alsa-lib clears the FIFO).
     #[must_use]
     pub fn overrun(&self) -> bool {
-        self.raw_os_error() == Some(crate::client::ENOSPC)
+        self.raw_os_error() == Some(ENOSPC)
     }
 
     /// Whether the call was refused with `-EAGAIN`: a non-blocking client's send
     /// to a destination with no room, or a read with nothing queued.
     #[must_use]
     pub fn would_block(&self) -> bool {
-        self.raw_os_error() == Some(crate::client::EAGAIN)
+        self.raw_os_error() == Some(EAGAIN)
     }
 }
 

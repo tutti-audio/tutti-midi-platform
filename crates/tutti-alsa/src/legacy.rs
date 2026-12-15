@@ -13,7 +13,8 @@ use tutti_midi1::control_change::ControllerNumber;
 use tutti_midi1::system::{self, Common, QuarterFrame, RealTime};
 use tutti_midi1::{MidiChannel, U7, U14};
 
-use crate::client::{Client, EAGAIN};
+use crate::client::Client;
+use crate::error::EAGAIN;
 use crate::error::{Error, Operation, check};
 use crate::notification::Notification;
 use crate::ports::{Address, PortId, route_of};

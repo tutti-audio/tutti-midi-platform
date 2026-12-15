@@ -24,11 +24,10 @@ use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{self, ProductInstanceId, Protocol, UmpVersion};
 use tutti_ump::sysex8::MaxStreams;
 
-use crate::client::Client;
 #[cfg(alsa_ump_create)]
 use crate::client::c_name;
+use crate::client::{Client, ClientId};
 use crate::error::{Error, Operation, check};
-use crate::ports::ClientId;
 use crate::record::Record;
 use crate::sys;
 

@@ -1,7 +1,8 @@
 //! The sequencer's announce port: what it says when a client or port starts, exits or
 //! changes.
 
-use crate::ports::{Address, ClientId, PortId};
+use crate::client::ClientId;
+use crate::ports::{Address, PortId};
 use crate::sys;
 use tutti_ump::function_block::Number;
 

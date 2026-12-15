@@ -16,8 +16,8 @@ use tutti_ump::stream::Protocol;
 /// handed to the callback given at creation, on CoreMIDI's delivery thread, with
 /// its time. A packet carries several messages back to back, each one's length
 /// in its message type; the callback gets one call per message, in order, with
-/// its packet's time. The time is the packet's own timestamp as a [`HostTime`],
-/// the Mach host clock's reading ([`HostTime::now`] reads the same clock;
+/// its packet's time. The time is the packet's own timestamp as a [`HostTime`](crate::HostTime),
+/// the Mach host clock's reading ([`HostTime::now`](crate::HostTime::now) reads the same clock;
 /// [`Timebase`](crate::Timebase) converts it to a duration). A packet that ends inside a message drops that tail and counts it
 /// ([`truncated_packets`](Self::truncated_packets)). Owns its endpoint, which is disposed on
 /// drop.

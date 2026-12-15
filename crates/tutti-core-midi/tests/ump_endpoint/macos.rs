@@ -1029,6 +1029,84 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
     drop(endpoint);
 }
 
+/// **A block outlives its endpoint and refuses by name**: after the endpoint is
+/// dropped, a call on the block it registered is `EndpointGone`, and the block's
+/// number still reads.
+pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
+    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
+    if major < 15 {
+        crate::support::skip(BEFORE_15);
+        return;
+    }
+    let (endpoint, blocks) = create_with(
+        &crate::support::unique_name("tutti-core-midi-test-endpoint"),
+        &instance(&crate::support::unique_name("tutti-core-midi")),
+        &[(keys(), Some(KEYS))],
+        false,
+        |_, _| {},
+    )
+    .expect("macOS 15 creates the endpoint with non-static blocks");
+    let block = &blocks[0];
+    assert_eq!(block.set_name("before"), Ok(()));
+    let number = block.number();
+    drop(endpoint);
+    assert_eq!(block.set_name("after"), Err(Error::EndpointGone));
+    assert_eq!(block.set_enabled(false), Err(Error::EndpointGone));
+    assert_eq!(
+        block.reconfigure(
+            Group::new(1).unwrap(),
+            Direction::Input,
+            None,
+            UserInterfaceHint::Unknown
+        ),
+        Err(Error::EndpointGone)
+    );
+    assert_eq!(block.info().err(), Some(Error::EndpointGone));
+    assert_eq!(block.number(), number);
+}
+
+/// **A sender taken before the endpoint is hidden and shown again still publishes on
+/// its source** (`MIDIUMPMutableEndpoint.h`: `setEnabled:` adds the endpoint to or
+/// removes it from the system-wide cache): the source's unique id is the same after,
+/// and what the old sender publishes reaches a port connected to the source.
+pub(crate) fn a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown() {
+    let Some((endpoint, _blocks, id)) = endpoint(|_, _| {}) else {
+        return;
+    };
+    let before = listed(&id)
+        .source_unique_id
+        .expect("the endpoint has a source");
+    let sender = endpoint.sender().expect("the endpoint reports its source");
+    endpoint.set_enabled(false).expect("the endpoint is hidden");
+    endpoint
+        .set_enabled(true)
+        .expect("the endpoint is published again");
+    let after = listed(&id)
+        .source_unique_id
+        .expect("the endpoint has a source");
+    assert_eq!(after, before, "the source keeps its unique id");
+    let (tx, rx) = mpsc::channel();
+    let _port = Input::connect(
+        client(),
+        "tutti-core-midi-test-in",
+        Protocol::Midi2,
+        &find_source(after).expect("the source is listed"),
+        || (),
+        move |(), _, ump| {
+            let _ = tx.send(ump);
+        },
+    )
+    .expect("an input port connected to the source");
+    sender
+        .send(HostTime::now(), &jr())
+        .expect("the old sender still sends");
+    while rx
+        .recv_timeout(HANG_GUARD)
+        .expect("the message published by the old sender arrives")
+        != jr()
+    {}
+}
+
 /// A second client is refused by name, and the clones of the first name the one
 /// client: a process has one, which nothing disposes.
 pub(crate) fn a_second_client_is_refused_by_name() {
@@ -1058,6 +1136,8 @@ pub(crate) fn cases() {
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
         a_second_client_is_refused_by_name,
+        a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown,
+        a_block_outlives_its_endpoint_and_refuses_by_name,
         a_virtual_sources_stamp_reaches_a_port_as_given,
         a_dropped_virtual_source_or_destination_leaves_the_listing,
         a_dropped_ump_endpoint_leaves_the_listing,

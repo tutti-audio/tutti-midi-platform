@@ -1042,6 +1042,7 @@ mod coremidi {
                 .map(|(number, block)| FunctionBlock {
                     block,
                     number,
+                    live: Arc::clone(&self.live),
                     _main: self._main,
                 })
                 .collect())
@@ -1082,6 +1083,10 @@ mod coremidi {
 
         /// A handle that sends on the endpoint's source from any thread. The source is
         /// the one CoreMIDI reports now: take the handle once the endpoint is enabled.
+        /// `MIDIUMPMutableEndpoint.h` does not say the source survives
+        /// [`set_enabled`](Self::set_enabled) `(false)`; on macOS 26.6 the source keeps its
+        /// reference and unique id when the endpoint is hidden and shown again, and a
+        /// handle taken before still publishes on it.
         ///
         /// # Errors
         ///
@@ -1104,6 +1109,11 @@ mod coremidi {
     /// endpoint is up. Each step is one CoreMIDI call and returns its error. A block
     /// of a static registration cannot be changed, and the OS says so in the error.
     ///
+    /// A call after the endpoint is dropped is [`Error::EndpointGone`]: the block is no
+    /// longer the endpoint's, and `MIDIUMPMutableFunctionBlock.h` says a change of a
+    /// registered block is propagated to the system-wide cache. [`number`](Self::number)
+    /// still reads.
+    ///
     /// It stays on the main thread of the endpoint, as the class is documented to:
     ///
     /// ```compile_fail,E0277
@@ -1113,6 +1123,9 @@ mod coremidi {
     pub struct FunctionBlock {
         block: Retained<MIDIUMPMutableFunctionBlock>,
         number: Number,
+        // Whether the endpoint is still up: its drop sets it false, and a call on the
+        // block after that is refused by name.
+        live: Arc<RwLock<bool>>,
         // Makes the type `!Send` and `!Sync` whatever its fields are.
         _main: MainThreadMarker,
     }
@@ -1126,6 +1139,16 @@ mod coremidi {
     }
 
     impl FunctionBlock {
+        /// Runs one CoreMIDI call on the block in a pool and a [`catch`], once the
+        /// endpoint is known to be up.
+        fn call<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+            let live = self.live.read();
+            if !*live {
+                return Err(Error::EndpointGone);
+            }
+            catch_in_pool(f)
+        }
+
         /// The number CoreMIDI gave the block, which other apps read as its Function
         /// Block number.
         #[must_use]
@@ -1138,10 +1161,11 @@ mod coremidi {
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped,
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses (a block of a static registration).
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
-            catch_in_pool(|| {
+            self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setEnabled_error(enabled) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetEnabled, &e))
@@ -1159,19 +1183,21 @@ mod coremidi {
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped, and
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception.
         pub fn info(&self) -> Result<FunctionBlockInfo, Error> {
-            catch_in_pool(|| Ok(crate::endpoint_info::block_info(&self.block)))
+            self.call(|| Ok(crate::endpoint_info::block_info(&self.block)))
         }
 
         /// Renames the block (`setName:error:`).
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped,
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses.
         pub fn set_name(&self, name: &str) -> Result<(), Error> {
-            catch_in_pool(|| {
+            self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setName_error(&NSString::from_str(name)) }
                     .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetName, &e))
@@ -1201,6 +1227,7 @@ mod coremidi {
         ///
         /// # Errors
         ///
+        /// [`Error::EndpointGone`] once the endpoint is dropped,
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses.
         pub fn reconfigure(
@@ -1210,7 +1237,7 @@ mod coremidi {
             midi1: Option<Midi1Bandwidth>,
             ui_hint: UserInterfaceHint,
         ) -> Result<(), Error> {
-            catch_in_pool(|| {
+            self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe {
                     self.block

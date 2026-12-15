@@ -454,6 +454,7 @@ dependencies = [
  "tutti-rt-main-thread",
  "tutti-rt-panic",
  "tutti-ump",
+ "tutti-units",
 ]
 
 [[package]]
@@ -461,9 +462,11 @@ name = "tutti-midi-services"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+ "tutti-rt-gauge",
  "tutti-rt-lock",
  "tutti-rt-panic",
  "tutti-ump",
+ "tutti-units",
  "windows-collections 0.101.0",
  "windows-core 0.101.0",
  "windows-sys 0.101.0",
@@ -600,8 +603,10 @@ dependencies = [
  "loom",
  "thiserror",
  "tutti-midi1",
+ "tutti-rt-gauge",
  "tutti-rt-lock",
  "tutti-rt-panic",
+ "tutti-units",
  "windows-sys 0.101.0",
 ]
 

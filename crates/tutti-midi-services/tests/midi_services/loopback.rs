@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use crate::deadline::Deadline;
 use tutti_midi_services::{
-    Connection, Endpoint, Error, Loopback, Session, endpoints, ensure_service_available,
+    Connection, ConnectionSettings, Endpoint, EndpointDeviceEvent, Error, Loopback, Session,
+    endpoints, ensure_service_available,
 };
 use tutti_ump::Ump;
 
@@ -228,6 +229,53 @@ fn a_send_just_inside_the_maximum_future_ticks_is_taken() {
     pair.sender
         .send(Some(at), &ump)
         .expect("a time inside the limit is scheduled");
+}
+
+/// **A connection made with settings and a device handler opens, carries messages, and
+/// reports no device event while its endpoint stays**: a diagnostic loopback endpoint lasts
+/// as long as the service, so `EndpointDeviceDisconnected` is not raised. Both values of
+/// `AutoReconnect` are accepted by `MidiEndpointConnectionSettings`.
+#[test]
+fn a_connection_with_settings_carries_messages_and_reports_no_device_event() {
+    for auto_reconnect in [true, false] {
+        let (send_to, receive_on) = (loopback(Loopback::A), loopback(Loopback::B));
+        let session = Session::create("tutti-midi-services settings").expect("a session");
+        let settings = ConnectionSettings {
+            auto_reconnect,
+            ..ConnectionSettings::default()
+        };
+        let (device_tx, device_events) = channel::<EndpointDeviceEvent>();
+        let (tx, received) = channel();
+        let _receiver = session
+            .connect_with(
+                &receive_on.id,
+                settings,
+                move |received| {
+                    if let Ok((_, ump)) = received {
+                        let _ = tx.send(ump);
+                    }
+                },
+                move |event| {
+                    let _ = device_tx.send(event);
+                },
+            )
+            .expect("a connection with settings and a device handler");
+        let sender = session
+            .connect_send_only_with(&send_to.id, settings, |_| {})
+            .expect("a send-only connection with settings");
+        let ump = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+        sender
+            .send(None, &ump)
+            .expect("the service takes the message");
+        let wait = Deadline::start();
+        assert_eq!(wait.recv(&received).expect("the message arrives"), ump);
+        assert!(
+            device_events.try_recv().is_err(),
+            "no device event while the endpoint stays (auto_reconnect {auto_reconnect})"
+        );
+        sender.close().expect("the sender closes");
+        session.close().expect("the session closes");
+    }
 }
 
 /// **Closing an open connection succeeds**: its handler is removed and the session

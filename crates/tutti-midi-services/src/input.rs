@@ -6,18 +6,59 @@ use std::sync::Arc;
 use tutti_rt_lock::Mutex;
 use tutti_rt_panic::Fuse;
 use tutti_ump::Ump;
-use windows_core::{HSTRING, Ref};
+use windows_core::{HSTRING, IInspectable, Ref};
 
 use crate::call::{abi, call};
 use crate::clock::Clock;
 use crate::sys::Windows::Devices::Midi2::IMidiEndpointConnectionSource;
 use crate::sys::Windows::Devices::Midi2::{
-    IMidiMessageReceivedEventSource, MidiEndpointConnection, MidiMessageReceivedEventArgs,
-    MidiSendMessageResults, MidiSession,
+    IMidiMessageReceivedEventSource, MidiEndpointConnection, MidiEndpointConnectionSettings,
+    MidiMessageReceivedEventArgs, MidiSendMessageResults, MidiSession,
 };
 use crate::sys::Windows::Foundation::TypedEventHandler;
 use crate::transmission::transmissions;
 use crate::{Error, Operation};
+
+/// How a connection behaves: the service's `MidiEndpointConnectionSettings`. `Default` is
+/// the service's default settings, which `Session::connect` uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    /// `WaitForEndpointReceiptOnSend`: when true, each send call waits for the service to
+    /// confirm it got the message before returning. Sending gets slower, but in some cases
+    /// it is more reliable. False by default.
+    pub wait_for_endpoint_receipt_on_send: bool,
+    /// `AutoReconnect`: when true, if the endpoint device disconnects and then comes back
+    /// while the connection is still open, the connection reconnects to it automatically
+    /// (and reports `EndpointDeviceEvent::Reconnected`). True by default.
+    pub auto_reconnect: bool,
+}
+
+impl Default for ConnectionSettings {
+    fn default() -> Self {
+        Self {
+            wait_for_endpoint_receipt_on_send: false,
+            auto_reconnect: true,
+        }
+    }
+}
+
+/// What happened to the endpoint device a connection is for, as the service raises it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointDeviceEvent {
+    /// `EndpointDeviceDisconnected`: the endpoint device disconnected.
+    Disconnected,
+    /// `EndpointDeviceReconnected`: the endpoint device reconnected. The service raises it
+    /// only when `ConnectionSettings::auto_reconnect` is on.
+    Reconnected,
+}
+
+/// A registered handler, by the event it is for, with the token its removal takes.
+#[derive(Clone, Copy, Debug)]
+enum Token {
+    MessageReceived(i64),
+    EndpointDeviceDisconnected(i64),
+    EndpointDeviceReconnected(i64),
+}
 
 /// An open connection to an endpoint: the service's `MidiEndpointConnection`.
 ///
@@ -25,7 +66,7 @@ use crate::{Error, Operation};
 /// is one type with the service's word for it, not an input and an output.
 ///
 /// [`close`](Self::close) closes it and reports how that went; dropping it closes it too, and
-/// drops what fails: its message handler is removed and the session disconnects it. A
+/// drops what fails: its handlers are removed and the session disconnects it. A
 /// handler call already running finishes, and the handler is released after it.
 #[derive(Debug)]
 pub struct Connection {
@@ -35,61 +76,39 @@ pub struct Connection {
     clock: Clock,
     /// The connection's id, which the session disconnects it by.
     id: windows_core::GUID,
-    /// The token of the registered message handler, `None` for a connection that receives
-    /// into none.
-    token: Option<i64>,
-    /// Contains a panic of the message handler: the first one ends the delivery.
+    /// The registered handlers, in the order they were registered.
+    tokens: Vec<Token>,
+    /// Contains a panic of a handler: the first one ends the delivery.
     fuse: Arc<Fuse>,
     /// Whether `close` already undid the connection, so the drop has nothing left to do.
     closed: bool,
 }
 
 impl Connection {
-    /// Creates the connection, registers `on_message` as its handler, then opens it: the
-    /// service sends nothing before the open.
-    pub(crate) fn open_receiving<F>(
+    /// Creates the connection (with `settings`, or the service's defaults for `None`),
+    /// registers the handlers it is given, then opens it: the service sends nothing before
+    /// the open, and its events are attached before it.
+    pub(crate) fn open<F, G>(
         session: &MidiSession,
         clock: Clock,
         endpoint_id: &str,
-        on_message: F,
+        settings: Option<ConnectionSettings>,
+        on_message: Option<F>,
+        on_device: Option<G>,
     ) -> Result<Self, Error>
     where
         F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+        G: FnMut(EndpointDeviceEvent) + Send + 'static,
     {
-        let (connection, id) = create(session, endpoint_id)?;
+        let (connection, id) = create(session, endpoint_id, settings)?;
         let fuse = Arc::new(Fuse::new());
-        match register(&connection, &fuse, on_message) {
-            Ok(token) => Self::open(session, clock, connection, id, Some((token, fuse))),
+        let tokens = match register(&connection, &fuse, on_message, on_device) {
+            Ok(tokens) => tokens,
             Err(e) => {
                 // The registration's error is the one to report.
                 let _ = disconnect(session, id);
-                Err(e)
+                return Err(e);
             }
-        }
-    }
-
-    /// Creates the connection and opens it with no handler: nothing reads what the endpoint
-    /// sends.
-    pub(crate) fn open_send_only(
-        session: &MidiSession,
-        clock: Clock,
-        endpoint_id: &str,
-    ) -> Result<Self, Error> {
-        let (connection, id) = create(session, endpoint_id)?;
-        Self::open(session, clock, connection, id, None)
-    }
-
-    /// Opens `connection`, whose handler is registered under `token` if it has one.
-    fn open(
-        session: &MidiSession,
-        clock: Clock,
-        connection: MidiEndpointConnection,
-        id: windows_core::GUID,
-        registered: Option<(i64, Arc<Fuse>)>,
-    ) -> Result<Self, Error> {
-        let (token, fuse) = match registered {
-            Some((token, fuse)) => (Some(token), fuse),
-            None => (None, Arc::new(Fuse::new())),
         };
         // From here a drop closes it, so a failed open undoes the registration.
         let this = Self {
@@ -97,7 +116,7 @@ impl Connection {
             connection,
             clock,
             id,
-            token,
+            tokens,
             fuse,
             closed: false,
         };
@@ -111,8 +130,8 @@ impl Connection {
         }
     }
 
-    /// Whether the message handler panicked. The panic was contained, and the handler is
-    /// not called again.
+    /// Whether a handler panicked. The panic was contained, and the handlers are not called
+    /// again.
     #[must_use]
     pub fn panicked(&self) -> bool {
         self.fuse.is_blown()
@@ -217,27 +236,53 @@ impl Connection {
         self.undo()
     }
 
-    /// Removes the handler and has the session disconnect the connection, trying both and
+    /// Removes the handlers and has the session disconnect the connection, trying each and
     /// returning the first failure.
     fn undo(&self) -> Result<(), Error> {
-        let removed = match self.token {
-            Some(token) => {
-                let source: Result<IMidiMessageReceivedEventSource, _> =
-                    windows_core::Interface::cast(&self.connection);
-                match source {
-                    Ok(source) => call!(
-                        Operation::RemoveMessageReceived,
-                        source,
-                        RemoveMessageReceived(token)
-                    ),
-                    Err(e) => Err(crate::error::call(Operation::QueryInterface)(e)),
-                }
-            }
-            None => Ok(()),
-        };
+        let mut first = Ok(());
+        for token in &self.tokens {
+            // Each removal is tried, whatever the ones before it returned.
+            first = first.and(self.remove(*token));
+        }
         // A handler whose removal failed receives nothing once the session has disconnected
         // the connection.
-        removed.and(disconnect(&self.session, self.id))
+        first.and(disconnect(&self.session, self.id))
+    }
+
+    /// Removes the handler registered under `token`.
+    fn remove(&self, token: Token) -> Result<(), Error> {
+        match token {
+            Token::MessageReceived(token) => {
+                let source: IMidiMessageReceivedEventSource = self.source()?;
+                call!(
+                    Operation::RemoveMessageReceived,
+                    source,
+                    RemoveMessageReceived(token)
+                )
+            }
+            Token::EndpointDeviceDisconnected(token) => {
+                let source: IMidiEndpointConnectionSource = self.source()?;
+                call!(
+                    Operation::RemoveEndpointDeviceDisconnected,
+                    source,
+                    RemoveEndpointDeviceDisconnected(token)
+                )
+            }
+            Token::EndpointDeviceReconnected(token) => {
+                let source: IMidiEndpointConnectionSource = self.source()?;
+                call!(
+                    Operation::RemoveEndpointDeviceReconnected,
+                    source,
+                    RemoveEndpointDeviceReconnected(token)
+                )
+            }
+        }
+    }
+
+    /// The connection as the event source interface `I`.
+    fn source<I: windows_core::Interface>(&self) -> Result<I, Error> {
+        windows_core::Interface::cast(&self.connection)
+            .map_err(crate::error::call(Operation::QueryInterface))
     }
 }
 
@@ -263,13 +308,33 @@ fn send_result(result: MidiSendMessageResults) -> Result<(), Error> {
 fn create(
     session: &MidiSession,
     endpoint_id: &str,
+    settings: Option<ConnectionSettings>,
 ) -> Result<(MidiEndpointConnection, windows_core::GUID), Error> {
     let endpoint_id = HSTRING::from(endpoint_id);
-    let connection = call!(
-        Operation::CreateEndpointConnection,
-        *session,
-        CreateEndpointConnection(abi(&endpoint_id)) -> Option<MidiEndpointConnection>
-    )?
+    let connection = match settings {
+        None => call!(
+            Operation::CreateEndpointConnection,
+            *session,
+            CreateEndpointConnection(abi(&endpoint_id)) -> Option<MidiEndpointConnection>
+        )?,
+        Some(settings) => {
+            let settings = MidiEndpointConnectionSettings::CreateInstance2(
+                settings.wait_for_endpoint_receipt_on_send,
+                settings.auto_reconnect,
+            )
+            .map_err(crate::error::call(
+                Operation::MidiEndpointConnectionSettingsCreateInstance,
+            ))?;
+            call!(
+                Operation::CreateEndpointConnection,
+                *session,
+                CreateEndpointConnection2(
+                    abi(&endpoint_id),
+                    windows_core::Interface::as_raw(&settings)
+                ) -> Option<MidiEndpointConnection>
+            )?
+        }
+    }
     .ok_or(Error::Refused {
         operation: Operation::CreateEndpointConnection,
     })?;
@@ -282,8 +347,62 @@ fn create(
     Ok((connection, id))
 }
 
+/// Registers the handlers `connection` is given, and returns their tokens.
+fn register<F, G>(
+    connection: &MidiEndpointConnection,
+    fuse: &Arc<Fuse>,
+    on_message: Option<F>,
+    on_device: Option<G>,
+) -> Result<Vec<Token>, Error>
+where
+    F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+    G: FnMut(EndpointDeviceEvent) + Send + 'static,
+{
+    let mut tokens = Vec::new();
+    if let Some(on_message) = on_message {
+        tokens.push(Token::MessageReceived(register_message(
+            connection, fuse, on_message,
+        )?));
+    }
+    if let Some(on_device) = on_device {
+        let on_device = Arc::new(Mutex::new(on_device));
+        let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(connection)
+            .map_err(crate::error::call(Operation::QueryInterface))?;
+        let disconnected = device_handler(fuse, &on_device, EndpointDeviceEvent::Disconnected);
+        tokens.push(Token::EndpointDeviceDisconnected(call!(
+            Operation::EndpointDeviceDisconnected,
+            source,
+            EndpointDeviceDisconnected(windows_core::Interface::as_raw(&disconnected)) -> i64
+        )?));
+        let reconnected = device_handler(fuse, &on_device, EndpointDeviceEvent::Reconnected);
+        tokens.push(Token::EndpointDeviceReconnected(call!(
+            Operation::EndpointDeviceReconnected,
+            source,
+            EndpointDeviceReconnected(windows_core::Interface::as_raw(&reconnected)) -> i64
+        )?));
+    }
+    Ok(tokens)
+}
+
+/// The handler of an endpoint device event: hands `event` to `on_device`, a panic of which
+/// ends the delivery on `fuse` and never unwinds into the service.
+fn device_handler<G: FnMut(EndpointDeviceEvent) + Send + 'static>(
+    fuse: &Arc<Fuse>,
+    on_device: &Arc<Mutex<G>>,
+    event: EndpointDeviceEvent,
+) -> TypedEventHandler<IMidiEndpointConnectionSource, IInspectable> {
+    let (fuse, on_device) = (Arc::clone(fuse), Arc::clone(on_device));
+    TypedEventHandler::<IMidiEndpointConnectionSource, IInspectable>::new(move |_, _| {
+        let _ = fuse.run(|| {
+            let mut handler = on_device.lock();
+            (*handler)(event);
+        });
+        Ok(())
+    })
+}
+
 /// Registers `on_message` as the connection's message handler, and returns its token.
-fn register<F>(
+fn register_message<F>(
     connection: &MidiEndpointConnection,
     fuse: &Arc<Fuse>,
     on_message: F,
@@ -365,4 +484,22 @@ fn read(args: &MidiMessageReceivedEventArgs) -> Result<(u64, Ump), Error> {
         .ok_or(Error::NotAMessage { words: count })?;
     let ticks = call!(Operation::Timestamp, *args, Timestamp() -> u64)?;
     Ok((ticks, ump))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **The default settings are the service's**: no wait for the endpoint's receipt and
+    /// `AutoReconnect` on (`MidiEndpointConnectionSettings()`).
+    #[test]
+    fn the_default_settings_are_the_services_defaults() {
+        assert_eq!(
+            ConnectionSettings::default(),
+            ConnectionSettings {
+                wait_for_endpoint_receipt_on_send: false,
+                auto_reconnect: true,
+            }
+        );
+    }
 }

@@ -5,7 +5,7 @@ use windows_core::HSTRING;
 
 use crate::call::{abi, call, statics};
 use crate::clock::{Clock, TimestampFrequency};
-use crate::input::Connection;
+use crate::input::{Connection, ConnectionSettings, EndpointDeviceEvent};
 use crate::sys::Windows::Devices::Midi2::{IMidiApiStatics, MidiApi};
 use crate::sys::Windows::Devices::Midi2::{IMidiSessionStatics, MidiSession};
 use crate::{Error, Operation};
@@ -113,7 +113,14 @@ impl Session {
     where
         F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
     {
-        Connection::open_receiving(&self.session, self.clock, endpoint_id, on_message)
+        Connection::open(
+            &self.session,
+            self.clock,
+            endpoint_id,
+            None,
+            Some(on_message),
+            None::<fn(EndpointDeviceEvent)>,
+        )
     }
 
     /// Opens a connection to the endpoint with device id `endpoint_id` that only sends: no
@@ -123,7 +130,74 @@ impl Session {
     ///
     /// As [`connect`](Self::connect), less the handler's registration.
     pub fn connect_send_only(&self, endpoint_id: &str) -> Result<Connection, Error> {
-        Connection::open_send_only(&self.session, self.clock, endpoint_id)
+        Connection::open(
+            &self.session,
+            self.clock,
+            endpoint_id,
+            None,
+            None::<fn(Result<(u64, Ump), Error>)>,
+            None::<fn(EndpointDeviceEvent)>,
+        )
+    }
+
+    /// Opens a connection as [`connect`](Self::connect) does, with `settings`, and reports what
+    /// happens to the endpoint device: `on_device` receives
+    /// `EndpointDeviceEvent::Disconnected` when it disconnects and
+    /// `EndpointDeviceEvent::Reconnected` when it comes back with
+    /// `ConnectionSettings::auto_reconnect` on. Without it a connection learns an unplugged
+    /// device only from a failed send. `on_device` follows the same rules as `on_message`: it
+    /// runs on the thread the API gives the connection, one call at a time, and is attached
+    /// before the connection opens.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect`](Self::connect), and `Error::Os` when the settings or the handlers'
+    /// registration fail.
+    pub fn connect_with<F, G>(
+        &self,
+        endpoint_id: &str,
+        settings: ConnectionSettings,
+        on_message: F,
+        on_device: G,
+    ) -> Result<Connection, Error>
+    where
+        F: FnMut(Result<(u64, Ump), Error>) + Send + 'static,
+        G: FnMut(EndpointDeviceEvent) + Send + 'static,
+    {
+        Connection::open(
+            &self.session,
+            self.clock,
+            endpoint_id,
+            Some(settings),
+            Some(on_message),
+            Some(on_device),
+        )
+    }
+
+    /// Opens a send-only connection as [`connect_send_only`](Self::connect_send_only) does,
+    /// with `settings`, and reports what happens to the endpoint device to `on_device`, as
+    /// [`connect_with`](Self::connect_with) does.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect_with`](Self::connect_with), less the message handler's registration.
+    pub fn connect_send_only_with<G>(
+        &self,
+        endpoint_id: &str,
+        settings: ConnectionSettings,
+        on_device: G,
+    ) -> Result<Connection, Error>
+    where
+        G: FnMut(EndpointDeviceEvent) + Send + 'static,
+    {
+        Connection::open(
+            &self.session,
+            self.clock,
+            endpoint_id,
+            Some(settings),
+            None::<fn(Result<(u64, Ump), Error>)>,
+            Some(on_device),
+        )
     }
 
     /// Closes the session and its connections.

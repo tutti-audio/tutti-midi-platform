@@ -110,6 +110,10 @@ pub enum Operation {
     Direction,
     /// `MidiSession.DisconnectEndpointConnection`.
     DisconnectEndpointConnection,
+    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected` (registering the handler).
+    EndpointDeviceDisconnected,
+    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected` (registering the handler).
+    EndpointDeviceReconnected,
     /// `MidiEndpointDeviceInformation.EndpointDeviceId`.
     EndpointDeviceId,
     /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (registering the handler).
@@ -132,6 +136,8 @@ pub enum Operation {
     GetDeclaredStreamConfiguration,
     /// `MidiFunctionBlock.GroupCount`.
     GroupCount,
+    /// `MidiEndpointConnectionSettings.CreateInstance`.
+    MidiEndpointConnectionSettingsCreateInstance,
     /// `MidiEndpointConnection.GetSupportedMaxMidiWordsPerTransmission`.
     GetSupportedMaxMidiWordsPerTransmission,
     /// `MidiDeclaredEndpointInfo.HasStaticFunctionBlocks`.
@@ -170,6 +176,10 @@ pub enum Operation {
     Removed,
     /// `MidiEndpointDeviceWatcher.Added` (removing the handler).
     RemoveAdded,
+    /// `IMidiEndpointConnectionSource.EndpointDeviceDisconnected` (removing the handler).
+    RemoveEndpointDeviceDisconnected,
+    /// `IMidiEndpointConnectionSource.EndpointDeviceReconnected` (removing the handler).
+    RemoveEndpointDeviceReconnected,
     /// `MidiEndpointConnection.MessageReceived` (removing the handler).
     RemoveMessageReceived,
     /// `MidiEndpointDeviceWatcher.EnumerationCompleted` (removing the handler).
@@ -252,6 +262,21 @@ impl core::fmt::Display for Operation {
             }
             Self::RemoveEnumerationCompleted => {
                 "MidiEndpointDeviceWatcher.EnumerationCompleted (removing the handler)"
+            }
+            Self::EndpointDeviceDisconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceDisconnected (registering the handler)"
+            }
+            Self::EndpointDeviceReconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceReconnected (registering the handler)"
+            }
+            Self::RemoveEndpointDeviceDisconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceDisconnected (removing the handler)"
+            }
+            Self::RemoveEndpointDeviceReconnected => {
+                "IMidiEndpointConnectionSource.EndpointDeviceReconnected (removing the handler)"
+            }
+            Self::MidiEndpointConnectionSettingsCreateInstance => {
+                "MidiEndpointConnectionSettings.CreateInstance"
             }
             Self::EventArguments => "MidiEndpointDeviceWatcher event arguments",
             Self::FillWordArray => "MidiMessageReceivedEventArgs.FillWordArray",

@@ -27,7 +27,7 @@
 //! | `endpoints`, `Endpoint`, `Loopback` | the endpoints the service lists now with their device id and name, which of the two diagnostic loopback endpoints (A, B) one is, and what each declares (`Endpoint::info`) |
 //! | `EndpointInfo`, `FunctionBlockInfo` | what an endpoint declares, as its Endpoint Info Notification and Function Block Info Notifications (M2-104) report it: its Endpoint Info, its Function Blocks and the protocol the service and the endpoint agreed on, read as `tutti-ump`'s fields; a number outside a field's table is kept as the reserved raw |
 //! | `Session` | the app's session with the service, closed by `close` or by dropping it |
-//! | `Connection` | the service's `MidiEndpointConnection`, one object that both receives and sends, so one type: an open connection to an endpoint, made by `Session::connect` (or `Session::connect_send_only`, which registers no handler): `send` a `Ump` now or at a timestamp in ticks (`send_all` a run of them, split between whole messages at `max_words_per_transmission`), and a callback that receives each `Ump` with its timestamp, or the `Error` that kept a message from being read, on a thread the API owns; `close` (which takes the connection and reports how it went), or dropping it, removes the handler and disconnects it, and a connection its session or the service closed refuses a send with `Error::Closed` |
+//! | `Connection` | the service's `MidiEndpointConnection`, one object that both receives and sends, so one type: an open connection to an endpoint, made by `Session::connect` (or `Session::connect_send_only`, which registers no handler; `connect_with` and `connect_send_only_with` take `ConnectionSettings` (`AutoReconnect`) and report `EndpointDeviceEvent`s, the endpoint device's disconnect and reconnect): `send` a `Ump` now or at a timestamp in ticks (`send_all` a run of them, split between whole messages at `max_words_per_transmission`), and a callback that receives each `Ump` with its timestamp, or the `Error` that kept a message from being read, on a thread the API owns; `close` (which takes the connection and reports how it went), or dropping it, removes the handler and disconnects it, and a connection its session or the service closed refuses a send with `Error::Closed` |
 //! | `EndpointDeviceWatcher`, `Notification` | the service's `MidiEndpointDeviceWatcher` and the device changes it reports: each endpoint added, removed or updated and the end of the first pass of finding them (`EnumerationCompleted`), on a thread the API owns, and the watcher stopping on its own as an `Error`; dropping it removes its handlers and stops it |
 //! | `Error`, `Operation` | the named causes, with `Error::raw_os_error` giving the `HRESULT`: the API missing, the service unavailable, a call (an `Operation`, named by the WinRT member) that failed or was refused, a closed connection, a full buffer, a time that is not a timestamp or is further ahead than the service schedules, a message that is not whole, a watcher that stopped |
 //!
@@ -91,7 +91,7 @@ pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 #[cfg(windows)]
 pub use error::{Error, Operation};
 #[cfg(windows)]
-pub use input::Connection;
+pub use input::{Connection, ConnectionSettings, EndpointDeviceEvent};
 #[cfg(windows)]
 pub use notification::{EndpointDeviceWatcher, Notification};
 #[cfg(windows)]

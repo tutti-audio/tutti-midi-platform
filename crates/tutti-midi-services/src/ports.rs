@@ -3,7 +3,7 @@
 
 use windows_core::HSTRING;
 
-use crate::call::{call, statics};
+use crate::call::{abi, call, statics};
 use crate::endpoint_info::{
     EndpointInfo, PlatformEndpointInfo, PlatformFunctionBlockInfo, agreed_protocol, endpoint_info,
     function_block,
@@ -82,6 +82,25 @@ pub fn endpoints(filters: MidiEndpointDeviceInformationFilters) -> Result<Vec<En
             describe(&endpoint)
         })
         .collect()
+}
+
+/// The endpoint with the endpoint device id `id`, or `None` when the service has none.
+///
+/// # Errors
+///
+/// `Error::ApiMissing` when the API is not present and `Error::Os` when the lookup, or the
+/// endpoint's id or name, cannot be read.
+pub fn endpoint(id: &str) -> Result<Option<Endpoint>, Error> {
+    let information =
+        statics::<MidiEndpointDeviceInformation, IMidiEndpointDeviceInformationStatics>()?;
+    let id = HSTRING::from(id);
+    call!(
+        Operation::CreateFromEndpointDeviceId,
+        information,
+        CreateFromEndpointDeviceId(abi(&id)) -> Option<MidiEndpointDeviceInformation>
+    )?
+    .map(|found| describe(&found))
+    .transpose()
 }
 
 /// The properties `information` declares.

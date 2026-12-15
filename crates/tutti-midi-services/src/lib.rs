@@ -31,8 +31,8 @@
 //! - `ensure_service_available` starts the MIDI service if it is stopped and says whether it
 //!   is running.
 //! - `endpoints` lists the endpoints the service reports that match
-//!   `MidiEndpointDeviceInformationFilters`, as `Endpoint`s with what each declares
-//!   (`EndpointInfo` and `FunctionBlockInfo`).
+//!   `MidiEndpointDeviceInformationFilters`, and `endpoint` looks one up by its id, as
+//!   `Endpoint`s with what each declares (`EndpointInfo` and `FunctionBlockInfo`).
 //! - `Session` is the app's session with the service. `Session::connect` opens a
 //!   `Connection` to an endpoint, which sends and receives UMP.
 //! - `EndpointDeviceWatcher` reports the endpoints added, removed and updated as
@@ -145,7 +145,7 @@ pub use input::{Connection, ConnectionSettings, EndpointDeviceEvent, Message};
 #[cfg(windows)]
 pub use notification::{EndpointDeviceWatcher, Notification};
 #[cfg(windows)]
-pub use ports::{Endpoint, endpoints};
+pub use ports::{Endpoint, endpoint, endpoints};
 #[cfg(windows)]
 pub use sys::Windows::Devices::Midi2::Enumeration::MidiEndpointDeviceInformationFilters;
 

@@ -8,7 +8,7 @@ use crate::deadline::Deadline;
 use crate::diagnostic::{Loopback, loopback, loopbacks};
 use tutti_midi_services::{
     Connection, ConnectionSettings, EndpointDeviceEvent, Error, Message,
-    MidiEndpointDeviceInformationFilters, Session, endpoints,
+    MidiEndpointDeviceInformationFilters, Session, endpoint, endpoints,
 };
 use tutti_ump::Ump;
 
@@ -353,5 +353,14 @@ fn the_filters_pick_the_loopback_endpoints() {
             !standard.iter().any(|e| e.id == endpoint.id),
             "{endpoint:?} in {standard:?}"
         );
+    }
+}
+
+/// **A lookup by id finds the endpoint the listing has under that id.**
+#[test]
+fn an_endpoint_is_found_by_its_id() {
+    for listed in loopbacks() {
+        let found = endpoint(&listed.id).expect("the lookup runs");
+        assert_eq!(found, Some(listed));
     }
 }

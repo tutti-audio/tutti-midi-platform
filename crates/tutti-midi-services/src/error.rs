@@ -113,6 +113,8 @@ pub enum Operation {
     AddedDevice,
     /// `IMidiEndpointConnectionSource.ConnectionId`.
     ConnectionId,
+    /// `MidiEndpointDeviceInformation.CreateFromEndpointDeviceId`.
+    CreateFromEndpointDeviceId,
     /// `MidiSession.CreateEndpointConnection`.
     CreateEndpointConnection,
     /// `MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount`.
@@ -256,6 +258,9 @@ impl core::fmt::Display for Operation {
             Self::Added => "MidiEndpointDeviceWatcher.Added (registering the handler)",
             Self::AddedDevice => "MidiEndpointDeviceInformationAddedEventArgs.AddedDevice",
             Self::ConnectionId => "IMidiEndpointConnectionSource.ConnectionId",
+            Self::CreateFromEndpointDeviceId => {
+                "MidiEndpointDeviceInformation.CreateFromEndpointDeviceId"
+            }
             Self::CreateEndpointConnection => "MidiSession.CreateEndpointConnection",
             Self::DeclaredFunctionBlockCount => {
                 "MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount"

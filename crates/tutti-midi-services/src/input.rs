@@ -17,6 +17,7 @@ use crate::sys::Windows::Devices::Midi2::{
     MidiSendMessageResults, MidiSession,
 };
 use crate::sys::Windows::Foundation::TypedEventHandler;
+use crate::transmission::transmissions;
 use crate::{Error, Operation};
 
 /// An open connection to an endpoint: the service's `MidiEndpointConnection`.
@@ -121,7 +122,7 @@ impl Connection {
     ///
     /// # Errors
     ///
-    /// `Error::Closed` for a closed connection, `Error::TimestampOutOfRange` for one more than 20 s ahead, which the service
+    /// `Error::Closed` for a closed connection, `Error::TimestampOutOfRange` for one too far ahead, which the service
     /// refuses, `Error::BufferFull` when the service cannot take the message now and
     /// `Error::MessageRefused` for any other refusal.
     pub fn send(&self, at: Option<u64>, ump: &Ump) -> Result<(), Error> {
@@ -146,17 +147,63 @@ impl Connection {
                 words.as_ptr()
             ) -> MidiSendMessageResults
         )?;
-        if result.contains(MidiSendMessageResults::Succeeded) {
-            Ok(())
-        } else if result.contains(MidiSendMessageResults::EndpointConnectionClosedOrInvalid) {
-            Err(Error::Closed)
-        } else if result.contains(MidiSendMessageResults::BufferFull) {
-            Err(Error::BufferFull)
-        } else if result.contains(MidiSendMessageResults::TimestampOutOfRange) {
-            Err(Error::TimestampOutOfRange)
-        } else {
-            Err(Error::MessageRefused { bits: result.0 })
+        send_result(result)
+    }
+
+    /// Sends every message of `umps` at the timestamp `at`, as `send` does one, in as few calls
+    /// to the service as it takes. A call carries at most
+    /// [`max_words_per_transmission`](Self::max_words_per_transmission) words and holds whole
+    /// messages only: the split falls between messages, never inside one. Every message
+    /// gets the same timestamp.
+    ///
+    /// The calls stop at the first one that fails. The calls before it were sent and have
+    /// reached the endpoint, so a failure can leave a run of messages partly delivered.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Self::send), and `Error::TransmissionWordCountExceeded` for a message that is
+    /// longer than one transmission. `Error::Os` when the limit cannot be read.
+    pub fn send_all(&self, at: Option<u64>, umps: &[Ump]) -> Result<(), Error> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
         }
+        if umps.is_empty() {
+            return Ok(());
+        }
+        let max = usize::try_from(self.max_words_per_transmission()?).unwrap_or(usize::MAX);
+        let calls = transmissions(umps, max).ok_or(Error::TransmissionWordCountExceeded)?;
+        let words: Vec<u32> = umps.iter().flat_map(|ump| ump.words()).copied().collect();
+        let timestamp = self.clock.timestamp(at);
+        for range in calls {
+            // Each call is handed its own words, whole messages within the service's limit
+            // (a `u32`), so the count and the array length are the same and fit.
+            let chunk = &words[range];
+            let len =
+                u32::try_from(chunk.len()).map_err(|_| Error::TransmissionWordCountExceeded)?;
+            let result = call!(
+                Operation::SendMultipleMessagesWordArray,
+                self.connection,
+                SendMultipleMessagesWordArray(timestamp, 0, len, len, chunk.as_ptr())
+                    -> MidiSendMessageResults
+            )?;
+            send_result(result)?;
+        }
+        Ok(())
+    }
+
+    /// The most 32-bit words one call to the service carries
+    /// (`GetSupportedMaxMidiWordsPerTransmission`). The service may change it, so it is read
+    /// from the connection each time, never kept.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Os` when the read fails.
+    pub fn max_words_per_transmission(&self) -> Result<u32, Error> {
+        call!(
+            Operation::GetSupportedMaxMidiWordsPerTransmission,
+            self.connection,
+            GetSupportedMaxMidiWordsPerTransmission() -> u32
+        )
     }
 
     /// Closes the connection: its handler is removed and the session disconnects it. A
@@ -181,6 +228,24 @@ impl Connection {
             }
         }
         disconnect(&self.session, self.id);
+    }
+}
+
+/// What a send's `MidiSendMessageResults` means: the first reason of a failure the call
+/// names, or success.
+fn send_result(result: MidiSendMessageResults) -> Result<(), Error> {
+    if result.contains(MidiSendMessageResults::Succeeded) {
+        Ok(())
+    } else if result.contains(MidiSendMessageResults::EndpointConnectionClosedOrInvalid) {
+        Err(Error::Closed)
+    } else if result.contains(MidiSendMessageResults::BufferFull) {
+        Err(Error::BufferFull)
+    } else if result.contains(MidiSendMessageResults::TimestampOutOfRange) {
+        Err(Error::TimestampOutOfRange)
+    } else if result.contains(MidiSendMessageResults::TransmissionWordCountExceeded) {
+        Err(Error::TransmissionWordCountExceeded)
+    } else {
+        Err(Error::MessageRefused { bits: result.0 })
     }
 }
 

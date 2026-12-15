@@ -1,8 +1,122 @@
 //! A CoreMIDI client, and the run loop that delivers its notifications.
+//!
+//! A process has one client. Apple's `MIDIClientDispose` discussion says not to
+//! dispose a client: the system disposes a process's clients when the app exits, and
+//! disposing the last client may make the MIDI server exit, after which creating a
+//! client fails. So a client is created once, never disposed, and its clones share it.
+
+#[cfg(any(test, target_os = "macos"))]
+use crate::error::Error;
+#[cfg(any(test, target_os = "macos"))]
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Whether the process's one client is made, or being made.
+///
+/// A creation takes the claim first; a creation that fails gives it back, so a caller
+/// may try again (CoreMIDI fails a creation while its server exits); a creation that
+/// succeeds keeps it for the life of the process.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) struct OneClient(AtomicU8);
+
+#[cfg(any(test, target_os = "macos"))]
+impl OneClient {
+    const FREE: u8 = 0;
+    const MAKING: u8 = 1;
+    const MADE: u8 = 2;
+
+    pub(crate) const fn new() -> Self {
+        Self(AtomicU8::new(Self::FREE))
+    }
+
+    /// Runs `make` if no client was made and no other creation is running.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ClientExists`] when the client has been made or another creation is
+    /// running; `make`'s error otherwise, after which a creation may run again.
+    pub(crate) fn create<T>(&self, make: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        self.0
+            .compare_exchange(
+                Self::FREE,
+                Self::MAKING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| Error::ClientExists)?;
+        // A panic in `make` gives the claim back.
+        struct Release<'a>(&'a AtomicU8, u8);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.store(self.1, Ordering::Release);
+            }
+        }
+        let mut release = Release(&self.0, Self::FREE);
+        let made = make()?;
+        release.1 = Self::MADE;
+        Ok(made)
+    }
+}
+
+#[cfg(test)]
+mod one_client_tests {
+    use super::*;
+
+    fn exists(result: Result<(), Error>) -> bool {
+        result == Err(Error::ClientExists)
+    }
+
+    #[test]
+    fn a_made_client_is_the_only_one() {
+        let claim = OneClient::new();
+        assert_eq!(claim.create(|| Ok(7)), Ok(7));
+        assert!(exists(claim.create(|| Ok(()))));
+        assert!(
+            exists(claim.create(|| Ok(()))),
+            "the claim is kept for good"
+        );
+    }
+
+    #[test]
+    fn a_creation_that_runs_blocks_a_second() {
+        let claim = OneClient::new();
+        let inner = claim.create(|| {
+            assert!(exists(claim.create(|| Ok(()))));
+            Ok(())
+        });
+        assert_eq!(inner, Ok(()));
+    }
+
+    #[test]
+    fn a_failed_creation_gives_the_claim_back() {
+        let claim = OneClient::new();
+        let status = Error::Os {
+            operation: crate::error::Operation::MIDIClientCreate,
+            code: -304,
+        };
+        assert_eq!(claim.create::<()>(|| Err(status.clone())), Err(status));
+        assert_eq!(
+            claim.create(|| Ok(1)),
+            Ok(1),
+            "a retry after a failure runs"
+        );
+        assert!(exists(claim.create(|| Ok(()))));
+    }
+
+    #[test]
+    fn a_creation_that_panics_gives_the_claim_back() {
+        let claim = OneClient::new();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = claim.create::<()>(|| panic!("creation"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(claim.create(|| Ok(())), Ok(()));
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod coremidi {
     use crate::Notification;
+    use crate::client::OneClient;
     use crate::error::{Error, Operation};
     use core_foundation::base::TCFType;
     use core_foundation::runloop::CFRunLoop;
@@ -22,9 +136,17 @@ mod coremidi {
         panics: Tally<u64>,
     }
 
-    /// A CoreMIDI client (`MIDIClientRef`): the object that owns ports and virtual
-    /// endpoints and receives the setup's notifications. A copy of it names the same
-    /// client.
+    /// The process's claim on its one client.
+    static ONE: OneClient = OneClient::new();
+
+    /// The process's CoreMIDI client (`MIDIClientRef`): the object that owns ports and
+    /// virtual endpoints and receives the setup's notifications.
+    ///
+    /// There is one per process: [`new`](Self::new) makes it, and a clone names the
+    /// same client. Nothing disposes it. Apple's `MIDIClientDispose` documentation
+    /// says not to dispose a client: the system disposes a process's clients when the
+    /// app exits, and disposing the last client may make the MIDI server exit, after
+    /// which creating a client fails.
     ///
     /// `Send` and `Sync` without an `unsafe impl`: the client is an opaque `u32`
     /// reference into CoreMIDI, whose objects are internally synchronised, and a shared
@@ -42,41 +164,51 @@ mod coremidi {
     }
 
     impl Client {
-        /// Creates a client named `name` with one `MIDIClientCreate` call, delivering each
-        /// notification it receives to `on_notification`.
+        /// Creates the process's client, named `name`, with one `MIDIClientCreate` call,
+        /// delivering each notification it receives to `on_notification`.
         ///
-        /// The closure runs inside CoreMIDI, on the run loop of the thread that created
-        /// the process's first client: it must not wait on a call into CoreMIDI. A
-        /// panic out of it is contained: the notification is lost and
+        /// The closure is given here, once, because the client is made once and never
+        /// disposed: it receives the notifications for the life of the process. It runs
+        /// inside CoreMIDI, on the run loop of the thread that created the client
+        /// ([`run_notifications`] runs that loop): it must not wait on a call into
+        /// CoreMIDI. A panic out of it is contained: the notification is lost and
         /// [`panicked`](Self::panicked) counts it.
+        ///
+        /// Keep the returned client (or a clone) for the process's life: this call is
+        /// not repeatable once it has succeeded.
         ///
         /// # Errors
         ///
-        /// [`Error::Os`] with `MIDIClientCreate`'s status when it fails. CoreMIDI
-        /// fails it while the MIDI server is exiting; this call makes no second attempt.
+        /// [`Error::ClientExists`] when the process's client was made, or another thread
+        /// is making it. [`Error::Os`] with `MIDIClientCreate`'s status when it fails;
+        /// CoreMIDI fails it while the MIDI server is exiting and this call makes no
+        /// second attempt. A failed call leaves the process without a client, so a call
+        /// may follow it.
         pub fn new<F>(name: &str, on_notification: F) -> Result<Self, Error>
         where
             F: Fn(Notification) + Send + Sync + 'static,
         {
-            let context: *mut Context = Box::into_raw(Box::new(Context {
-                callback: Box::new(on_notification),
-                panics: Tally::new(),
-            }));
-            match create(&CFString::new(name), context) {
-                Ok(reference) => {
-                    // SAFETY: `context` is the live leaked box made above. A client was
-                    // made, so CoreMIDI may call `notify` with it for the process's
-                    // life: it is never freed.
-                    let context = unsafe { &*context };
-                    Ok(Self { reference, context })
+            ONE.create(|| {
+                let context: *mut Context = Box::into_raw(Box::new(Context {
+                    callback: Box::new(on_notification),
+                    panics: Tally::new(),
+                }));
+                match create(&CFString::new(name), context) {
+                    Ok(reference) => {
+                        // SAFETY: `context` is the live leaked box made above. A client
+                        // was made, so CoreMIDI may call `notify` with it for the
+                        // process's life: it is never freed.
+                        let context = unsafe { &*context };
+                        Ok(Self { reference, context })
+                    }
+                    Err(error) => {
+                        // SAFETY: no client was made, so CoreMIDI holds no reference to
+                        // the context, which `Box::into_raw` made and nothing else freed.
+                        drop(unsafe { Box::from_raw(context) });
+                        Err(error)
+                    }
                 }
-                Err(error) => {
-                    // SAFETY: no client was made, so CoreMIDI holds no reference to the
-                    // context, which `Box::into_raw` made and nothing else freed.
-                    drop(unsafe { Box::from_raw(context) });
-                    Err(error)
-                }
-            }
+            })
         }
 
         /// How many calls of the notification closure panicked. Each panic was
@@ -147,10 +279,10 @@ mod coremidi {
     /// notifications arrive.
     ///
     /// CoreMIDI sends a client's notifications to the run loop of the thread that
-    /// created the process's first client ([`Client::new`](crate::Client::new)),
+    /// created the process's client ([`Client::new`](crate::Client::new)),
     /// and only while that thread runs the loop. The call returns when the loop is
     /// stopped, which nothing here does, and at once when the loop has no source or
-    /// timer: a thread that did not create the process's first client has none.
+    /// timer: a thread that did not create the process's client has none.
     pub fn run_notifications() {
         CFRunLoop::run_current();
     }

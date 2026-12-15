@@ -424,6 +424,23 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
     assert_eq!(sender.truncated(), 0);
 }
 
+/// A second client is refused by name, and the clones of the first name the one
+/// client: a process has one, which nothing disposes.
+pub(crate) fn a_second_client_is_refused_by_name() {
+    let first = client();
+    assert_eq!(
+        Client::new("tutti-core-midi-test second", |_| {}).err(),
+        Some(Error::ClientExists)
+    );
+    let clone = first;
+    assert_eq!(
+        Client::new("tutti-core-midi-test third", |_| {}).err(),
+        Some(Error::ClientExists),
+        "a clone does not free the claim"
+    );
+    assert_eq!(clone.panicked(), first.panicked());
+}
+
 /// Runs every case on the main thread, as `harness = false` does.
 pub(crate) fn cases() {
     crate::support::main_thread_cases(crate::support::cases![
@@ -435,5 +452,6 @@ pub(crate) fn cases() {
         what_the_sender_publishes_reaches_a_port_connected_to_the_source,
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
+        a_second_client_is_refused_by_name,
     ]);
 }

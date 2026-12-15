@@ -105,6 +105,10 @@ pub enum Error {
     /// An Objective-C call returned no object and no error.
     #[error("{0} returned no object")]
     NoObject(Operation),
+    /// The process's client was made, or another thread is making it: a process has
+    /// one, and it is never disposed (see [`Client`](crate::Client)).
+    #[error("the process's CoreMIDI client is already made")]
+    ClientExists,
     /// A message does not fit the event list it is sent in.
     #[error("the message does not fit the event list")]
     EventListFull,

@@ -50,19 +50,12 @@ fn instance(text: &str) -> ProductInstanceId {
 /// A bound that only guards a hang: each message arrives on CoreMIDI's thread.
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
-use crate::support::{SERVER_WAIT, attempts};
+use crate::support::attempts;
 
 /// The process's client, made once: an endpoint is created on it.
 fn client() -> Client {
     static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
-    *CLIENT.get_or_init(|| {
-        attempts(
-            SERVER_WAIT,
-            |error: &Error| error.raw_os_error() == Some(-304),
-            || Client::new("tutti-core-midi-test", |_| {}),
-        )
-        .expect("CoreMIDI client")
-    })
+    *CLIENT.get_or_init(|| Client::new("tutti-core-midi-test", |_| {}).expect("CoreMIDI client"))
 }
 
 /// The steps of an endpoint's creation, composed here by the test, which repeats each

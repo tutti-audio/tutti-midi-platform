@@ -55,12 +55,7 @@ fn an_endpoint_lists_its_protocol_and_blocks() {
     // The endpoint calls below reach the MIDI server: a process with no client that
     // calls it while it is gone aborts on an exception nothing can catch, so the
     // client, once made, is the proof the server is up. It is never disposed.
-    let _client = support::attempts(
-        support::SERVER_WAIT,
-        |error: &Error| error.raw_os_error() == Some(-304),
-        || Client::new("tutti-core-midi-test", |_| {}),
-    )
-    .expect("CoreMIDI client");
+    let _client = Client::new("tutti-core-midi-test", |_| {}).expect("CoreMIDI client");
 
     // Nothing reads the manager before the endpoint exists: with no run loop in
     // this process the manager's list is the one it first took, and

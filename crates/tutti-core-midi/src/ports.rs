@@ -332,7 +332,7 @@ mod coremidi {
     #[cfg(test)]
     mod endpoint_tests {
         use super::*;
-        use crate::client::{test_client, while_server_restarts};
+        use crate::client::test_client;
         use crate::{VirtualDestination, VirtualSource};
 
         /// The null reference has no id, so no endpoint is made of it (a listing never
@@ -398,14 +398,8 @@ mod coremidi {
                 code: -10842,
             };
             for id in [source_id, destination_id] {
-                assert_eq!(
-                    while_server_restarts(|| find_source(id).map(drop)),
-                    Err(missing.clone())
-                );
-                assert_eq!(
-                    while_server_restarts(|| find_destination(id).map(drop)),
-                    Err(missing.clone())
-                );
+                assert_eq!(find_source(id).map(drop), Err(missing.clone()));
+                assert_eq!(find_destination(id).map(drop), Err(missing.clone()));
             }
         }
 
@@ -416,21 +410,15 @@ mod coremidi {
             let (source_name, destination_name) = (unique_name(), unique_name());
             let (_source, _destination) = (source(&source_name), destination(&destination_name));
             let source = source_named(&source_name);
+            assert_eq!(find_source(source.id()), Ok(source));
             assert_eq!(
-                while_server_restarts(|| find_source(source.id())),
-                Ok(source)
-            );
-            assert_eq!(
-                while_server_restarts(|| find_destination(source.id()).map(drop)),
+                find_destination(source.id()).map(drop),
                 Err(Error::WrongObjectType(source.id()))
             );
             let destination = destination_named(&destination_name);
+            assert_eq!(find_destination(destination.id()), Ok(destination));
             assert_eq!(
-                while_server_restarts(|| find_destination(destination.id())),
-                Ok(destination)
-            );
-            assert_eq!(
-                while_server_restarts(|| find_source(destination.id()).map(drop)),
+                find_source(destination.id()).map(drop),
                 Err(Error::WrongObjectType(destination.id()))
             );
         }

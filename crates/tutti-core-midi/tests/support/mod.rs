@@ -42,19 +42,12 @@ pub fn macos_major() -> Option<u32> {
         .ok()
 }
 
-/// How long a test waits for CoreMIDI's server to be reachable: it fails a client
-/// creation (-304) while it restarts, which it does after the last client of the
-/// system has left, and posts no notification a process with no client could wait on.
-/// The bound only guards a hang.
-pub const SERVER_WAIT: Duration = Duration::from_secs(20);
-
 /// How long [`attempts`] waits between two calls.
 const RETRY_PAUSE: Duration = Duration::from_millis(10);
 
 /// Calls `attempt` until it succeeds, for at most `bound`: the test's own retry, since
-/// the binding makes each call once. CoreMIDI is seen to refuse a creation for a
-/// while (the server restarting, other processes creating endpoints) and accept it
-/// later. An error `retry` rejects is returned at once.
+/// the binding makes each call once. CoreMIDI is seen to refuse an endpoint call
+/// for a few milliseconds (`kMIDINotPermitted`) and accept it later. An error `retry` rejects is returned at once.
 pub fn attempts<T, E>(
     bound: Duration,
     retry: impl Fn(&E) -> bool,

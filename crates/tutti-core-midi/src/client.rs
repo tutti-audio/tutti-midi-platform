@@ -263,39 +263,13 @@ mod coremidi {
         PanicTally::new(context.panics.clone()).run((), || (context.callback)(notification));
     }
 
-    /// Calls `attempt` until it is not refused with `kMIDIServerStartErr` (-304), for at
-    /// most `SERVER_WAIT`: the unit tests' own retry, since the binding makes each call
-    /// once. CoreMIDI refuses every call that reaches the server while it restarts after
-    /// the last client of the system left, and posts no notification a process with no
-    /// client could wait on, so a bounded retry is the only wait. The bound only guards
-    /// a hang.
-    #[cfg(test)]
-    pub(crate) fn while_server_restarts<T>(
-        mut attempt: impl FnMut() -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        use std::time::{Duration, Instant};
-        const SERVER_WAIT: Duration = Duration::from_secs(20);
-        const RETRY_PAUSE: Duration = Duration::from_millis(10);
-        let start = Instant::now();
-        loop {
-            match attempt() {
-                Err(error)
-                    if error.raw_os_error() == Some(-304) && start.elapsed() < SERVER_WAIT =>
-                {
-                    std::thread::sleep(RETRY_PAUSE);
-                }
-                done => return done,
-            }
-        }
-    }
-
     /// The client of a test process: made once, whichever test needs it first.
     #[cfg(test)]
     pub(crate) fn test_client() -> Client {
         use std::sync::OnceLock;
         static CLIENT: OnceLock<Result<Client, Error>> = OnceLock::new();
         *CLIENT
-            .get_or_init(|| while_server_restarts(|| Client::new("tutti-core-midi-test", |_| {})))
+            .get_or_init(|| Client::new("tutti-core-midi-test", |_| {}))
             .as_ref()
             .expect("CoreMIDI client")
     }

@@ -26,7 +26,7 @@
     reason = "FFI type names mirror alsa-lib's C spelling, so a reader can grep the header"
 )]
 
-use std::os::raw::{c_char, c_int, c_short, c_uchar, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_short, c_uchar, c_uint, c_ushort, c_void};
 
 /// Opaque sequencer handle.
 #[derive(Debug)]
@@ -427,6 +427,14 @@ unsafe extern "C" {
         pfds: *mut c_void,
         space: c_uint,
         events: c_short,
+    ) -> c_int;
+    /// The events a `poll` on the descriptors returned, from `pfds` (`nfds` of them);
+    /// `-EINVAL` unless there is exactly one.
+    pub(crate) fn snd_seq_poll_descriptors_revents(
+        seq: *mut snd_seq_t,
+        pfds: *mut c_void,
+        nfds: c_uint,
+        revents: *mut c_ushort,
     ) -> c_int;
     /// Send one UMP event immediately, bypassing the queue.
     pub(crate) fn snd_seq_ump_event_output_direct(

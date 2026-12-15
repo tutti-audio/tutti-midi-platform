@@ -11,6 +11,9 @@ use crate::sys;
 /// `-EAGAIN`: nothing queued yet on a non-blocking client.
 pub(crate) const EAGAIN: i32 = -11;
 
+/// `-ENOSPC`: the input FIFO of the sequencer overran and events were lost.
+pub(crate) const ENOSPC: i32 = -28;
+
 /// A name as a C string.
 ///
 /// # Errors
@@ -186,7 +189,9 @@ impl Client {
     /// `pollfd`s with `revents` zero.
     ///
     /// The descriptors belong to the client: they stay open until it drops, and a
-    /// caller never closes them.
+    /// caller never closes them. After a `poll(2)` on them, read the result with
+    /// [`poll_descriptors_revents`](Self::poll_descriptors_revents), not from the
+    /// `pollfd`s' `revents` directly (alsa-lib, `snd_seq_poll_descriptors`).
     ///
     /// # Errors
     ///
@@ -217,6 +222,29 @@ impl Client {
         };
         check(rc, Operation::PollDescriptors)?;
         Ok(polls)
+    }
+
+    /// The events a `poll(2)` on [`poll_descriptors`](Self::poll_descriptors) returned
+    /// (`snd_seq_poll_descriptors_revents`), as `POLLIN`, `POLLERR` and `POLLNVAL` bits.
+    ///
+    /// # Errors
+    ///
+    /// `snd_seq_poll_descriptors_revents`'s code: `-EINVAL` unless `polls` is the one
+    /// descriptor alsa-lib gave.
+    pub fn poll_descriptors_revents(&self, polls: &mut [libc::pollfd]) -> Result<u16, Error> {
+        let mut revents: u16 = 0;
+        // SAFETY: `polls` is `polls.len()` `pollfd`s, which alsa-lib reads and does not
+        // write; `revents` is a valid out-pointer.
+        let rc = unsafe {
+            sys::snd_seq_poll_descriptors_revents(
+                self.raw(),
+                polls.as_mut_ptr().cast(),
+                c_uint::try_from(polls.len()).unwrap_or(c_uint::MAX),
+                &mut revents,
+            )
+        };
+        check(rc, Operation::PollDescriptorsRevents)?;
+        Ok(revents)
     }
 
     /// Renames this client (`snd_seq_set_client_name`); the sequencer announces

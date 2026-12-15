@@ -45,6 +45,8 @@ pub enum Operation {
     PollDescriptorsCount,
     /// `snd_seq_poll_descriptors`.
     PollDescriptors,
+    /// `snd_seq_poll_descriptors_revents`.
+    PollDescriptorsRevents,
     /// `snd_seq_query_next_client`.
     QueryNextClient,
     /// `snd_seq_query_next_port`.
@@ -97,6 +99,7 @@ impl Operation {
             Self::GetQueueStatus => "snd_seq_get_queue_status",
             Self::PollDescriptorsCount => "snd_seq_poll_descriptors_count",
             Self::PollDescriptors => "snd_seq_poll_descriptors",
+            Self::PollDescriptorsRevents => "snd_seq_poll_descriptors_revents",
             Self::QueryNextClient => "snd_seq_query_next_client",
             Self::QueryNextPort => "snd_seq_query_next_port",
             Self::GetUmpEndpointInfo => "snd_seq_get_ump_endpoint_info",
@@ -166,8 +169,8 @@ pub enum Error {
         /// The port number alsa-lib gave.
         port: i32,
     },
-    /// An allocation alsa-lib reported as made returned no record.
-    #[error("ALSA {operation} made no record")]
+    /// A call alsa-lib reported as done (an allocation, an event read) returned no record.
+    #[error("ALSA {operation} returned no record")]
     NullPointer {
         /// The alsa-lib function that returned the null.
         operation: Operation,
@@ -224,6 +227,13 @@ impl Error {
         }
     }
 
+    /// Whether a read failed with `-ENOSPC`: the sequencer's input FIFO overran and some
+    /// events were lost (alsa-lib clears the FIFO).
+    #[must_use]
+    pub fn overrun(&self) -> bool {
+        self.raw_os_error() == Some(crate::client::ENOSPC)
+    }
+
     /// Whether the call was refused with `-EAGAIN`: a non-blocking client's send
     /// to a destination with no room, or a read with nothing queued.
     #[must_use]
@@ -272,6 +282,14 @@ mod tests {
         assert_eq!(failed.raw_os_error(), Some(-2));
         assert_eq!(check(0, Operation::Open).unwrap(), 0);
         assert_eq!(check(7, Operation::Open).unwrap(), 7);
+    }
+
+    #[test]
+    fn only_enospc_is_an_overrun() {
+        assert!(check(-28, Operation::UmpEventInput).unwrap_err().overrun());
+        assert!(!check(-11, Operation::UmpEventInput).unwrap_err().overrun());
+        assert!(!check(-5, Operation::UmpEventInput).unwrap_err().overrun());
+        assert!(!address_byte("port", 256).unwrap_err().overrun());
     }
 
     #[test]

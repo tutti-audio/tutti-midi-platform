@@ -462,27 +462,28 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// `snd_seq_event_input`'s code for anything but an empty queue, an
-    /// overrun among them.
+    /// `snd_seq_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
+    /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
+    /// lost"; the FIFO is cleared), which [`Error::overrun`] names.
     pub fn read_legacy_event(&self) -> Result<Read<LegacyEvent>, Error> {
-        loop {
-            let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
-            // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
-            // success alsa-lib points it at a buffer it owns, valid until the
-            // next call on this client, and copied by value at once below.
-            let rc = unsafe { sys::snd_seq_event_input(self.raw(), &mut ev) };
-            if rc == EAGAIN {
-                return Ok(Read::Empty);
-            }
-            check(rc, Operation::EventInput)?;
-            // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev`,
-            // which `as_ref` checks for NULL; a variable-length event's bytes are
-            // valid with it, and both are copied out before any other call.
-            if let Some(ev) = unsafe { ev.as_ref() } {
-                // SAFETY: as above.
-                return Ok(Read::Event(unsafe { LegacyEvent::from_event(ev) }));
-            }
+        let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
+        // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
+        // success alsa-lib points it at a buffer it owns, valid until the
+        // next call on this client, and copied by value at once below.
+        let rc = unsafe { sys::snd_seq_event_input(self.raw(), &mut ev) };
+        if rc == EAGAIN {
+            return Ok(Read::Empty);
         }
+        check(rc, Operation::EventInput)?;
+        // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev` (it sets it
+        // to NULL only with a negative code), which `as_ref` checks for NULL; a
+        // variable-length event's bytes are valid with it, and both are copied out
+        // before any other call.
+        let ev = unsafe { ev.as_ref() }.ok_or(Error::NullPointer {
+            operation: Operation::EventInput,
+        })?;
+        // SAFETY: as above.
+        Ok(Read::Event(unsafe { LegacyEvent::from_event(ev) }))
     }
 
     /// Sends a channel voice `message` on `channel` to everything subscribed to

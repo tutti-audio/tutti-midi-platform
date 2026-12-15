@@ -31,16 +31,27 @@ use tutti_ump::{Group, Ump};
 /// A bound that only guards a hang: the kernel delivers a direct event before the send returns.
 const HANG_GUARD: Duration = Duration::from_secs(10);
 
-/// Blocks until a descriptor of `client` is ready (`true`) or `HANG_GUARD` passes (`false`). A failed
-/// descriptor also reads as ready: the read that follows reports the failure.
+/// Blocks until a descriptor of `client` is ready with `POLLIN` (`true`) or `HANG_GUARD` passes
+/// (`false`).
 fn wait_input(client: &Client) -> bool {
     let mut polls = client.poll_descriptors().expect("the descriptors");
     let timeout = i32::try_from(HANG_GUARD.as_millis()).expect("a timeout in milliseconds");
     loop {
         // SAFETY: `polls` is a live array of `polls.len()` `pollfd`s.
         let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, timeout) };
-        if ready >= 0 {
-            return ready > 0;
+        if ready > 0 {
+            let revents = client
+                .poll_descriptors_revents(&mut polls)
+                .expect("the returned events");
+            assert_ne!(
+                revents & libc::POLLIN as u16,
+                0,
+                "ready with no POLLIN: {revents:#x}"
+            );
+            return true;
+        }
+        if ready == 0 {
+            return false;
         }
         let error = std::io::Error::last_os_error();
         assert_eq!(

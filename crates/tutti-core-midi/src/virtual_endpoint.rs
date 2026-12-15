@@ -565,6 +565,11 @@ mod coremidi {
     /// It carries UMP words end to end, so JR Timestamps and other MIDI-2-only
     /// messages survive to the wire. Owns its endpoint, which is disposed on drop.
     ///
+    /// Whether and when the source is listed ([`sources`](crate::sources)) is Core MIDI's:
+    /// the binding disposes the endpoint (`MIDIEndpointDispose`) on drop, and a lookup by
+    /// its id ([`find_source`](crate::find_source)) then fails with `kMIDIObjectNotFound`
+    /// (-10842) on macOS 26.6.
+    ///
     /// `Send` and `Sync` without an `unsafe impl`: the endpoint is an opaque `u32`
     /// handle into CoreMIDI, whose objects are internally synchronised.
     #[derive(Debug)]
@@ -722,6 +727,11 @@ mod coremidi {
     ///
     /// Dropping a destination from inside its own callback deadlocks, since the
     /// callback holds that lock.
+    ///
+    /// Whether and when the destination is listed ([`destinations`](crate::destinations))
+    /// is Core MIDI's: the binding disposes the endpoint on drop, and a lookup by its id
+    /// ([`find_destination`](crate::find_destination)) then fails with
+    /// `kMIDIObjectNotFound` (-10842) on macOS 26.6.
     #[must_use = "dropping it removes the virtual destination"]
     pub struct VirtualDestination {
         endpoint: MIDIEndpointRef,
@@ -829,7 +839,10 @@ mod coremidi {
     /// publishes on the source, and `on_ump` receives what is written to the
     /// destination, as [`VirtualDestination`](crate::VirtualDestination)'s callback does (the
     /// same receive block and drop order). Dropping it disables the
-    /// endpoint, which removes it from other apps, and then releases it.
+    /// endpoint and then releases it. When the endpoint leaves Core MIDI's UMP listing
+    /// ([`endpoints`](crate::endpoints)) is the OS's; the binding promises only that a later
+    /// call on its handles ([`UmpSender`], [`FunctionBlock`]) returns
+    /// [`Error::EndpointGone`].
     ///
     /// Every call is a main-thread call, as Apple documents the class: the type holds
     /// the [`MainThreadMarker`] given to [`builder`](Self::builder) and stays on that thread:
@@ -1092,6 +1105,10 @@ mod coremidi {
         /// visible to other apps (it is in the system-wide UMP endpoint cache); a
         /// disabled one is not. Function Blocks are registered while it is disabled.
         ///
+        /// After `set_enabled(false)` then `set_enabled(true)` the source's unique id is
+        /// the same on macOS 26.6, and a [`sender`](Self::sender) taken before keeps
+        /// sending; the binding does not check either.
+        ///
         /// # Errors
         ///
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
@@ -1197,7 +1214,9 @@ mod coremidi {
         }
 
         /// Enables or disables the block (`setEnabled:error:`): the Active flag of its
-        /// Function Block Info (M2-104 §7.1.8).
+        /// Function Block Info (M2-104 §7.1.8). [`info`](Self::info) reads it back; the
+        /// system listing does not show it on macOS 26.6, see
+        /// [`reconfigure`](Self::reconfigure).
         ///
         /// # Errors
         ///
@@ -1231,6 +1250,9 @@ mod coremidi {
 
         /// Renames the block (`setName:error:`).
         ///
+        /// On macOS 26.6 Core MIDI refuses a rename (`kMIDINotPermitted`) permanently on
+        /// about 2% of endpoints; this returns that error and does not retry.
+        ///
         /// # Errors
         ///
         /// [`Error::EndpointGone`] once the endpoint is dropped,
@@ -1253,17 +1275,13 @@ mod coremidi {
         /// of a static registration.
         ///
         /// The change is applied to the block: [`info`](Self::info) reads it back, the
-        /// direction included. CoreMIDI's listing ([`endpoints`](crate::endpoints)) does
-        /// not carry it on macOS 26.6, the version this was checked on (the
-        /// `MIDIUMPMutableFunctionBlock.h` header says changes of a registered block are
-        /// propagated to the system-wide cache, and documents only the first Group for
-        /// `reconfigure`): neither this process nor another reads a changed first Group,
-        /// direction, MIDI 1.0 field, UI hint, name or enabled state in the listing, the
-        /// listing keeps the values the block was registered with, and
-        /// `MIDIUMPFunctionBlockWasUpdatedNotification` is not posted, over 40 seconds.
-        /// Only the endpoint's own `set_enabled` posts
-        /// `MIDIUMPEndpointWasUpdatedNotification`, and the listing does not change then
-        /// either.
+        /// direction included. On macOS 26.6 a change to a non-static block (this,
+        /// [`set_name`](Self::set_name) or [`set_enabled`](Self::set_enabled)) is not
+        /// reflected in the system listing ([`endpoints`](crate::endpoints)), in this
+        /// process or another, and `MIDIUMPFunctionBlockWasUpdatedNotification` is not
+        /// posted, although `MIDIUMPMutableFunctionBlock.h` says changes of a registered
+        /// block are propagated to the system-wide cache (and documents only the first
+        /// Group for `reconfigure`). The binding does not assert it.
         ///
         /// # Errors
         ///

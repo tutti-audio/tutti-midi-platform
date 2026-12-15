@@ -224,9 +224,9 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     };
     let ours = listed(&id);
     assert_eq!(ours.protocol, MaybeReserved::Value(Protocol::Midi2));
-    assert!(ours.offered.static_function_blocks);
+    assert!(ours.static_function_blocks);
     assert_eq!(
-        ours.offered.number_of_function_blocks,
+        ours.number_of_function_blocks,
         MaybeReserved::Value(Count::new(2).unwrap())
     );
     assert!(ours.source_unique_id.is_some() && ours.destination_unique_id.is_some());
@@ -958,9 +958,9 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
         registered.is_some()
     });
     let registered = registered.expect("the wait ends with the endpoint listed");
-    assert!(!registered.offered.static_function_blocks);
+    assert!(!registered.static_function_blocks);
     assert_eq!(
-        registered.offered.number_of_function_blocks,
+        registered.number_of_function_blocks,
         MaybeReserved::Value(Count::new(2).unwrap())
     );
     let [keys_registered, port_registered] = blocks_of(&registered);
@@ -1023,8 +1023,8 @@ pub(crate) fn a_changed_non_static_block_reads_the_change_and_is_listed_as_regis
     problems.extend(mismatches(&port_registered, &port_listed));
     assert!(problems.is_empty(), "the listing: {problems:#?}");
     assert_eq!(
-        listing.offered.number_of_function_blocks,
-        registered.offered.number_of_function_blocks
+        listing.number_of_function_blocks,
+        registered.number_of_function_blocks
     );
     drop(endpoint);
 }

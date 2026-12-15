@@ -14,9 +14,9 @@ mod coremidi {
     use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
     use tutti_midi1::sysex::ManufacturerId;
     use tutti_ump::discovery::Protocols;
-    use tutti_ump::function_block::{Info, UserInterfaceHint};
+    use tutti_ump::function_block::{Count, Info, UserInterfaceHint};
     use tutti_ump::reserved::MaybeReserved;
-    use tutti_ump::stream::{Protocol, UmpVersion};
+    use tutti_ump::stream::Protocol;
     use tutti_ump::sysex8::MaxStreams;
 
     /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`): what a
@@ -42,12 +42,19 @@ mod coremidi {
         /// `MIDIProtocol`, the protocol in use: `kMIDIProtocol_1_0` is 1 and
         /// `kMIDIProtocol_2_0` is 2, anything else reserved.
         pub protocol: MaybeReserved<Protocol>,
-        /// What the endpoint offers, as its Endpoint Info Notification:
-        /// `supportedMIDIProtocols` (the endpoint may negotiate MIDI 2.0 later
-        /// even while `protocol` is MIDI 1.0), whether its blocks are static, how
-        /// many it has and its JR Timestamp capabilities. CoreMIDI reports no UMP
-        /// version, so that is UMP 1.1, which macOS 15 speaks.
-        pub offered: tutti_ump::stream::EndpointInfo,
+        /// The Protocols it supports (`supportedMIDIProtocols`; the endpoint may
+        /// negotiate MIDI 2.0 later even while `protocol` is MIDI 1.0), `None` when it
+        /// supports neither.
+        pub protocols: Option<Protocols>,
+        /// The Function Blocks never change (`hasStaticFunctionBlocks`).
+        pub static_function_blocks: bool,
+        /// How many Function Blocks it has.
+        pub number_of_function_blocks: MaybeReserved<Count>,
+        /// Receives JR Timestamps (`hasJRTSReceiveCapability`).
+        pub rx_jr: bool,
+        /// Transmits JR Timestamps (`hasJRTSTransmitCapability`).
+        pub tx_jr: bool,
+        // CoreMIDI reports no UMP version, so none is read here.
         /// The unique id of the endpoint's source (what a device sends from), when
         /// it has one.
         pub source_unique_id: Option<UniqueId>,
@@ -133,20 +140,17 @@ mod coremidi {
         let blocks: Vec<FunctionBlockInfo> = blocks.iter().map(|b| block_info(&b)).collect();
         EndpointInfo {
             protocol: MaybeReserved::from_raw(byte(protocol)),
-            offered: tutti_ump::stream::EndpointInfo {
-                version: UmpVersion::V1_1,
-                static_function_blocks: is_static,
-                // An Endpoint has at most 32 blocks; more is as many as it can have.
-                number_of_function_blocks: MaybeReserved::from_raw(
-                    u8::try_from(blocks.len().min(32)).unwrap_or(32),
-                ),
-                protocols: Protocols::from_bits(
-                    supported.contains(MIDIUMPProtocolOptions::MIDI1),
-                    supported.contains(MIDIUMPProtocolOptions::MIDI2),
-                ),
-                rx_jr,
-                tx_jr,
-            },
+            protocols: Protocols::from_bits(
+                supported.contains(MIDIUMPProtocolOptions::MIDI1),
+                supported.contains(MIDIUMPProtocolOptions::MIDI2),
+            ),
+            static_function_blocks: is_static,
+            // An Endpoint has at most 32 blocks; more is as many as it can have.
+            number_of_function_blocks: MaybeReserved::from_raw(
+                u8::try_from(blocks.len().min(32)).unwrap_or(32),
+            ),
+            rx_jr,
+            tx_jr,
             source_unique_id: UniqueId::of(source),
             destination_unique_id: UniqueId::of(destination),
             identity: identity_of(&device),

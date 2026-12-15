@@ -139,17 +139,16 @@ fn an_endpoint_lists_its_protocol_and_blocks() {
         "created in the MIDI 2.0 Protocol"
     );
     assert!(
-        ours.offered
-            .protocols
+        ours.protocols
             .is_some_and(|offered| offered.contains(Protocol::Midi2)),
         "an endpoint created in the MIDI 2.0 Protocol supports it"
     );
     assert!(
-        ours.offered.static_function_blocks,
+        ours.static_function_blocks,
         "the blocks were registered as static"
     );
     assert_eq!(
-        ours.offered.number_of_function_blocks,
+        ours.number_of_function_blocks,
         MaybeReserved::Value(Count::new(2).unwrap())
     );
     assert!(ours.source_unique_id.is_some() && ours.destination_unique_id.is_some());

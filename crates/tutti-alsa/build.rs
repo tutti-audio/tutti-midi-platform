@@ -41,7 +41,10 @@ fn main() {
     }
     // `cargo_metadata(false)`: the link directives are printed below, only for a version that has
     // the UMP API. The crate reads `PKG_CONFIG_*` and refuses a cross build with no sysroot.
-    let library = match pkg_config::Config::new().cargo_metadata(false).probe("alsa") {
+    let library = match pkg_config::Config::new()
+        .cargo_metadata(false)
+        .probe("alsa")
+    {
         Ok(library) => library,
         Err(err) => {
             println!(

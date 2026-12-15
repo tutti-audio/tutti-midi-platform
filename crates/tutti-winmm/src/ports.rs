@@ -24,7 +24,7 @@ use windows_sys::Win32::Media::Multimedia::{
 };
 use windows_sys::core::GUID;
 
-use crate::error::{Error, Operation, check};
+use crate::error::{Error, Operation, check, utf16_text};
 use crate::input::Input;
 use crate::output::Output;
 
@@ -169,7 +169,7 @@ fn input_caps(index: u32) -> Result<Caps, Error> {
         manufacturer: caps.wMid,
         product: caps.wPid,
         driver_version: caps.vDriverVersion,
-        name: name_of(&name),
+        name: utf16_text(&name),
         technology: None,
         voices: None,
         notes: None,
@@ -203,7 +203,7 @@ fn output_caps(index: u32) -> Result<Caps, Error> {
         manufacturer: caps.wMid,
         product: caps.wPid,
         driver_version: caps.vDriverVersion,
-        name: name_of(&name),
+        name: utf16_text(&name),
         technology: Some(Technology::from(caps.wTechnology)),
         voices: Some(caps.wVoices),
         notes: Some(caps.wNotes),
@@ -213,12 +213,6 @@ fn output_caps(index: u32) -> Result<Caps, Error> {
         product_guid: guid_bits(caps.ProductGuid),
         name_guid: guid_bits(caps.NameGuid),
     })
-}
-
-/// The text of a NUL-terminated UTF-16 field.
-fn name_of(field: &[u16]) -> String {
-    let end = field.iter().position(|&c| c == 0).unwrap_or(field.len());
-    String::from_utf16_lossy(&field[..end])
 }
 
 /// The longest interface path read, in bytes: a path past it is not one.
@@ -334,7 +328,7 @@ fn interface(send: impl Fn(u32, usize, usize) -> u32) -> Option<String> {
     if send(DRV_QUERYDEVICEINTERFACE, path.as_mut_ptr() as usize, room) != 0 {
         return None;
     }
-    let path = name_of(&path);
+    let path = utf16_text(&path);
     (!path.is_empty()).then_some(path)
 }
 
@@ -438,7 +432,7 @@ fn read_string(get: impl Fn(*mut u8, *mut u32, *mut u32) -> u32) -> Option<Strin
         return None;
     }
     let units = (size as usize / 2).min(text.len());
-    Some(name_of(&text[..units]))
+    Some(utf16_text(&text[..units]))
 }
 
 /// A listed port of direction `D`: the only thing

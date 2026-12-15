@@ -285,8 +285,7 @@ impl<'r, S> Owner<'r, S> {
                 id: self.id,
                 slot: Arc::clone(&self.slot),
             },
-            timeout,
-            started_at: None,
+            deadline: Deadline::new(timeout),
         }
     }
 }
@@ -328,13 +327,36 @@ impl<S> Drop for Registered<'_, S> {
     }
 }
 
+/// A wait of up to `timeout`, which the first look starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Deadline {
+    timeout: Duration,
+    started_at: Option<Duration>,
+}
+
+#[cfg_attr(loom, allow(dead_code))]
+impl Deadline {
+    const fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            started_at: None,
+        }
+    }
+
+    /// Whether `timeout` has passed since the first look. `now` is a time from any
+    /// origin the caller keeps.
+    fn passed(&mut self, now: Duration) -> bool {
+        let started_at = *self.started_at.get_or_insert(now);
+        now.saturating_sub(started_at) >= self.timeout
+    }
+}
+
 /// A close that waits for the callbacks inside to leave.
 #[must_use = "a close that is never polled leaves the port open"]
 #[derive(Debug)]
 pub(crate) struct WaitForCallbacks<'r, S> {
     registered: Registered<'r, S>,
-    timeout: Duration,
-    started_at: Option<Duration>,
+    deadline: Deadline,
 }
 
 /// What one look at a [`WaitForCallbacks`] found.
@@ -363,11 +385,10 @@ impl<'r, S> WaitForCallbacks<'r, S> {
         {
             return CallbacksPoll::Ready(NoCallbacks {
                 registered: self.registered,
-                timeout: self.timeout,
+                deadline: self.deadline,
             });
         }
-        let started_at = *self.started_at.get_or_insert(now);
-        if now.saturating_sub(started_at) >= self.timeout {
+        if self.deadline.passed(now) {
             return CallbacksPoll::TimedOut(self.registered.leak());
         }
         CallbacksPoll::Pending(self)
@@ -386,7 +407,7 @@ impl<'r, S> WaitForCallbacks<'r, S> {
 #[derive(Debug)]
 pub(crate) struct NoCallbacks<'r, S> {
     registered: Registered<'r, S>,
-    timeout: Duration,
+    deadline: Deadline,
 }
 
 impl<'r, S> NoCallbacks<'r, S> {
@@ -401,8 +422,7 @@ impl<'r, S> NoCallbacks<'r, S> {
         if !self.registered.slot.driver_closed() && f(&self.registered.slot) {
             AfterClose::Closed(WaitForMimClose {
                 registered: self.registered,
-                timeout: self.timeout,
-                started_at: None,
+                deadline: self.deadline,
             })
         } else {
             AfterClose::Leaked(self.registered.leak())
@@ -422,8 +442,7 @@ impl<S> Deref for NoCallbacks<'_, S> {
 #[derive(Debug)]
 pub(crate) struct WaitForMimClose<'r, S> {
     registered: Registered<'r, S>,
-    timeout: Duration,
-    started_at: Option<Duration>,
+    deadline: Deadline,
 }
 
 /// What one look at a [`WaitForMimClose`] found.
@@ -452,8 +471,7 @@ impl<'r, S> WaitForMimClose<'r, S> {
         {
             return MimClosePoll::Received;
         }
-        let started_at = *self.started_at.get_or_insert(now);
-        if now.saturating_sub(started_at) >= self.timeout {
+        if self.deadline.passed(now) {
             return MimClosePoll::TimedOut(self.registered.leak());
         }
         MimClosePoll::Pending(self)
@@ -466,8 +484,7 @@ impl<'r, S> WaitForMimClose<'r, S> {
 #[cfg_attr(loom, allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WaitForWorker {
-    timeout: Duration,
-    started_at: Option<Duration>,
+    deadline: Deadline,
 }
 
 /// What one look at a [`WaitForWorker`] found.
@@ -488,8 +505,7 @@ impl WaitForWorker {
     /// A wait of up to `timeout`.
     pub(crate) const fn new(timeout: Duration) -> Self {
         Self {
-            timeout,
-            started_at: None,
+            deadline: Deadline::new(timeout),
         }
     }
 
@@ -500,8 +516,7 @@ impl WaitForWorker {
         if ended {
             return WorkerPoll::Ended;
         }
-        let started_at = *self.started_at.get_or_insert(now);
-        if now.saturating_sub(started_at) >= self.timeout {
+        if self.deadline.passed(now) {
             return WorkerPoll::TimedOut;
         }
         WorkerPoll::Pending(self)

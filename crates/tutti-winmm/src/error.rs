@@ -183,7 +183,6 @@ impl Error {
     }
 }
 
-/// How long winmm's error text may be, in UTF-16 units (`MAXERRORLENGTH`).
 /// An error of a call that sets the Win32 last error is the OS error of that code. Every
 /// other error, and a winmm `MMRESULT` (which is not a Win32 code), is `ErrorKind::Other`
 /// carrying this error.
@@ -198,7 +197,14 @@ impl From<Error> for std::io::Error {
     }
 }
 
+/// How long winmm's error text may be, in UTF-16 units (`MAXERRORLENGTH`).
 const TEXT_UNITS: usize = 256;
+
+/// The text of a NUL-terminated UTF-16 field.
+pub(crate) fn utf16_text(field: &[u16]) -> String {
+    let end = field.iter().position(|&c| c == 0).unwrap_or(field.len());
+    String::from_utf16_lossy(&field[..end])
+}
 
 /// The OS's text for `code` as `operation` returns it, or the code when it has
 /// none.
@@ -214,8 +220,7 @@ fn text(operation: Operation, code: i32) -> String {
     if result != MMSYSERR_NOERROR {
         return format!("code {code}");
     }
-    let end = buffer.iter().position(|&c| c == 0).unwrap_or(TEXT_UNITS);
-    String::from_utf16_lossy(&buffer[..end])
+    utf16_text(&buffer)
 }
 
 /// `Ok` for `MMSYSERR_NOERROR`, the failure of `operation` otherwise.

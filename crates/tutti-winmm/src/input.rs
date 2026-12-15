@@ -35,23 +35,11 @@ use std::time::Duration;
 use tutti_midi1::data_format::parse_exact;
 use tutti_midi1::{Message, MidiChannel, channel_voice, system};
 
-/// A short message of winmm: one of the two kinds MIDI 1.0 Table I names that fit a
-/// `DWORD`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Short {
-    ChannelVoice(MidiChannel, channel_voice::Message),
-    System(system::Message),
-}
-
 /// The message of a packed short message. `None` for a status that is not a
 /// message (a stray data byte, or a SysEx status, which winmm sends as a buffer).
-pub(crate) fn unpack(packed: u32) -> Option<Short> {
+pub(crate) fn unpack(packed: u32) -> Option<Message> {
     let [status, d1, d2, _] = packed.to_le_bytes();
-    match parse_exact(&[status, d1, d2])? {
-        Message::ChannelVoice(channel, message) => Some(Short::ChannelVoice(channel, message)),
-        Message::System(message) => Some(Short::System(message)),
-        Message::SysEx(_) => None,
-    }
+    parse_exact(&[status, d1, d2]).filter(|message| !matches!(message, Message::SysEx(_)))
 }
 
 /// What winmm delivered, with its timestamp.
@@ -130,13 +118,13 @@ pub enum Event<'a> {
 /// when the word is not one.
 pub(crate) fn data_event(packed: u32, at: Duration) -> Event<'static> {
     match unpack(packed) {
-        Some(Short::ChannelVoice(channel, message)) => Event::ChannelVoice {
+        Some(Message::ChannelVoice(channel, message)) => Event::ChannelVoice {
             channel,
             message,
             at,
         },
-        Some(Short::System(message)) => Event::System { message, at },
-        None => error_event(packed, at),
+        Some(Message::System(message)) => Event::System { message, at },
+        Some(Message::SysEx(_)) | None => error_event(packed, at),
     }
 }
 
@@ -193,8 +181,9 @@ mod call {
         WaitForWorker, WorkerPoll,
     };
     use crate::ports::InputPort;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::Arc;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{
         CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
     };
@@ -831,38 +820,17 @@ mod call {
     // event the callback sets (`SetEvent` is one of the few calls a `MIDIINPROC`
     // may make) and the worker waits on.
 
-    /// The kernel event both halves share.
-    #[derive(Debug)]
-    struct WakeEvent {
-        event: HANDLE,
-    }
-
-    // SAFETY: the handle is a kernel object, valid from any thread for its whole
-    // life, and nothing here is tied to the thread that made it.
-    unsafe impl Send for WakeEvent {}
-    // SAFETY: the event is only passed to `SetEvent`, which any thread may call at
-    // any time, and to a wait, which only the one `Waiter` (a `&mut self` method)
-    // makes.
-    unsafe impl Sync for WakeEvent {}
-
-    impl Drop for WakeEvent {
-        fn drop(&mut self) {
-            // SAFETY: an open handle, closed once, when the last half is gone.
-            unsafe { CloseHandle(self.event) };
-        }
-    }
-
     /// The waking half: any thread, through any clone, ends the [`Waiter`]'s
     /// current or next wait.
     #[derive(Clone, Debug)]
     struct Waker {
-        event: Arc<WakeEvent>,
+        event: Arc<OwnedHandle>,
     }
 
     /// The waiting half. There is one, and its wait takes `&mut self`.
     #[derive(Debug)]
     struct Waiter {
-        event: Arc<WakeEvent>,
+        event: Arc<OwnedHandle>,
     }
 
     /// A [`Waker`] and the one [`Waiter`] it ends, with nothing signalled.
@@ -877,7 +845,9 @@ mod call {
         if event.is_null() {
             return Err(last_os(Operation::CreateEvent));
         }
-        let event = Arc::new(WakeEvent { event });
+        // SAFETY: `event` is an open handle that nothing else owns or closes; the
+        // `OwnedHandle` closes it once, when the last half is gone.
+        let event = Arc::new(unsafe { OwnedHandle::from_raw_handle(event) });
         Ok((
             Waker {
                 event: Arc::clone(&event),
@@ -895,7 +865,7 @@ mod call {
         /// `SetEvent`'s, with `GetLastError`'s error.
         fn wake(&self) -> Result<(), Error> {
             // SAFETY: `event` is the open event.
-            if unsafe { SetEvent(self.event.event) } == 0 {
+            if unsafe { SetEvent(self.event.as_raw_handle()) } == 0 {
                 return Err(last_os(Operation::SetEvent));
             }
             Ok(())
@@ -912,7 +882,7 @@ mod call {
         fn wait(&mut self) -> Result<(), Error> {
             // SAFETY: `event` is the open event, kept open by `self.event` for the
             // call.
-            let result = unsafe { WaitForSingleObject(self.event.event, INFINITE) };
+            let result = unsafe { WaitForSingleObject(self.event.as_raw_handle(), INFINITE) };
             if result == WAIT_OBJECT_0 {
                 Ok(())
             } else {
@@ -952,23 +922,23 @@ mod tests {
 
     use tutti_midi1::data_format::parse_exact;
 
-    use super::{Event, Short, data_event, error_event, long_event, long_is_event, unpack};
+    use super::{Event, data_event, error_event, long_event, long_is_event, unpack};
     use crate::output::{pack_channel_voice, pack_system};
 
     /// The short message of MIDI 1.0 `bytes`, which the tests state as the wire gives them.
-    fn short(bytes: &[u8]) -> Short {
+    fn short(bytes: &[u8]) -> Message {
         match parse_exact(bytes).expect("a whole MIDI 1.0 message") {
-            Message::ChannelVoice(channel, message) => Short::ChannelVoice(channel, message),
-            Message::System(message) => Short::System(message),
             Message::SysEx(_) => panic!("a short message"),
+            message => message,
         }
     }
 
     /// The packed word of `short`, by the method that sends its kind.
-    fn pack(short: &Short) -> u32 {
+    fn pack(short: &Message) -> u32 {
         match short {
-            Short::ChannelVoice(channel, message) => pack_channel_voice(*channel, message),
-            Short::System(message) => pack_system(message),
+            Message::ChannelVoice(channel, message) => pack_channel_voice(*channel, message),
+            Message::System(message) => pack_system(message),
+            Message::SysEx(_) => panic!("a short message"),
         }
     }
 

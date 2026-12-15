@@ -236,6 +236,9 @@ mod call {
         /// from the unprepare of the previous message when the driver has not
         /// returned it yet, with nothing sent; otherwise the failing call.
         ///
+        /// The call allocates the framed message and its header (two boxes and the
+        /// bytes' vector), freed when the driver returns them.
+        ///
         /// A header the driver does not give back (an unprepare that returns any
         /// code but `MIDIERR_STILLPLAYING` or success) stays allocated for good,
         /// because the driver may still read it. The port is then never closed:

@@ -523,6 +523,7 @@ mod coremidi {
     use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Message, Receiver};
     use crate::output::{EventList, capacity};
+    use crate::ports::{Destination, Endpoint, Source};
     use block2::DynBlock;
     use core_foundation::base::TCFType;
     use core_foundation::string::CFString;
@@ -575,7 +576,7 @@ mod coremidi {
     #[derive(Debug)]
     #[must_use = "dropping it removes the virtual source"]
     pub struct VirtualSource {
-        source: MIDIEndpointRef,
+        source: Endpoint<Source>,
         protocol: MIDIProtocolID,
     }
 
@@ -603,7 +604,24 @@ mod coremidi {
                 )
             };
             Error::check(Operation::MIDISourceCreateWithProtocol, status)?;
-            Ok(Self { source, protocol })
+            let Some(endpoint) = Endpoint::of(source) else {
+                // SAFETY: `source` was created above and is disposed once, here.
+                unsafe { MIDIEndpointDispose(source) };
+                return Err(Error::NoObject(Operation::MIDISourceCreateWithProtocol));
+            };
+            Ok(Self {
+                source: endpoint,
+                protocol,
+            })
+        }
+
+        /// The endpoint `MIDISourceCreateWithProtocol` made, as the [`Endpoint`] a
+        /// listing or a find gives: its [`id`](Endpoint::id) is the key of
+        /// [`find_source`](crate::find_source). It stays valid until this source is
+        /// dropped; afterwards a read of it returns `None` and a find of its id fails.
+        #[must_use]
+        pub fn endpoint(&self) -> Endpoint<Source> {
+            self.source
         }
 
         /// Publishes one UMP message to the endpoint's subscribers, stamped `at`.
@@ -623,7 +641,7 @@ mod coremidi {
         /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status. A
         /// message is at most 4 words, so it always fits an event list.
         pub fn send_at(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
-            publish(self.source, self.protocol, at, ump)
+            publish(self.source.reference(), self.protocol, at, ump)
         }
     }
 
@@ -652,7 +670,7 @@ mod coremidi {
         fn drop(&mut self) {
             // SAFETY: the endpoint was created in `new` and is disposed exactly once,
             // here. Its client is process-wide and outlives it.
-            unsafe { MIDIEndpointDispose(self.source) };
+            unsafe { MIDIEndpointDispose(self.source.reference()) };
         }
     }
 
@@ -734,7 +752,7 @@ mod coremidi {
     /// `kMIDIObjectNotFound` (-10842) on macOS 26.6.
     #[must_use = "dropping it removes the virtual destination"]
     pub struct VirtualDestination {
-        endpoint: MIDIEndpointRef,
+        endpoint: Endpoint<Destination>,
         // Dropped after `endpoint` is disposed (see `Drop`).
         receiver: Receiver,
     }
@@ -783,7 +801,29 @@ mod coremidi {
             };
             Error::check(Operation::MIDIDestinationCreateWithProtocol, status)?;
             receiver.handed_over();
-            Ok(Self { endpoint, receiver })
+            let Some(listed) = Endpoint::of(endpoint) else {
+                // SAFETY: `endpoint` was created above and is disposed once, here; the
+                // receiver, dropped on return, then empties the callback as `Drop` does.
+                unsafe { MIDIEndpointDispose(endpoint) };
+                return Err(Error::NoObject(
+                    Operation::MIDIDestinationCreateWithProtocol,
+                ));
+            };
+            Ok(Self {
+                endpoint: listed,
+                receiver,
+            })
+        }
+
+        /// The endpoint `MIDIDestinationCreateWithProtocol` made, as the [`Endpoint`] a
+        /// listing or a find gives: its [`id`](Endpoint::id) is the key of
+        /// [`find_destination`](crate::find_destination), and an
+        /// [`Output`](crate::Output) sends to it. It stays valid until this destination
+        /// is dropped; afterwards a send to it fails or is ignored and a find of its id
+        /// fails.
+        #[must_use]
+        pub fn endpoint(&self) -> Endpoint<Destination> {
+            self.endpoint
         }
 
         /// How many packets ended inside a message, whose tail was dropped.
@@ -805,7 +845,7 @@ mod coremidi {
             // SAFETY: the endpoint is ours, created above and disposed once. The
             // receiver, dropped after this, then empties the callback.
             unsafe {
-                MIDIEndpointDispose(self.endpoint);
+                MIDIEndpointDispose(self.endpoint.reference());
             }
         }
     }

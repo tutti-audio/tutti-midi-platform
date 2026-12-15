@@ -207,7 +207,7 @@ mod coremidi {
     impl<K: EndpointKind> Endpoint<K> {
         /// The endpoint at `reference`, with the id it reads; `None` for the null
         /// reference or an object with no id.
-        fn of(reference: MIDIEndpointRef) -> Option<Self> {
+        pub(crate) fn of(reference: MIDIEndpointRef) -> Option<Self> {
             Some(Self {
                 reference,
                 id: UniqueId::of(reference)?,
@@ -365,29 +365,13 @@ mod coremidi {
             )
         }
 
-        /// The source this test created, by its unique name: the system's list holds
-        /// other processes' endpoints too, which come and go while the test runs.
-        fn source_named(name: &str) -> Endpoint<Source> {
-            sources()
-                .into_iter()
-                .find(|e| e.name().as_deref() == Some(name))
-                .expect("the source created here is listed")
+        fn source() -> VirtualSource {
+            VirtualSource::new(test_client(), &unique_name(), Protocol::Midi2).expect("CoreMIDI")
         }
 
-        /// As [`source_named`], for a destination.
-        fn destination_named(name: &str) -> Endpoint<Destination> {
-            destinations()
-                .into_iter()
-                .find(|e| e.name().as_deref() == Some(name))
-                .expect("the destination created here is listed")
-        }
-
-        fn source(name: &str) -> VirtualSource {
-            VirtualSource::new(test_client(), name, Protocol::Midi2).expect("CoreMIDI")
-        }
-
-        fn destination(name: &str) -> VirtualDestination {
-            VirtualDestination::new(test_client(), name, Protocol::Midi2, |_| {}).expect("CoreMIDI")
+        fn destination() -> VirtualDestination {
+            VirtualDestination::new(test_client(), &unique_name(), Protocol::Midi2, |_| {})
+                .expect("CoreMIDI")
         }
 
         /// An id no endpoint has fails `MIDIObjectFindByUniqueID` with
@@ -395,11 +379,9 @@ mod coremidi {
         /// one of a source this test created and disposed, a destination's likewise.
         #[test]
         fn an_id_no_endpoint_has_is_missing() {
-            let (source_name, destination_name) = (unique_name(), unique_name());
-            let (created_source, created_destination) =
-                (source(&source_name), destination(&destination_name));
-            let source_id = source_named(&source_name).id();
-            let destination_id = destination_named(&destination_name).id();
+            let (created_source, created_destination) = (source(), destination());
+            let source_id = created_source.endpoint().id();
+            let destination_id = created_destination.endpoint().id();
             drop((created_source, created_destination));
             let missing = Error::Os {
                 operation: Operation::MIDIObjectFindByUniqueID,
@@ -411,19 +393,18 @@ mod coremidi {
             }
         }
 
-        /// An endpoint listed is found again by its id as the same endpoint, and as
-        /// the kind it was listed as: a source is not a destination.
+        /// An endpoint is found again by its id as the same endpoint, and as the kind
+        /// it was made as: a source is not a destination.
         #[test]
         fn a_listed_endpoint_is_taken_again_by_its_id() {
-            let (source_name, destination_name) = (unique_name(), unique_name());
-            let (_source, _destination) = (source(&source_name), destination(&destination_name));
-            let source = source_named(&source_name);
+            let (made_source, made_destination) = (source(), destination());
+            let source = made_source.endpoint();
             assert_eq!(find_source(source.id()), Ok(source));
             assert_eq!(
                 find_destination(source.id()).map(drop),
                 Err(Error::WrongObjectType(source.id()))
             );
-            let destination = destination_named(&destination_name);
+            let destination = made_destination.endpoint();
             assert_eq!(find_destination(destination.id()), Ok(destination));
             assert_eq!(
                 find_source(destination.id()).map(drop),

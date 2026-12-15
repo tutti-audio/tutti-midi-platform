@@ -55,7 +55,8 @@ impl core::fmt::Display for BlockField {
 }
 
 /// Why a Function Block cannot be created on a CoreMIDI endpoint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
 pub enum BlockRefusal {
     /// A field holds a value the spec reserves, which has no CoreMIDI value.
     #[error("a Function Block's {0} is a reserved value")]
@@ -520,7 +521,7 @@ mod coremidi {
     use crate::clock::HostTime;
     use crate::endpoint_info::FunctionBlockInfo;
     use crate::error::{Error, Operation, catch};
-    use crate::input::{Counts, Receiver};
+    use crate::input::{Counts, Message, Receiver};
     use crate::output::{EventList, capacity};
     use block2::DynBlock;
     use core_foundation::base::TCFType;
@@ -616,7 +617,7 @@ mod coremidi {
         ///
         /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status. A
         /// message is at most 4 words, so it always fits an event list.
-        pub fn send(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
+        pub fn send_at(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
             publish(self.source, self.protocol, at, ump)
         }
     }
@@ -675,18 +676,18 @@ mod coremidi {
             let source = VirtualSource::new(test_client(), "tutti-core-midi-test", Protocol::Midi2)
                 .expect("CoreMIDI");
             assert_eq!(
-                source.send(HostTime::now(), &Ump::masked([0x0020_1234, 0, 0, 0])),
+                source.send_at(HostTime::now(), &Ump::masked([0x0020_1234, 0, 0, 0])),
                 Ok(())
             );
             assert_eq!(
-                source.send(
+                source.send_at(
                     HostTime::now(),
                     &Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])
                 ),
                 Ok(())
             );
             assert_eq!(
-                source.send(HostTime::now(), &Ump::masked([0x5001_0000, 1, 2, 3])),
+                source.send_at(HostTime::now(), &Ump::masked([0x5001_0000, 1, 2, 3])),
                 Ok(())
             );
         }
@@ -721,6 +722,7 @@ mod coremidi {
     ///
     /// Dropping a destination from inside its own callback deadlocks, since the
     /// callback holds that lock.
+    #[must_use = "dropping it removes the virtual destination"]
     pub struct VirtualDestination {
         endpoint: MIDIEndpointRef,
         // Dropped after `endpoint` is disposed (see `Drop`).
@@ -749,7 +751,7 @@ mod coremidi {
             on_ump: F,
         ) -> Result<Self, Error>
         where
-            F: FnMut(HostTime, Ump) + Send + 'static,
+            F: FnMut(Message) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             let client = client.get();
@@ -809,7 +811,7 @@ mod coremidi {
     /// The type is the OS's object and its steps are the OS's, each one CoreMIDI call
     /// made once, returning that call's error:
     ///
-    /// 1. [`new`](Self::new) makes the endpoint, disabled
+    /// 1. [`create`](VirtualEndpointBuilder::create) makes the endpoint, disabled
     ///    (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`);
     /// 2. [`register_function_blocks`](Self::register_function_blocks) registers its
     ///    Function Blocks (`registerFunctionBlocks:markAsStatic:error:`), which
@@ -830,7 +832,7 @@ mod coremidi {
     /// endpoint, which removes it from other apps, and then releases it.
     ///
     /// Every call is a main-thread call, as Apple documents the class: the type holds
-    /// the [`MainThreadMarker`] given to [`new`](Self::new) and stays on that thread:
+    /// the [`MainThreadMarker`] given to [`builder`](Self::builder) and stays on that thread:
     ///
     /// ```compile_fail,E0277
     /// fn send<T: Send>() {}
@@ -881,14 +883,14 @@ mod coremidi {
     impl UmpSender {
         /// Publishes one UMP message to the endpoint's subscribers, stamped `at`, in
         /// the protocol the endpoint was created with. As for
-        /// [`VirtualSource::send`](crate::VirtualSource::send), a stamp of 0 is not
+        /// [`VirtualSource::send_at`](crate::VirtualSource::send_at), a stamp of 0 is not
         /// "now": pass [`HostTime::now`].
         ///
         /// # Errors
         ///
         /// [`Error::EndpointGone`] once the endpoint is dropped, and [`Error::Os`]
         /// when `MIDIReceivedEventList` returns a non-zero status.
-        pub fn send(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
+        pub fn send_at(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
             let live = self.live.read();
             if !*live {
                 return Err(Error::EndpointGone);
@@ -916,42 +918,53 @@ mod coremidi {
         autoreleasepool(|_| catch(f)).and_then(|inner| inner)
     }
 
-    impl VirtualEndpoint {
-        /// Creates the endpoint `name` on `client`, carrying `protocol`, identified as
-        /// `device` (the Device Identity, M2-104 §7.1.3) with Product Instance Id
-        /// `instance` (§7.1.5, `None` for none)
-        /// (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`).
-        /// It starts disabled and has no Function Blocks. `on_ump` gets each message
-        /// sent to it, on CoreMIDI's delivery thread. `main` proves the caller is on the
-        /// main thread.
-        ///
-        /// `client` proves the process has a CoreMIDI client, so it has connected to the
-        /// MIDI server. The endpoint API takes no client, and with no connection and the
-        /// server gone, CoreMIDI raises an exception that the crate's exception catch
-        /// cannot catch: the process aborts. The proof does not cover a server that dies
-        /// after the client was made.
+    /// The options of a [`VirtualEndpoint`], made by [`VirtualEndpoint::builder`]: its
+    /// protocol (MIDI 2.0 unless [`protocol`](Self::protocol) says otherwise) and its
+    /// Product Instance Id (none unless [`instance`](Self::instance) gives one).
+    #[derive(Debug)]
+    #[must_use = "a builder does nothing until it is created"]
+    pub struct VirtualEndpointBuilder<'a> {
+        main: MainThreadMarker,
+        _client: Client,
+        name: &'a str,
+        protocol: Protocol,
+        device: &'a IdentityReply,
+        instance: Option<&'a ProductInstanceId>,
+    }
+
+    impl<'a> VirtualEndpointBuilder<'a> {
+        /// The protocol the endpoint carries.
+        pub fn protocol(mut self, protocol: Protocol) -> Self {
+            self.protocol = protocol;
+            self
+        }
+
+        /// The endpoint's Product Instance Id (M2-104 §7.1.5).
+        pub fn instance(mut self, instance: &'a ProductInstanceId) -> Self {
+            self.instance = Some(instance);
+            self
+        }
+
+        /// Creates the endpoint. It starts disabled and has no Function Blocks. `on_ump`
+        /// gets each message sent to it, on CoreMIDI's delivery thread.
         ///
         /// # Errors
         ///
         /// [`Error::UmpEndpointUnsupported`] before macOS 15, [`Error::Exception`] when
         /// CoreMIDI raises an Objective-C exception, and [`Error::NoObject`] when it
         /// refuses to make the endpoint.
-        #[allow(
-            clippy::too_many_arguments,
-            reason = "every one is a field of the endpoint's creation"
-        )]
-        pub fn new<F>(
-            main: MainThreadMarker,
-            _client: Client,
-            name: &str,
-            protocol: Protocol,
-            device: &IdentityReply,
-            instance: Option<&ProductInstanceId>,
-            on_ump: F,
-        ) -> Result<Self, Error>
+        pub fn create<F>(self, on_ump: F) -> Result<VirtualEndpoint, Error>
         where
-            F: FnMut(HostTime, Ump) + Send + 'static,
+            F: FnMut(Message) + Send + 'static,
         {
+            let Self {
+                main,
+                name,
+                protocol,
+                device,
+                instance,
+                ..
+            } = self;
             let protocol = protocol_id(protocol);
             // `ClassType::class` panics on a missing class; the lookup by name is the
             // availability check.
@@ -965,7 +978,7 @@ mod coremidi {
             let mut receiver = Receiver::ump(on_ump);
             let endpoint = catch_in_pool(|| allocate(name, protocol, device, instance, &receiver))?;
             receiver.handed_over();
-            Ok(Self {
+            Ok(VirtualEndpoint {
                 endpoint: DisposeOnDrop::new(endpoint, disable_and_release),
                 protocol,
                 live: Arc::new(RwLock::new(true)),
@@ -973,6 +986,34 @@ mod coremidi {
                 _main: main,
                 _receiver: receiver,
             })
+        }
+    }
+
+    impl VirtualEndpoint {
+        /// A builder for the endpoint `name` on `client`, identified as `device` (the Device
+        /// Identity, M2-104 §7.1.3). `main` proves the caller is on the main thread. Its
+        /// [`create`](VirtualEndpointBuilder::create) makes the endpoint
+        /// (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`).
+        ///
+        /// `client` proves the process has a CoreMIDI client, so it has connected to the
+        /// MIDI server. The endpoint API takes no client, and with no connection and the
+        /// server gone, CoreMIDI raises an exception that the crate's exception catch
+        /// cannot catch: the process aborts. The proof does not cover a server that dies
+        /// after the client was made.
+        pub fn builder<'a>(
+            main: MainThreadMarker,
+            client: Client,
+            name: &'a str,
+            device: &'a IdentityReply,
+        ) -> VirtualEndpointBuilder<'a> {
+            VirtualEndpointBuilder {
+                main,
+                _client: client,
+                name,
+                protocol: Protocol::Midi2,
+                device,
+                instance: None,
+            }
         }
 
         /// The live endpoint object.

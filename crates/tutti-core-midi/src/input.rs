@@ -24,12 +24,23 @@ mod coremidi {
     use tutti_ump::stream::Protocol;
     use tutti_ump::{Ump, packets as split_stream};
 
+    /// One UMP message a port or endpoint received, with the time of its packet.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct Message {
+        /// The packet's own timestamp (`MIDIEventPacket.timeStamp`), as the sender stamped
+        /// it: a stamp of 0 is the time 0, not "now" (`MIDIReceivedEventList`), and a
+        /// list [`Output::send`](crate::Output::send) sent with no time arrives stamped 0.
+        pub timestamp: HostTime,
+        /// The message.
+        pub ump: Ump,
+    }
+
     /// A CoreMIDI input port (`MIDIPortRef` made by `MIDIInputPortCreateWithProtocol`)
     /// connected to one source, in the UMP protocol it was
     /// created with. Every UMP message the source sends is handed to the callback given
     /// at creation, on CoreMIDI's delivery thread, as a [`VirtualDestination`](crate::VirtualDestination)
-    /// hands it: one call per message of each packet, in order, with its packet's time
-    /// as a [`HostTime`], the packet's own timestamp. Each
+    /// hands it: one call per message of each packet, in order, as a [`Message`]
+    /// with its packet's time, the packet's own timestamp. Each
     /// delivered list first makes a state with `new_list`, which every message of the
     /// list is handed, so what a list shares (a reading of a clock) is made once for it. A packet
     /// that ends inside a message drops that tail and counts it
@@ -42,6 +53,14 @@ mod coremidi {
     /// port's block is never freed, so a call CoreMIDI still has in flight after the
     /// drop finds no callback: each port keeps a few dozen bytes for the life of the
     /// process.
+    ///
+    /// `Send` and not `Sync`: it owns the block CoreMIDI calls.
+    ///
+    /// ```compile_fail,E0277
+    /// fn sync<T: Sync>() {}
+    /// sync::<tutti_core_midi::Input>();
+    /// ```
+    #[must_use = "dropping it disconnects and disposes the port"]
     pub struct Input {
         port: MIDIPortRef,
         // The source `port` is connected to, which `Drop` disconnects first.
@@ -81,7 +100,7 @@ mod coremidi {
         ///         Protocol::Midi2,
         ///         destination,
         ///         || (),
-        ///         |(), _, _| {},
+        ///         |(), _| {},
         ///     );
         /// }
         /// ```
@@ -96,15 +115,15 @@ mod coremidi {
         where
             S: Send + 'static,
             N: FnMut() -> S + Send + 'static,
-            F: FnMut(&mut S, HostTime, Ump) + Send + 'static,
+            F: FnMut(&mut S, Message) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             let mut list: Option<S> = None;
             let mut receiver = Receiver::new(move |event| match event {
                 Event::List => list = Some(new_list()),
-                Event::Ump(time, ump) => {
+                Event::Ump(timestamp, ump) => {
                     if let Some(list) = list.as_mut() {
-                        on_ump(list, time, ump);
+                        on_ump(list, Message { timestamp, ump });
                     }
                 }
             });
@@ -272,11 +291,11 @@ mod coremidi {
         /// A receiver for callers that take only the messages.
         pub(crate) fn ump<F>(mut on_ump: F) -> Self
         where
-            F: FnMut(HostTime, Ump) + Send + 'static,
+            F: FnMut(Message) + Send + 'static,
         {
             Self::new(move |event| {
-                if let Event::Ump(time, ump) = event {
-                    on_ump(time, ump);
+                if let Event::Ump(timestamp, ump) = event {
+                    on_ump(Message { timestamp, ump });
                 }
             })
         }

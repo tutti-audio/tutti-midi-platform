@@ -78,7 +78,7 @@ impl fmt::Display for Operation {
 ///
 /// [`raw_os_error`](Self::raw_os_error) is the `OSStatus` of the failure when it
 /// carries one.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// A call returned a non-zero `OSStatus`.
@@ -154,6 +154,14 @@ pub enum Error {
     },
 }
 
+/// `ErrorKind::Other` carrying this error, so `?` takes it into an `io::Result`. A status is
+/// an `OSStatus`, not an `errno`, so none becomes an OS error.
+impl From<Error> for std::io::Error {
+    fn from(error: Error) -> Self {
+        Self::other(error)
+    }
+}
+
 impl Error {
     /// The `OSStatus` of the failure when it carries one: a call's status, or an
     /// `NSError` code that fits one. `None` for the failures this crate finds itself
@@ -216,6 +224,30 @@ mod error_tests {
     /// The status a failure carries is its `OSStatus`: a call's, or an `NSError` code
     /// that fits one (`kMIDINotPermitted`, -10844, arrives as one); none for a
     /// failure this crate found itself or an exception.
+    /// A failure converts into an `io::Error` of kind `Other` that keeps its text and has
+    /// no OS error: an `OSStatus` is not an `errno`.
+    #[test]
+    fn an_error_converts_to_an_other_io_error_that_keeps_the_text() {
+        let op = Operation::MIDISendEventList;
+        let errors = [
+            Error::check(op, -10844).unwrap_err(),
+            Error::EventListFull,
+            Error::EndpointGone,
+            Error::NoObject(op),
+        ];
+        for error in errors {
+            let text = error.to_string();
+            let converted = std::io::Error::from(error);
+            assert_eq!(converted.kind(), std::io::ErrorKind::Other);
+            assert_eq!(converted.raw_os_error(), None);
+            assert_eq!(converted.to_string(), text);
+        }
+        assert_eq!(
+            Error::check(op, -10844).unwrap_err().to_string(),
+            "MIDISendEventList failed: OSStatus -10844"
+        );
+    }
+
     #[test]
     fn raw_os_error_is_the_status_a_failure_carries() {
         let op = Operation::MIDIUMPMutableEndpointSetEnabled;

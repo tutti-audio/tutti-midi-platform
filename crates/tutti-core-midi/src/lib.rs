@@ -22,6 +22,12 @@
 //! `Client::new`, unless another library in the process created a client before it).
 //! `run_notifications` runs the calling thread's loop.
 //!
+//! `Client`, `Output`, `VirtualSource` and `UmpSender` are `Send` and `Sync`, as are the value
+//! types and the `Error`: a CoreMIDI object is an opaque reference, and CoreMIDI synchronises
+//! its own objects. `Input` and `VirtualDestination` are `Send` and not `Sync`: each owns the
+//! block CoreMIDI calls. `VirtualEndpoint` and `FunctionBlock` hold the `MainThreadMarker`
+//! they were made with, so they are neither.
+//!
 //! Dropping an `Input`, a `VirtualDestination` or a `VirtualEndpoint` waits for a callback
 //! in progress on CoreMIDI's thread, so a drop inside that callback deadlocks. A
 //! `UmpSender::send` waits for a drop of its endpoint in progress, and `run_notifications`
@@ -64,7 +70,7 @@
 //!         Protocol::Midi2,
 //!         source,
 //!         || (),
-//!         |(), time, ump| println!("{time:?} {ump:?}"),
+//!         |(), message| println!("{message:?}"),
 //!     )?),
 //!     None => None,
 //! };
@@ -72,7 +78,7 @@
 //! if let Some(destination) = destinations().first() {
 //!     let mut output = Output::new(client, "out")?;
 //!     let note_on = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
-//!     output.send(destination, Protocol::Midi2, &[(None, note_on)])?;
+//!     output.send(destination, Protocol::Midi2, &[note_on])?;
 //! }
 //! # Ok(())
 //! # }
@@ -129,7 +135,7 @@ pub use endpoint_info::{EndpointInfo, FunctionBlockInfo, endpoints};
 #[cfg(target_os = "macos")]
 pub use error::{Error, Operation};
 #[cfg(target_os = "macos")]
-pub use input::Input;
+pub use input::{Input, Message};
 #[cfg(target_os = "macos")]
 pub use notification::Notification;
 #[cfg(target_os = "macos")]
@@ -142,5 +148,36 @@ pub use ports::{
 #[cfg(target_os = "macos")]
 pub use virtual_endpoint::{
     BlockField, BlockRefusal, FunctionBlock, UmpSender, VirtualDestination, VirtualEndpoint,
-    VirtualSource,
+    VirtualEndpointBuilder, VirtualSource,
 };
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    fn send<T: Send>() {}
+    fn send_sync<T: Send + Sync>() {}
+
+    /// The handles on CoreMIDI's synchronised objects move between threads, and so do the
+    /// ports that own a receive block; every value type and the error is shared as well.
+    #[test]
+    fn handles_and_values_are_send_and_sync_as_documented() {
+        send_sync::<Client>();
+        send_sync::<Output>();
+        send_sync::<VirtualSource>();
+        send_sync::<UmpSender>();
+        send::<Input>();
+        send::<VirtualDestination>();
+        send_sync::<Endpoint<Source>>();
+        send_sync::<Endpoint<Destination>>();
+        send_sync::<UniqueId>();
+        send_sync::<HostTime>();
+        send_sync::<Timebase>();
+        send_sync::<Message>();
+        send_sync::<EndpointInfo>();
+        send_sync::<FunctionBlockInfo>();
+        send_sync::<Notification>();
+        send_sync::<Operation>();
+        send_sync::<Error>();
+    }
+}

@@ -5,6 +5,7 @@ mod coremidi {
     use crate::client::Client;
     use crate::clock::HostTime;
     use crate::error::{Error, Operation};
+    use crate::input::Message;
     use crate::ports::{Destination, Endpoint};
     use crate::virtual_endpoint::protocol_id;
     use core_foundation::base::TCFType;
@@ -29,6 +30,7 @@ mod coremidi {
     ///
     /// `Send` without an `unsafe impl`: the port is an opaque `u32` reference into
     /// CoreMIDI, whose objects are internally synchronised.
+    #[must_use = "dropping it disposes the port"]
     pub struct Output {
         port: MIDIPortRef,
         // Zeroed and filled by each send, up to what its packets need.
@@ -62,16 +64,10 @@ mod coremidi {
             })
         }
 
-        /// Sends `packets` to `destination` as one event list in `protocol`: each is a
-        /// UMP message and the host time CoreMIDI holds it until, or `None` to deliver
-        /// it now (`MIDISendEventList` reads a timestamp of 0 as "now"). CoreMIDI
-        /// copies the words before the call returns. A virtual destination reads the
-        /// stamp as sent, so a message sent with `None` arrives stamped 0.
-        ///
-        /// The timestamps of a list must be in ascending order
-        /// (`MIDIServices.h`, `MIDIEventList`), and `None` is the timestamp 0: a
-        /// `Some` followed by a `None` is descending, and CoreMIDI's behaviour for it
-        /// is not documented. This call does not reorder or check.
+        /// Sends `umps` to `destination` as one event list in `protocol`, to be delivered
+        /// now (`MIDISendEventList` reads a timestamp of 0 as "now"). CoreMIDI copies the
+        /// words before the call returns. A virtual destination reads the stamp as sent,
+        /// so a message sent here arrives stamped 0.
         ///
         /// The list is built in the port's own buffer: the call allocates nothing and
         /// takes no lock. A list is at most 65 536 bytes (`MIDIEventListAdd`: "Large
@@ -80,7 +76,7 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::EventListFull`] when the packets, with the headers CoreMIDI adds,
+        /// [`Error::EventListFull`] when the messages, with the headers CoreMIDI adds,
         /// do not fit in 65 536 bytes, and [`Error::Os`] when CoreMIDI refuses the
         /// send (the destination went away).
         ///
@@ -98,18 +94,76 @@ mod coremidi {
             &mut self,
             destination: &Endpoint<Destination>,
             protocol: Protocol,
-            packets: &[(Option<HostTime>, Ump)],
+            umps: &[Ump],
+        ) -> Result<(), Error> {
+            self.send_list(
+                destination,
+                protocol,
+                umps.iter().map(|ump| (HostTime::new(0), ump)),
+                umps.len(),
+            )
+        }
+
+        /// Sends `umps` to `destination` as one event list in `protocol`, which CoreMIDI
+        /// holds until the host time `at`. As for [`send`](Self::send) otherwise.
+        ///
+        /// # Errors
+        ///
+        /// As [`send`](Self::send).
+        pub fn send_at(
+            &mut self,
+            destination: &Endpoint<Destination>,
+            protocol: Protocol,
+            at: HostTime,
+            umps: &[Ump],
+        ) -> Result<(), Error> {
+            self.send_list(
+                destination,
+                protocol,
+                umps.iter().map(|ump| (at, ump)),
+                umps.len(),
+            )
+        }
+
+        /// Sends `messages` to `destination` as one event list in `protocol`, each held
+        /// until its own timestamp. As for [`send`](Self::send) otherwise.
+        ///
+        /// The timestamps of a list must be in ascending order (`MIDIServices.h`,
+        /// `MIDIEventList`); CoreMIDI's behaviour for a descending one is not
+        /// documented, and this call does not reorder or check.
+        ///
+        /// # Errors
+        ///
+        /// As [`send`](Self::send).
+        pub fn send_messages(
+            &mut self,
+            destination: &Endpoint<Destination>,
+            protocol: Protocol,
+            messages: &[Message],
+        ) -> Result<(), Error> {
+            self.send_list(
+                destination,
+                protocol,
+                messages.iter().map(|m| (m.timestamp, &m.ump)),
+                messages.len(),
+            )
+        }
+
+        /// The one send: `count` messages, each with its time.
+        fn send_list<'a>(
+            &mut self,
+            destination: &Endpoint<Destination>,
+            protocol: Protocol,
+            messages: impl Iterator<Item = (HostTime, &'a Ump)> + Clone,
+            count: usize,
         ) -> Result<(), Error> {
             let protocol = protocol_id(protocol);
-            let words: usize = packets.iter().map(|(_, ump)| ump.words().len()).sum();
-            let used = capacity(packets.len(), words).min(self.buffer.len());
+            let words: usize = messages.clone().map(|(_, ump)| ump.words().len()).sum();
+            let used = capacity(count, words).min(self.buffer.len());
             let list = EventList::new(
                 &mut self.buffer[..used],
                 protocol,
-                packets.iter().map(|(time, ump)| {
-                    // The timestamp 0 is "now".
-                    (time.map_or(0, HostTime::get), ump.words())
-                }),
+                messages.map(|(time, ump)| (time.get(), ump.words())),
             )?;
             // SAFETY: `self.port` is the live port `new` created, `destination.reference()`
             // an endpoint reference (a removed endpoint returns an error status), and

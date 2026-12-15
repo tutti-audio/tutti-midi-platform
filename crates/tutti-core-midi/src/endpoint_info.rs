@@ -22,7 +22,7 @@ mod coremidi {
     /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`): what a
     /// Function Block Info Notification (M2-104 §7.1.8) and a Function Block Name
     /// Notification carry.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct FunctionBlockInfo {
         /// What the block says of itself, as a Function Block Info Notification
         /// carries it. A value CoreMIDI reports that the spec does not define is the
@@ -37,7 +37,7 @@ mod coremidi {
     /// Info Notification (M2-104), a Device Identity Notification (§7.1.3), an
     /// Endpoint Name Notification and a Product Instance Id Notification (§7.1.5)
     /// carry, with the unique ids of its source and destination.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct EndpointInfo {
         /// `MIDIProtocol`, the protocol in use: `kMIDIProtocol_1_0` is 1 and
         /// `kMIDIProtocol_2_0` is 2, anything else reserved.

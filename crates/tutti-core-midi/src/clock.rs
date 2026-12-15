@@ -13,8 +13,8 @@ mod coremidi {
     ///
     /// On receive the value is the packet's own timestamp, and 0 is a time like any
     /// other (`MIDIServices.h` for `MIDIReceivedEventList`: a timestamp of 0 is not
-    /// "now"). Only [`Output::send`](crate::Output::send) reads "now" into its
-    /// absence, as `None`.
+    /// "now"). Only [`Output::send`](crate::Output::send) reads "now": it sends with the
+    /// timestamp 0, which `MIDISendEventList` reads that way.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct HostTime(u64);
 
@@ -40,12 +40,30 @@ mod coremidi {
         }
     }
 
+    impl std::fmt::Display for HostTime {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{} ticks", self.0)
+        }
+    }
+
+    impl From<u64> for HostTime {
+        fn from(ticks: u64) -> Self {
+            Self::new(ticks)
+        }
+    }
+
+    impl From<HostTime> for u64 {
+        fn from(time: HostTime) -> Self {
+            time.get()
+        }
+    }
+
     /// The host clock's tick as a ratio of nanoseconds: `nanos = ticks * numer / denom`.
     ///
     /// Both conversions round down, so a time read from a packet and converted
     /// forth and back can come out earlier by up to one tick: at Apple Silicon's 125/3
     /// a tick is 41.67 ns, and a duration of 1 ns is 0 ticks.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Timebase {
         numer: u32,
         denom: u32,
@@ -153,6 +171,15 @@ mod coremidi {
             assert_eq!(base.host_time(Duration::from_nanos(41)), ticks(0));
             assert_eq!(base.host_time(base.duration(ticks(1))), ticks(0));
             assert_eq!(base.host_time(Duration::from_nanos(42)), ticks(1));
+        }
+
+        // A host time prints as its ticks, and converts from and to them.
+        #[test]
+        fn a_host_time_prints_and_converts_as_its_ticks() {
+            assert_eq!(ticks(24_000_000).to_string(), "24000000 ticks");
+            assert_eq!(HostTime::from(7), ticks(7));
+            assert_eq!(u64::from(ticks(7)), 7);
+            assert_eq!(u64::from(HostTime::from(u64::MAX)), u64::MAX);
         }
 
         // A base with no denominator cannot be built, so `duration` never divides by

@@ -55,6 +55,15 @@ pub(crate) fn check_object(
 mod find_tests {
     use super::*;
 
+    /// An id prints as its number, which is what Audio MIDI Setup and `MIDIObjectFindByUniqueID`
+    /// callers write.
+    #[test]
+    fn a_unique_id_prints_as_its_number() {
+        assert_eq!(UniqueId::new(1234).to_string(), "1234");
+        assert_eq!(UniqueId::new(-77).to_string(), "-77");
+        assert_eq!(UniqueId::new(i32::MIN).to_string(), "-2147483648");
+    }
+
     const REQUESTED: UniqueId = UniqueId::new(1234);
 
     /// `kMIDIObjectType_Source` is 2 and `kMIDIObjectType_Destination` is 3.
@@ -378,8 +387,7 @@ mod coremidi {
         }
 
         fn destination(name: &str) -> VirtualDestination {
-            VirtualDestination::new(test_client(), name, Protocol::Midi2, |_, _| {})
-                .expect("CoreMIDI")
+            VirtualDestination::new(test_client(), name, Protocol::Midi2, |_| {}).expect("CoreMIDI")
         }
 
         /// An id no endpoint has fails `MIDIObjectFindByUniqueID` with

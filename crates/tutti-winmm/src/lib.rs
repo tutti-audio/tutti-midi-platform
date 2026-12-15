@@ -9,27 +9,27 @@
 //! A message crosses the crate as a `tutti_midi1` type. winmm's own forms stay inside: a short
 //! message is a `DWORD` with the status byte in the low byte, a port is a device index, and a
 //! timestamp is the `DWORD` of milliseconds since [`midiInStart`] that wraps after 49.7 days. An
-//! [`Event`]'s `at` is that time as a [`Duration`](std::time::Duration), with the wraps counted.
+//! `Event`'s `at` is that time as a [`Duration`](std::time::Duration), with the wraps counted.
 //!
 //! # Threads
 //!
-//! winmm calls an open input's callback on a thread of its own, and [`Input`] runs its handler
+//! winmm calls an open input's callback on a thread of its own, and `Input` runs its handler
 //! there: the handler may call no winmm function (`MIDIINPROC`: "Applications should not call any
 //! multimedia functions from inside the callback function, as doing so can cause a deadlock"). Each
 //! `Input` also starts one worker thread, which gives its buffers back to winmm with
-//! `midiInAddBuffer`, a call the callback may not make; [`Input::close`] and dropping the input
-//! end it. An [`Output`] has no callback and starts no thread.
+//! `midiInAddBuffer`, a call the callback may not make; `Input::close` and dropping the input
+//! end it. An `Output` has no callback and starts no thread.
 //!
 //! # What is here
 //!
-//! - [`ports`] lists the ports winmm reports now, as [`InputPort`]s or [`OutputPort`]s, each
-//!   with the driver's [`Caps`], its device interface path, which names the device across a
+//! - `ports` lists the ports winmm reports now, as `InputPort`s or `OutputPort`s, each
+//!   with the driver's `Caps`, its device interface path, which names the device across a
 //!   replug, and its friendly name.
-//! - [`Input`] is an open input (`HMIDIIN`). It delivers short messages, System Exclusive
-//!   buffers and the driver's notices of invalid messages to a closure, each as an [`Event`].
-//! - [`Output`] is an open output (`HMIDIOUT`). It sends short messages and whole System
+//! - `Input` is an open input (`HMIDIIN`). It delivers short messages, System Exclusive
+//!   buffers and the driver's notices of invalid messages to a closure, each as an `Event`.
+//! - `Output` is an open output (`HMIDIOUT`). It sends short messages and whole System
 //!   Exclusive messages.
-//! - [`Error`] names the winmm or Win32 function that failed ([`Operation`]) and its code.
+//! - `Error` names the winmm or Win32 function that failed (`Operation`) and its code.
 //!
 //! # Examples
 //!

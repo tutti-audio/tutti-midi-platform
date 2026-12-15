@@ -20,7 +20,7 @@
 //! and the notification closure of the `Client`, which runs on the run loop where
 //! `MIDIClientCreate` was first called in the process (`MIDINotifyProc`: the thread of
 //! `Client::new`, unless another library in the process created a client before it).
-//! `run_notifications` runs the calling thread's loop.
+//! `RunLoop::current` names the calling thread's loop, `RunLoop::run` runs it and `RunLoop::stop` ends it.
 //!
 //! `Client`, `Output`, `VirtualSource` and `UmpSender` are `Send` and `Sync`, as are the value
 //! types and the `Error`: a CoreMIDI object is an opaque reference, and CoreMIDI synchronises
@@ -30,8 +30,8 @@
 //!
 //! Dropping an `Input`, a `VirtualDestination` or a `VirtualEndpoint` waits for a callback
 //! in progress on CoreMIDI's thread, so a drop inside that callback deadlocks. A
-//! `UmpSender::send` waits for a drop of its endpoint in progress, and `run_notifications`
-//! waits until its run loop is stopped.
+//! `UmpSender::send` waits for a drop of its endpoint in progress, and `RunLoop::run`
+//! waits until its loop is stopped.
 //!
 //! # What is here
 //!
@@ -125,6 +125,8 @@ mod output;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
 mod ports;
 #[cfg(target_os = "macos")]
+mod run_loop;
+#[cfg(target_os = "macos")]
 mod virtual_destination;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
@@ -133,7 +135,7 @@ mod virtual_endpoint;
 mod virtual_source;
 
 #[cfg(target_os = "macos")]
-pub use client::{Client, run_notifications};
+pub use client::Client;
 #[cfg(target_os = "macos")]
 pub use clock::{HostTime, Timebase};
 #[cfg(target_os = "macos")]
@@ -151,6 +153,8 @@ pub use ports::{
     Destination, Endpoint, EndpointKind, Source, UniqueId, destinations, find_destination,
     find_source, sources,
 };
+#[cfg(target_os = "macos")]
+pub use run_loop::RunLoop;
 #[cfg(target_os = "macos")]
 pub use virtual_destination::VirtualDestination;
 #[cfg(target_os = "macos")]

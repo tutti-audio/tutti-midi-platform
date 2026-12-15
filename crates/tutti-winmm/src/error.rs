@@ -48,6 +48,12 @@ pub enum Operation {
     SetEvent,
     /// `WaitForSingleObject`.
     WaitForSingleObject,
+    /// `CreateWaitableTimerExW`.
+    CreateWaitableTimer,
+    /// `SetWaitableTimer`.
+    SetWaitableTimer,
+    /// `WaitForMultipleObjects`.
+    WaitForMultipleObjects,
 }
 
 impl Operation {
@@ -73,6 +79,9 @@ impl Operation {
             Self::CreateEvent => "CreateEventW",
             Self::SetEvent => "SetEvent",
             Self::WaitForSingleObject => "WaitForSingleObject",
+            Self::CreateWaitableTimer => "CreateWaitableTimerExW",
+            Self::SetWaitableTimer => "SetWaitableTimer",
+            Self::WaitForMultipleObjects => "WaitForMultipleObjects",
         }
     }
 
@@ -80,7 +89,12 @@ impl Operation {
     const fn returns_mmresult(self) -> bool {
         !matches!(
             self,
-            Self::CreateEvent | Self::SetEvent | Self::WaitForSingleObject
+            Self::CreateEvent
+                | Self::SetEvent
+                | Self::WaitForSingleObject
+                | Self::CreateWaitableTimer
+                | Self::SetWaitableTimer
+                | Self::WaitForMultipleObjects
         )
     }
 }

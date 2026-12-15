@@ -110,6 +110,8 @@ mod output;
 mod error;
 #[cfg(windows)]
 mod ports;
+#[cfg(windows)]
+mod waitable_timer;
 
 #[cfg(windows)]
 pub use error::{Error, Operation};
@@ -119,6 +121,8 @@ pub use input::{Event, Input, InputPort};
 pub use output::{Output, OutputPort};
 #[cfg(windows)]
 pub use ports::{Caps, Direction, Port, Support, Technology, ports};
+#[cfg(windows)]
+pub use waitable_timer::{TimerWaiter, TimerWaker, Woken, waitable_timer};
 
 #[cfg(all(test, windows))]
 mod tests {

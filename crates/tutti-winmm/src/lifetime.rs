@@ -715,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfirmed_close_waits_until_the_bound_then_leaks_the_state() {
+    fn an_unconfirmed_close_waits_until_the_timeout_then_leaks_the_state() {
         let drops = AtomicUsize::new(0);
         let registry = Registry::new();
         let (_, mim_close_wait) = closed_at_the_os(&registry, Counted(&drops), TIMEOUT);
@@ -776,7 +776,7 @@ mod tests {
     /// An explicit close waits exactly [`CLOSE_TIMEOUT`] for each of the callbacks
     /// inside and the driver's `MIM_CLOSE`, measured by the `now` it is given.
     #[test]
-    fn an_explicit_close_waits_the_close_bound_for_each_wait() {
+    fn an_explicit_close_waits_the_close_timeout_for_each_wait() {
         assert_eq!(CLOSE_TIMEOUT, Duration::from_secs(2));
         let registry = Registry::new();
         let t0 = Duration::from_secs(7);
@@ -869,7 +869,7 @@ mod tests {
 /// `CallbackGuard`'s `Release` decrement against `WaitForCallbacks::poll`'s `Acquire` load is
 /// what orders a callback's read before the reset and close's write: weakening either
 /// fails the models over callbacks. The driver's read before `record_mim_close` is ordered
-/// before the free by the `confirmed` flag and, redundantly, by the registry lock
+/// before the free by the `mim_close_received` flag and, redundantly, by the registry lock
 /// that `record_mim_close` and the close's removal of the id share.
 #[cfg(all(test, loom))]
 #[allow(unsafe_code)]
@@ -986,7 +986,7 @@ mod loom_model {
     }
 
     /// Polls with the time frozen, so only the count decides.
-    fn wait(mut closing: WaitForCallbacks<'_, Probe>) -> NoCallbacks<'_, Probe> {
+    fn wait(mut callback_wait: WaitForCallbacks<'_, Probe>) -> NoCallbacks<'_, Probe> {
         loop {
             match callback_wait.poll(Duration::ZERO) {
                 CallbacksPoll::Ready(closed) => return closed,
@@ -1030,7 +1030,7 @@ mod loom_model {
                 ));
             } else {
                 let (mim_close_wait, driver) = close_at_the_os(&registry, id, closed);
-                confirmed(mim_close_wait);
+                mim_close_received(mim_close_wait);
                 driver.join().expect("driver");
             }
             for t in threads {
@@ -1078,7 +1078,7 @@ mod loom_model {
             match after {
                 AfterClose::Closed(mim_close_wait) => {
                     assert!(!entered);
-                    confirmed(mim_close_wait);
+                    mim_close_received(mim_close_wait);
                     driver_thread
                         .take()
                         .expect("the reset_and_close ran")

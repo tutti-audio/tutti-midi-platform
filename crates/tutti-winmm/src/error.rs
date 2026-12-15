@@ -17,6 +17,8 @@ pub enum Operation {
     MidiInAddBuffer,
     /// `midiInStart`.
     MidiInStart,
+    /// `midiInClose`.
+    MidiInClose,
     /// `midiInGetDevCaps`.
     MidiInGetDevCaps,
     /// `midiOutOpen`.
@@ -47,6 +49,7 @@ impl Operation {
             Self::MidiInPrepareHeader => "midiInPrepareHeader",
             Self::MidiInAddBuffer => "midiInAddBuffer",
             Self::MidiInStart => "midiInStart",
+            Self::MidiInClose => "midiInClose",
             Self::MidiInGetDevCaps => "midiInGetDevCaps",
             Self::MidiOutOpen => "midiOutOpen",
             Self::MidiOutShortMsg => "midiOutShortMsg",
@@ -101,6 +104,21 @@ pub enum Error {
     /// The input's worker thread did not start.
     #[error("winmm error: the input's worker thread did not start")]
     Thread(#[source] std::io::Error),
+    /// [`Input::close`](crate::Input::close) was called inside the input's own handler, which would wait
+    /// for itself.
+    #[error("winmm error: an input cannot be closed from inside its own handler")]
+    CloseInHandler,
+    /// A callback of the input did not return within the close's bound (two
+    /// seconds): the port stays open and the input's state stays allocated.
+    #[error("winmm error: a callback of the input did not return before the close's bound")]
+    HandlerBusy,
+    /// The port was closed, but the driver sent no `MIM_CLOSE` within the close's
+    /// bound (two seconds): the driver may still hold the input's buffers, so the
+    /// state stays allocated for the life of the process.
+    #[error(
+        "winmm error: the driver did not confirm the close (MIM_CLOSE) before the close's bound"
+    )]
+    CloseNotConfirmed,
     /// A System Exclusive message longer than a buffer winmm takes.
     #[error("winmm error: a message of {len} bytes is too long to send")]
     TooLong {
@@ -122,7 +140,11 @@ impl Error {
         match self {
             Self::Os { code, .. } => Some(*code),
             Self::Thread(source) => source.raw_os_error(),
-            Self::PortMoved { .. } | Self::TooLong { .. } => None,
+            Self::PortMoved { .. }
+            | Self::CloseInHandler
+            | Self::HandlerBusy
+            | Self::CloseNotConfirmed
+            | Self::TooLong { .. } => None,
         }
     }
 
@@ -131,7 +153,11 @@ impl Error {
     pub fn operation(&self) -> Option<Operation> {
         match self {
             Self::Os { operation, .. } | Self::PortMoved { operation } => Some(*operation),
-            Self::Thread(_) | Self::TooLong { .. } => None,
+            Self::Thread(_)
+            | Self::CloseInHandler
+            | Self::HandlerBusy
+            | Self::CloseNotConfirmed
+            | Self::TooLong { .. } => None,
         }
     }
 }

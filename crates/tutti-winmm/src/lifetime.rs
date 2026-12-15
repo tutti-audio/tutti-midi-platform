@@ -8,17 +8,23 @@
 //! - [`Registry::enter`] looks the id up and counts the callback in, both
 //!   under the registry lock; the returned [`Inside`] keeps the slot allocated
 //!   and ends the count when dropped, however the callback leaves;
-//! - [`Owner::begin_close`] removes the id under the same lock, so after it no
-//!   `enter` finds the slot and the count only falls. It then sets
-//!   [`Slot::closing`], an early-out for callbacks already inside;
+//! - [`Owner::begin_close`] sets [`Slot::closing`] under the same lock, so after it
+//!   no `enter` finds the slot and the count only falls; the flag is also the
+//!   early-out for callbacks already inside. The id stays in the registry so the
+//!   driver's `MIM_CLOSE` for the close can still be told apart ([`Registry::confirm`]);
 //! - [`Closing::poll`] reports [`Poll::Quiesced`] once the count reads 0. The
 //!   [`Closed`] it carries is the proof that no callback is inside or can
 //!   enter, and the teardown that frees what the OS holds (reset, unprepare,
 //!   close) runs only through [`Closed::teardown`], which says whether the OS
 //!   let go;
-//! - [`Poll::TimedOut`], [`Closing::leak`] and a teardown the OS did not
-//!   complete give a [`Leaked`] instead, which owns the slot and never frees it:
-//!   the OS may still reach the state, so dropping a `Leaked` leaks it.
+//! - a teardown whose `midiInClose` succeeded gives a [`Confirming`]: the OS
+//!   closed the port, and the driver says it is done with the state by sending
+//!   `MIM_CLOSE`, which a callback records with [`Registry::confirm`]. Only
+//!   [`Confirm::Confirmed`] lets the state go;
+//! - [`Poll::TimedOut`], [`Closing::leak`], a teardown the OS did not
+//!   complete and [`Confirm::TimedOut`] give a [`Leaked`] instead, which owns the
+//!   slot and never frees it: the OS may still reach the state, so dropping a
+//!   `Leaked` leaks it.
 //!
 //! A callback that sees the driver close the port records it with
 //! [`Slot::note_driver_closed`]. [`Closed::teardown`] then runs no teardown,
@@ -31,8 +37,10 @@
 //! the count is final (above) before the teardown starts, and the slot itself
 //! is an `Arc`, so a callback that outlives the owner leaves last and frees it.
 //!
-//! The owner decides what a wait is: [`Closing::poll`] takes the time as a
-//! `Duration` from any origin the caller keeps, and reads no clock.
+//! The owner decides what a wait is: [`Closing::poll`] and [`Confirming::poll`]
+//! take the time as a `Duration` from any origin the caller keeps, and read no
+//! clock. An explicit close waits up to [`CLOSE_BOUND`] for each; a drop gives
+//! both a zero bound, so each is looked at once and never waited on.
 //!
 //! The models in `loom_model` and the tests above run this code.
 
@@ -42,6 +50,12 @@ use std::ops::Deref;
 use std::time::Duration;
 
 use sync::{Arc, AtomicBool, AtomicUsize, Mutex, Ordering};
+
+/// How long an explicit close waits for the callbacks inside to leave, and then
+/// for the driver's `MIM_CLOSE`: two seconds each. A driver closes its port in
+/// milliseconds; the bound only ends a wait on a driver that never answers.
+#[cfg_attr(loom, allow(dead_code))]
+pub(crate) const CLOSE_BOUND: Duration = Duration::from_secs(2);
 
 mod sync {
     #[cfg(loom)]
@@ -65,6 +79,9 @@ pub(crate) struct Slot<S> {
     closing: AtomicBool,
     /// Set by a callback inside when the driver has closed the port.
     driver_closed: AtomicBool,
+    /// Set by [`Registry::confirm`] when the driver's `MIM_CLOSE` came after the
+    /// close began: the driver is done with the state.
+    confirmed: AtomicBool,
 }
 
 impl<S> Slot<S> {
@@ -142,6 +159,7 @@ impl<S> Registry<S> {
             in_flight: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
             driver_closed: AtomicBool::new(false),
+            confirmed: AtomicBool::new(false),
         });
         self.slots().push((id, Arc::clone(&slot)));
         Owner {
@@ -153,10 +171,13 @@ impl<S> Registry<S> {
     }
 
     /// The callback's entry: the input named `id`, counted in, or `None` when
-    /// it is not (or no longer) open.
+    /// it is not open (never was, or its close has begun).
     pub(crate) fn enter(&self, id: usize) -> Option<Inside<S>> {
         let slots = self.slots();
         let (_, slot) = slots.iter().find(|(registered, _)| *registered == id)?;
+        if slot.closing.load(Ordering::Acquire) {
+            return None;
+        }
         // Relaxed: the registry lock orders this against the closer's `remove`,
         // so a count the closer's load reads after it is final.
         slot.in_flight.fetch_add(1, Ordering::Relaxed);
@@ -165,6 +186,34 @@ impl<S> Registry<S> {
 
     fn remove(&self, id: usize) {
         self.slots().retain(|(registered, _)| *registered != id);
+    }
+
+    /// Sets `closing` on the input named `id`, under the lock `enter` takes.
+    fn begin(&self, id: usize) {
+        let slots = self.slots();
+        if let Some((_, slot)) = slots.iter().find(|(registered, _)| *registered == id) {
+            slot.closing.store(true, Ordering::Release);
+        }
+    }
+
+    /// The callback's record of the driver's `MIM_CLOSE` for an input whose close
+    /// has begun (`enter` found nothing). Returns whether `id` was such an input.
+    ///
+    /// The slot is touched only under the lock, so no reference to it outlives
+    /// the call.
+    pub(crate) fn confirm(&self, id: usize) -> bool {
+        let slots = self.slots();
+        let Some((_, slot)) = slots.iter().find(|(registered, _)| *registered == id) else {
+            return false;
+        };
+        if !slot.closing.load(Ordering::Acquire) {
+            return false;
+        }
+        // Release: pairs with the `Acquire` load in `Confirming::poll`, so what the
+        // driver did with the state before it sent `MIM_CLOSE` happens before the
+        // free a confirmed close allows.
+        slot.confirmed.store(true, Ordering::Release);
+        true
     }
 }
 
@@ -197,7 +246,7 @@ pub(crate) struct Owner<'r, S> {
     registered: bool,
 }
 
-impl<S> Owner<'_, S> {
+impl<'r, S> Owner<'r, S> {
     /// The id the callback is given.
     pub(crate) fn id(&self) -> usize {
         self.id
@@ -215,13 +264,20 @@ impl<S> Owner<'_, S> {
         }
     }
 
-    /// Unregisters, then sets `closing`. `bound` is how long
-    /// [`Closing::poll`] waits for the callbacks inside.
-    pub(crate) fn begin_close(mut self, bound: Duration) -> Closing<S> {
-        self.unregister();
-        self.slot.closing.store(true, Ordering::Release);
+    /// Sets `closing`, so no `enter` from here finds the slot. `bound` is how long
+    /// [`Closing::poll`] waits for the callbacks inside, and then
+    /// [`Confirming::poll`] for the driver's `MIM_CLOSE`.
+    pub(crate) fn begin_close(mut self, bound: Duration) -> Closing<'r, S> {
+        // The id stays registered, for `Registry::confirm`, until the close
+        // ends ([`Held`]).
+        self.registered = false;
+        self.registry.begin(self.id);
         Closing {
-            slot: Arc::clone(&self.slot),
+            held: Held {
+                registry: self.registry,
+                id: self.id,
+                slot: Arc::clone(&self.slot),
+            },
             bound,
             since: None,
         }
@@ -241,11 +297,35 @@ impl<S> Drop for Owner<'_, S> {
     }
 }
 
+/// The slot of an input whose close has begun, and its id in the registry, which
+/// the driver's `MIM_CLOSE` is looked up by. However the close ends (confirmed,
+/// leaked, or dropped) the id leaves the registry first and the slot is released
+/// after it.
+#[derive(Debug)]
+struct Held<'r, S> {
+    registry: &'r Registry<S>,
+    id: usize,
+    slot: Arc<Slot<S>>,
+}
+
+impl<S> Held<'_, S> {
+    /// A state the OS may still reach: the slot, kept for good.
+    fn leak(self) -> Leaked<S> {
+        Leaked(Some(Arc::clone(&self.slot)))
+    }
+}
+
+impl<S> Drop for Held<'_, S> {
+    fn drop(&mut self) {
+        self.registry.remove(self.id);
+    }
+}
+
 /// A close that waits for the callbacks inside to leave.
 #[must_use = "a close that is never polled leaves the port open"]
 #[derive(Debug)]
-pub(crate) struct Closing<S> {
-    slot: Arc<Slot<S>>,
+pub(crate) struct Closing<'r, S> {
+    held: Held<'r, S>,
     bound: Duration,
     since: Option<Duration>,
 }
@@ -253,26 +333,29 @@ pub(crate) struct Closing<S> {
 /// What one look at a [`Closing`] found.
 #[must_use]
 #[derive(Debug)]
-pub(crate) enum Poll<S> {
+pub(crate) enum Poll<'r, S> {
     /// A callback is inside and the bound has not passed: look again.
-    Waiting(Closing<S>),
+    Waiting(Closing<'r, S>),
     /// No callback is inside or can enter.
-    Quiesced(Closed<S>),
+    Quiesced(Closed<'r, S>),
     /// A callback was still inside `bound` after the first look.
     TimedOut(Leaked<S>),
 }
 
-impl<S> Closing<S> {
+impl<'r, S> Closing<'r, S> {
     /// Looks at the count. `now` is a time from any origin the caller keeps;
     /// the first look starts the wait, so a count that is already 0 never
     /// times out.
-    pub(crate) fn poll(mut self, now: Duration) -> Poll<S> {
-        if self.slot.in_flight.load(Ordering::Acquire) == 0 {
-            return Poll::Quiesced(Closed(self.slot));
+    pub(crate) fn poll(mut self, now: Duration) -> Poll<'r, S> {
+        if self.held.slot.in_flight.load(Ordering::Acquire) == 0 {
+            return Poll::Quiesced(Closed {
+                held: self.held,
+                bound: self.bound,
+            });
         }
         let since = *self.since.get_or_insert(now);
         if now.saturating_sub(since) >= self.bound {
-            return Poll::TimedOut(Leaked(Some(self.slot)));
+            return Poll::TimedOut(self.held.leak());
         }
         Poll::Waiting(self)
     }
@@ -280,7 +363,7 @@ impl<S> Closing<S> {
     /// Gives up without waiting: the OS edge cannot promise it is done with the
     /// state.
     pub(crate) fn leak(self) -> Leaked<S> {
-        Leaked(Some(self.slot))
+        self.held.leak()
     }
 }
 
@@ -288,37 +371,83 @@ impl<S> Closing<S> {
 /// holds of the state.
 #[must_use = "a closed input must be torn down"]
 #[derive(Debug)]
-pub(crate) struct Closed<S>(Arc<Slot<S>>);
+pub(crate) struct Closed<'r, S> {
+    held: Held<'r, S>,
+    bound: Duration,
+}
 
-impl<S> Closed<S> {
+impl<'r, S> Closed<'r, S> {
     /// Runs the teardown, which frees what the OS holds of the state and says
     /// whether it let go (the port closed, or gone); when it did not, the state
-    /// is [`Leaked`].
+    /// is [`Leaked`]. When it did, the state waits for the driver's `MIM_CLOSE`
+    /// in a [`Confirming`].
     ///
     /// After a driver close ([`Slot::note_driver_closed`]) `f` does not run and
     /// the state is [`Leaked`].
-    pub(crate) fn teardown(self, f: impl FnOnce(&Slot<S>) -> bool) -> Outcome<S> {
-        if !self.0.driver_closed() && f(&self.0) {
-            Outcome::Closed
+    pub(crate) fn teardown(self, f: impl FnOnce(&Slot<S>) -> bool) -> Outcome<'r, S> {
+        if !self.held.slot.driver_closed() && f(&self.held.slot) {
+            Outcome::Closed(Confirming {
+                held: self.held,
+                bound: self.bound,
+                since: None,
+            })
         } else {
-            Outcome::Leaked(Leaked(Some(self.0)))
+            Outcome::Leaked(self.held.leak())
         }
     }
 }
 
-impl<S> Deref for Closed<S> {
+impl<S> Deref for Closed<'_, S> {
     type Target = Slot<S>;
     fn deref(&self) -> &Slot<S> {
-        &self.0
+        &self.held.slot
+    }
+}
+
+/// A port the OS closed, whose driver has not yet said it is done with the state.
+#[must_use = "a close that is never polled keeps the state allocated"]
+#[derive(Debug)]
+pub(crate) struct Confirming<'r, S> {
+    held: Held<'r, S>,
+    bound: Duration,
+    since: Option<Duration>,
+}
+
+/// What one look at a [`Confirming`] found.
+#[must_use]
+#[derive(Debug)]
+pub(crate) enum Confirm<'r, S> {
+    /// The driver has not confirmed and the bound has not passed: look again.
+    Waiting(Confirming<'r, S>),
+    /// The driver sent `MIM_CLOSE`: it holds nothing of the state, which is freed
+    /// with its last reference.
+    Confirmed,
+    /// No `MIM_CLOSE` came within `bound` of the first look.
+    TimedOut(Leaked<S>),
+}
+
+impl<'r, S> Confirming<'r, S> {
+    /// Looks for the driver's `MIM_CLOSE`. `now` is a time from any origin the
+    /// caller keeps; the first look starts the wait, so a confirmation already
+    /// there never times out, and a zero bound looks once.
+    pub(crate) fn poll(mut self, now: Duration) -> Confirm<'r, S> {
+        if self.held.slot.confirmed.load(Ordering::Acquire) {
+            return Confirm::Confirmed;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_sub(since) >= self.bound {
+            return Confirm::TimedOut(self.held.leak());
+        }
+        Confirm::Waiting(self)
     }
 }
 
 /// How a close ended.
 #[must_use]
 #[derive(Debug)]
-pub(crate) enum Outcome<S> {
-    /// The OS holds nothing of the state; it is freed with its last reference.
-    Closed,
+pub(crate) enum Outcome<'r, S> {
+    /// The OS closed the port: the driver's `MIM_CLOSE` is what lets the state go.
+    Closed(Confirming<'r, S>),
     /// The OS may still hold the state.
     Leaked(Leaked<S>),
 }
@@ -354,8 +483,8 @@ mod tests {
 
     const BOUND: Duration = Duration::from_millis(10);
 
-    impl<S> Poll<S> {
-        fn into_closed(self) -> Closed<S> {
+    impl<'r, S> Poll<'r, S> {
+        fn into_closed(self) -> Closed<'r, S> {
             let Poll::Quiesced(closed) = self else {
                 panic!("nothing is inside");
             };
@@ -492,19 +621,147 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 0);
     }
 
+    /// Closes `registry`'s input of `state` as far as the OS's own close: nothing
+    /// inside, teardown that let go.
+    fn closed_at_the_os<S>(
+        registry: &Registry<S>,
+        state: S,
+        bound: Duration,
+    ) -> (usize, Confirming<'_, S>) {
+        let owner = registry.open(state);
+        let id = owner.id();
+        let Outcome::Closed(confirming) = owner
+            .begin_close(bound)
+            .poll(Duration::ZERO)
+            .into_closed()
+            .teardown(|_| true)
+        else {
+            panic!("the OS let go");
+        };
+        (id, confirming)
+    }
+
     #[test]
-    fn a_released_close_frees_the_state_once() {
+    fn a_confirmed_close_frees_the_state_once_and_only_then() {
         let drops = AtomicUsize::new(0);
         let registry = Registry::new();
-        let Poll::Quiesced(closed) = registry
-            .open(Counted(&drops))
-            .begin_close(BOUND)
-            .poll(Duration::ZERO)
-        else {
-            panic!("nothing is inside");
-        };
-        assert!(matches!(closed.teardown(|_| true), Outcome::Closed));
+        let (id, confirming) = closed_at_the_os(&registry, Counted(&drops), BOUND);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "the OS closing is not the driver's word"
+        );
+        assert!(registry.confirm(id));
+        assert!(matches!(
+            confirming.poll(Duration::ZERO),
+            Confirm::Confirmed
+        ));
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn only_an_input_whose_close_has_begun_is_confirmed() {
+        let registry = Registry::new();
+        let owner = registry.open(());
+        let id = owner.id();
+        assert!(!registry.confirm(id), "an open input is not confirmed");
+        assert!(!registry.confirm(id + 1), "an unknown id is not confirmed");
+        let closing = owner.begin_close(BOUND);
+        assert!(registry.enter(id).is_none());
+        assert!(registry.confirm(id));
+        assert!(registry.confirm(id), "the id stays until the close ends");
+        drop(closing);
+        assert!(!registry.confirm(id), "a close that ended forgets the id");
+    }
+
+    #[test]
+    fn an_unconfirmed_close_waits_until_the_bound_then_leaks_the_state() {
+        let drops = AtomicUsize::new(0);
+        let registry = Registry::new();
+        let (_, confirming) = closed_at_the_os(&registry, Counted(&drops), BOUND);
+        let t0 = Duration::from_secs(100);
+        let Confirm::Waiting(confirming) = confirming.poll(t0) else {
+            panic!("the first look starts the wait");
+        };
+        let Confirm::Waiting(confirming) = confirming.poll(t0 + BOUND - Duration::from_nanos(1))
+        else {
+            panic!("the bound has not passed");
+        };
+        let Confirm::TimedOut(leaked) = confirming.poll(t0 + BOUND) else {
+            panic!("the bound has passed");
+        };
+        drop(leaked);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "no word from the driver: never freed"
+        );
+    }
+
+    #[test]
+    fn a_zero_bound_looks_once_for_each_wait() {
+        let drops = AtomicUsize::new(0);
+        let registry = Registry::new();
+
+        // Confirmed already: freed at the one look.
+        let (id, confirming) = closed_at_the_os(&registry, Counted(&drops), Duration::ZERO);
+        registry.confirm(id);
+        assert!(matches!(
+            confirming.poll(Duration::ZERO),
+            Confirm::Confirmed
+        ));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // Not confirmed: leaked at the one look.
+        let (_, confirming) = closed_at_the_os(&registry, Counted(&drops), Duration::ZERO);
+        let Confirm::TimedOut(leaked) = confirming.poll(Duration::ZERO) else {
+            panic!("a zero bound does not wait");
+        };
+        drop(leaked);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // A callback inside: leaked at the one look, nothing torn down.
+        let owner = registry.open(Counted(&drops));
+        let _inside = registry.enter(owner.id()).expect("open");
+        let Poll::TimedOut(leaked) = owner.begin_close(Duration::ZERO).poll(Duration::ZERO) else {
+            panic!("a zero bound does not wait");
+        };
+        drop(leaked);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// An explicit close waits exactly [`CLOSE_BOUND`] for each of the callbacks
+    /// inside and the driver's `MIM_CLOSE`, measured by the `now` it is given.
+    #[test]
+    fn an_explicit_close_waits_the_close_bound_for_each_wait() {
+        assert_eq!(CLOSE_BOUND, Duration::from_secs(2));
+        let registry = Registry::new();
+        let t0 = Duration::from_secs(7);
+
+        let owner = registry.open(());
+        let _inside = registry.enter(owner.id()).expect("open");
+        let Poll::Waiting(closing) = owner.begin_close(CLOSE_BOUND).poll(t0) else {
+            panic!("a callback is inside");
+        };
+        let Poll::Waiting(closing) = closing.poll(t0 + CLOSE_BOUND - Duration::from_nanos(1))
+        else {
+            panic!("the close bound has not passed");
+        };
+        assert!(matches!(closing.poll(t0 + CLOSE_BOUND), Poll::TimedOut(_)));
+
+        let (_, confirming) = closed_at_the_os(&registry, (), CLOSE_BOUND);
+        let Confirm::Waiting(confirming) = confirming.poll(t0) else {
+            panic!("the driver has not confirmed");
+        };
+        let Confirm::Waiting(confirming) =
+            confirming.poll(t0 + CLOSE_BOUND - Duration::from_nanos(1))
+        else {
+            panic!("the close bound has not passed");
+        };
+        assert!(matches!(
+            confirming.poll(t0 + CLOSE_BOUND),
+            Confirm::TimedOut(_)
+        ));
     }
 
     #[test]
@@ -555,7 +812,17 @@ mod tests {
 ///   runs;
 /// - the state is dropped exactly once, by whichever reference goes last;
 /// - a timed-out close never runs the teardown, and its [`Leaked`] frees the
-///   state once the stuck callback has gone.
+///   state once the stuck callback has gone;
+/// - a close waits for the driver's `MIM_CLOSE` (the `driver` thread: its last
+///   read of the state, then [`Registry::confirm`]) before the state is freed, and
+///   a close that looks once (a drop) either sees the confirmation and frees the
+///   state, or leaks it and frees it only when the driver has gone.
+///
+/// `Inside`'s `Release` decrement against `Closing::poll`'s `Acquire` load is
+/// what orders a callback's read before the teardown's write: weakening either
+/// fails the models over callbacks. The driver's read before `confirm` is ordered
+/// before the free by the `confirmed` flag and, redundantly, by the registry lock
+/// that `confirm` and the close's removal of the id share.
 #[cfg(all(test, loom))]
 #[allow(unsafe_code)]
 mod loom_model {
@@ -616,8 +883,59 @@ mod loom_model {
         })
     }
 
+    /// The OS's own thread: its last read of the state (through the raw pointer the
+    /// OS holds, not a reference), then the `MIM_CLOSE` the callback records.
+    fn driver(registry: &Shared, id: usize, state: &Probe) -> thread::JoinHandle<()> {
+        struct Held(*const Probe);
+        // SAFETY: the pointer is read only before `confirm`, which is what lets the
+        // state be freed: the model checks that order.
+        unsafe impl Send for Held {}
+        let held = Held(std::ptr::from_ref(state));
+        let registry = Arc::clone(registry);
+        thread::spawn(move || {
+            let held = held;
+            // SAFETY: the state is not freed before this thread's `confirm`.
+            unsafe { (*held.0).read() };
+            // A close that already gave up has forgotten the id: the word comes late
+            // and finds nothing.
+            let _ = registry.confirm(id);
+        })
+    }
+
+    /// Runs the teardown of `closed` (the OS closing the port), after which the
+    /// driver confirms.
+    fn close_at_the_os<'r>(
+        registry: &Shared,
+        id: usize,
+        closed: Closed<'r, Probe>,
+    ) -> (Confirming<'r, Probe>, thread::JoinHandle<()>) {
+        let mut driver_thread = None;
+        let Outcome::Closed(confirming) = closed.teardown(|state| {
+            state.teardown();
+            driver_thread = Some(driver(registry, id, state));
+            true
+        }) else {
+            panic!("the OS let go");
+        };
+        (confirming, driver_thread.expect("the teardown ran"))
+    }
+
+    /// Polls with the time frozen until the driver has confirmed.
+    fn confirmed(mut confirming: Confirming<'_, Probe>) {
+        loop {
+            match confirming.poll(Duration::ZERO) {
+                Confirm::Confirmed => return,
+                Confirm::Waiting(again) => {
+                    confirming = again;
+                    thread::yield_now();
+                }
+                Confirm::TimedOut(_) => unreachable!("the bound is endless"),
+            }
+        }
+    }
+
     /// Polls with the time frozen, so only the count decides.
-    fn wait(mut closing: Closing<Probe>) -> Closed<Probe> {
+    fn wait(mut closing: Closing<'_, Probe>) -> Closed<'_, Probe> {
         loop {
             match closing.poll(Duration::ZERO) {
                 Poll::Quiesced(closed) => return closed,
@@ -644,13 +962,26 @@ mod loom_model {
             let closed = wait(owner.begin_close(Duration::MAX));
             assert!(slot.closing());
             drop(slot);
-            assert!(matches!(
-                closed.teardown(|state| {
+            if callbacks.len() > 1 {
+                // With several callbacks the model is large already: the driver's
+                // word comes from this thread, after the teardown. The driver as
+                // a thread of its own is checked with one callback.
+                let Outcome::Closed(confirming) = closed.teardown(|state| {
                     state.teardown();
                     true
-                }),
-                Outcome::Closed
-            ));
+                }) else {
+                    panic!("the OS let go");
+                };
+                assert!(registry.confirm(id));
+                assert!(matches!(
+                    confirming.poll(Duration::ZERO),
+                    Confirm::Confirmed
+                ));
+            } else {
+                let (confirming, driver) = close_at_the_os(&registry, id, closed);
+                confirmed(confirming);
+                driver.join().expect("driver");
+            }
             for t in threads {
                 t.join().expect("callback");
             }
@@ -682,9 +1013,11 @@ mod loom_model {
             };
             let closed = wait(owner.begin_close(Duration::MAX));
             let mut ran = false;
+            let mut driver_thread = None;
             let outcome = closed.teardown(|state| {
                 ran = true;
                 state.teardown();
+                driver_thread = Some(driver(&registry, id, state));
                 true
             });
             let entered = marker.join().expect("callback").is_some();
@@ -692,7 +1025,15 @@ mod loom_model {
             // marked close leaves the state leaked, never freed.
             assert_eq!(ran, !entered);
             match outcome {
-                Outcome::Closed => assert!(!entered),
+                Outcome::Closed(confirming) => {
+                    assert!(!entered);
+                    confirmed(confirming);
+                    driver_thread
+                        .take()
+                        .expect("the teardown ran")
+                        .join()
+                        .expect("driver");
+                }
                 Outcome::Leaked(leaked) => {
                     assert!(entered);
                     assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -731,12 +1072,13 @@ mod loom_model {
             let leaked = match owner.begin_close(Duration::ZERO).poll(Duration::ZERO) {
                 // The callback had not entered, and now cannot.
                 Poll::Quiesced(closed) => {
+                    // The bound is zero, so the confirmation is looked for once,
+                    // after the driver has sent it.
+                    let (confirming, driver) = close_at_the_os(&registry, id, closed);
+                    driver.join().expect("driver");
                     assert!(matches!(
-                        closed.teardown(|state| {
-                            state.teardown();
-                            true
-                        }),
-                        Outcome::Closed
+                        confirming.poll(Duration::ZERO),
+                        Confirm::Confirmed
                     ));
                     None
                 }
@@ -784,6 +1126,48 @@ mod loom_model {
             };
             assert_eq!(drops.load(Ordering::SeqCst), 0);
             leaked.release();
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    /// A drop looks once, with no wait: whatever the callbacks and the driver are
+    /// doing, the state is freed exactly once, the teardown never overlaps a
+    /// callback's read, and it is freed before the driver's word only never.
+    #[test]
+    fn a_drop_looks_once_and_frees_the_state_exactly_when_it_may() {
+        loom::model(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let registry: Shared = Arc::new(Registry::new());
+            let owner = registry.open(Probe::new(&drops));
+            let id = owner.id();
+            let reader = callback(&registry, id, 0);
+            let mut driver_thread = None;
+            let mut leaked = None;
+            match owner.begin_close(Duration::ZERO).poll(Duration::ZERO) {
+                Poll::Quiesced(closed) => {
+                    let (confirming, driver) = close_at_the_os(&registry, id, closed);
+                    driver_thread = Some(driver);
+                    match confirming.poll(Duration::ZERO) {
+                        Confirm::Confirmed => {}
+                        Confirm::TimedOut(held) => leaked = Some(held),
+                        Confirm::Waiting(_) => unreachable!("a zero bound does not wait"),
+                    }
+                }
+                Poll::TimedOut(held) => leaked = Some(held),
+                Poll::Waiting(_) => unreachable!("a zero bound does not wait"),
+            }
+            reader.join().expect("callback");
+            if let Some(driver) = driver_thread {
+                driver.join().expect("driver");
+            }
+            match leaked {
+                // Looked too early: nothing frees it but the owner's release.
+                Some(leaked) => {
+                    assert_eq!(drops.load(Ordering::SeqCst), 0);
+                    leaked.release();
+                }
+                None => {}
+            }
             assert_eq!(drops.load(Ordering::SeqCst), 1);
         });
     }

@@ -9,11 +9,15 @@
 //! the give-up on a stuck callback) is `lifetime`'s, which has no OS call and
 //! is modelled under `loom`. This file is its edge:
 //!
-//! - dropping the input unregisters it first, so no callback that has not yet
-//!   looked it up finds anything, then waits (bounded) for the callbacks already
-//!   inside to leave; only a `Closed` it gets back from that lets it reset,
-//!   unprepare and close the port, and a callback or close that cannot be
-//!   settled is a `Leaked`, which keeps the port open and the state allocated;
+//! - closing the input marks it closing first, so no callback that has not yet
+//!   looked it up finds anything. [`Input::close`] then waits (bounded by
+//!   `CLOSE_BOUND`) for the callbacks already inside to leave; only a `Closed` it
+//!   gets back from that lets it reset, unprepare and close the port, and it
+//!   then waits (bounded) for the driver's `MIM_CLOSE`, which says the driver
+//!   holds nothing of the state. Dropping the input is the same without a wait: it
+//!   looks once, and a callback still inside or a `MIM_CLOSE` not yet seen is a
+//!   `Leaked`, which keeps the state allocated (and the port open, if the callbacks
+//!   were never settled);
 //! - the callback is not confined to what a `MIDIINPROC` may call. It takes two
 //!   user-mode locks, which are outside that list: the registry's, held only for
 //!   a scan of the open inputs' slots, and the handler's `Mutex` in `dispatch`,
@@ -54,7 +58,7 @@ pub use call::{Event, Input};
 #[cfg(windows)]
 mod call {
 
-    use std::cell::UnsafeCell;
+    use std::cell::{Cell, UnsafeCell};
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -74,7 +78,7 @@ mod call {
     use super::{Short, unpack};
     use crate::clock::Stamps;
     use crate::error::{Error, Operation, check, last_os};
-    use crate::lifetime::{Outcome, Owner, Poll, Registry, Slot};
+    use crate::lifetime::{CLOSE_BOUND, Confirm, Outcome, Owner, Poll, Registry, Slot};
     use crate::ports::InputPort;
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -87,10 +91,31 @@ mod call {
     const BUFFERS: usize = 4;
     const BUFFER_BYTES: usize = 4096;
 
-    /// How long dropping an input waits for callbacks already running to return,
-    /// and how often it looks.
-    const LEAVE_BOUND: Duration = Duration::from_secs(1);
-    const LEAVE_POLL: Duration = Duration::from_millis(1);
+    /// How often [`Input::close`] looks while it waits, each wait bounded by
+    /// `CLOSE_BOUND`.
+    const CLOSE_POLL: Duration = Duration::from_millis(1);
+
+    thread_local! {
+        /// The input whose callback this thread is inside (0 when none): a close of
+        /// that input from here would wait for itself.
+        static INSIDE_CALLBACK_OF: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Marks the thread as inside the callback of the input `id` until dropped.
+    struct InsideCallback;
+
+    impl InsideCallback {
+        fn enter(id: usize) -> Self {
+            INSIDE_CALLBACK_OF.with(|inside| inside.set(id));
+            Self
+        }
+    }
+
+    impl Drop for InsideCallback {
+        fn drop(&mut self) {
+            INSIDE_CALLBACK_OF.with(|inside| inside.set(0));
+        }
+    }
 
     /// What winmm delivered, with its stamp.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,11 +147,11 @@ mod call {
             at: Duration,
         },
         /// The driver closed the port (`MIM_CLOSE`): the device was removed, or
-        /// the driver was stopped. Nothing is delivered after it. Dropping the
-        /// input then makes no call on the handle, which may be reused, and leaks
-        /// its state (the buffers and the handler) for the life of the process,
-        /// because the driver may still hold them: once per unplug of an open port.
-        /// Not sent for the close that dropping the input makes.
+        /// the driver was stopped. Nothing is delivered after it. Closing or
+        /// dropping the input then makes no call on the handle, which may be reused,
+        /// and leaks its state (the buffers and the handler) for the life of the
+        /// process, because the driver may still hold them: once per unplug of an
+        /// open port. Not sent for the close that [`Input::close`] or a drop makes.
         Closed,
     }
 
@@ -195,27 +220,28 @@ mod call {
     static REGISTRY: Registry<Shared> = Registry::new();
 
     /// An open MIDI input, started: winmm's `HMIDIIN`, from `midiInOpen` and
-    /// `midiInStart`. Dropping it returns winmm's buffers and closes the
-    /// port.
+    /// `midiInStart`. [`close`](Self::close) stops it and waits for the driver to
+    /// confirm; dropping it does the same without waiting.
     ///
-    /// A `Input` exists only once its port is open, and the port is closed in
-    /// `Drop` and nowhere else, so every path out of `open` after the port opened
-    /// closes it exactly once.
+    /// A `Input` exists only once its port is open, and the port is closed by
+    /// `close` or `Drop` and nowhere else, so every path out of `open` after the
+    /// port opened closes it exactly once.
     ///
-    /// After the driver closes the port (`Event::Closed`) the drop makes no call on
+    /// After the driver closes the port (`Event::Closed`) the close makes no call on
     /// the handle, which winmm may have reused, and leaks the input's state (the
     /// buffers and the handler) for the life of the process: the driver may still
     /// hold the headers. That costs one state per unplug of an open port.
     ///
-    /// Dropping a `Input` on the handler's own thread (inside the callback) leaks
-    /// the port: the drop waits for the callbacks in flight, the handler's own is
-    /// one of them, so the wait ends at its bound and the port stays open with its
-    /// buffers allocated for the life of the process. Drop it from another thread.
+    /// Closing or dropping a `Input` on the handler's own thread (inside the
+    /// callback) cannot finish: the handler's own call is one of the callbacks the
+    /// close waits for. [`close`](Self::close) returns [`Error::CloseInHandler`];
+    /// a drop leaks the port, which stays open with its buffers allocated for the
+    /// life of the process. Close it from another thread.
     ///
     /// The handler is dropped with the input's state, which can be on winmm's
     /// thread after the `Input` is gone, so it must be fit to run there.
     pub struct Input {
-        /// Taken by `Drop`.
+        /// Taken by `close` or `Drop`.
         owner: Option<Owner<'static, Shared>>,
         handle: HMIDIIN,
         worker: Option<JoinHandle<()>>,
@@ -375,34 +401,72 @@ mod call {
         }
     }
 
-    impl Drop for Input {
-        /// Stops the worker and callbacks, returns the buffers and closes the
-        /// port; leaks the buffers if winmm may still hold them.
-        fn drop(&mut self) {
+    impl Input {
+        /// Resets and closes the port, then waits for the driver's `MIM_CLOSE`: the
+        /// driver saying it holds nothing of the input's buffers. The shape of std's
+        /// `File::sync_all`: an explicit call that blocks for the OS, and tells what
+        /// went wrong.
+        ///
+        /// The wait is bounded, because winmm documents no bound and a driver that
+        /// never answers must not hang the caller: it waits up to two seconds for the
+        /// callbacks already running to return, then, after `midiInClose`, up to two
+        /// seconds for `MIM_CLOSE`. A driver closes its port in milliseconds.
+        ///
+        /// A close that does not end in `Ok` leaves the state allocated for the life
+        /// of the process, because the OS may still reach it: the same leak a drop
+        /// makes when it cannot settle. A close after the driver closed the port
+        /// (`Event::Closed`) makes no call on the handle, which may be reused, leaks
+        /// the state likewise, and is `Ok`: the driver has closed it.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::CloseInHandler`] when called inside the handler (the input is
+        /// then left to a drop, which leaks it); [`Error::HandlerBusy`] when a
+        /// callback has not returned within the bound (the port stays open);
+        /// [`Error::Os`] with `midiInClose`'s code when the close fails, or
+        /// `SetEvent`'s when the worker could not be woken (the port stays open);
+        /// [`Error::CloseNotConfirmed`] when the driver sent no `MIM_CLOSE` within the
+        /// bound.
+        pub fn close(mut self) -> Result<(), Error> {
+            if self
+                .owner
+                .as_ref()
+                .is_some_and(|owner| INSIDE_CALLBACK_OF.with(Cell::get) == owner.id())
+            {
+                return Err(Error::CloseInHandler);
+            }
+            self.shut(CLOSE_BOUND)
+        }
+
+        /// Ends the input: marks it closing, stops the worker, waits up to `bound`
+        /// for the callbacks inside, resets and closes the port, and waits up to
+        /// `bound` for the driver's `MIM_CLOSE`. A zero `bound` never waits: each
+        /// wait is looked at once, and a state not settled by then is leaked.
+        fn shut(&mut self, bound: Duration) -> Result<(), Error> {
             let Some(owner) = self.owner.take() else {
-                return;
+                return Ok(());
             };
             let shared = owner.slot();
             // No callback that looks the id up from here on finds the input.
-            let closing = owner.begin_close(LEAVE_BOUND);
+            let closing = owner.begin_close(bound);
             // `midiInClose` runs only after the worker has ended, because a closed
             // handle may be reused by another port and the worker queues buffers on
             // it. A wake that failed would leave that wait for ever, so the task is
             // detached, the worker is left running and, with the port still open,
             // nothing is freed.
-            if shared.worker.wake().is_err() {
+            if let Err(error) = shared.worker.wake() {
                 // Dropping the join handle detaches the worker.
                 drop(self.worker.take());
                 drop(closing.leak());
-                return;
+                return Err(error);
             }
             if let Some(worker) = self.worker.take() {
                 // The wake above is what ends the worker. An `Err` means it panicked;
                 // either way it no longer touches the handle.
                 let _ = worker.join();
             }
-            // Callbacks that found the input before it was removed finish. This
-            // loop is the only place that reads the clock.
+            // Callbacks that found the input before it was marked finish. This is
+            // the only place that reads the clock.
             let origin = Instant::now();
             let mut closing = closing;
             let closed = loop {
@@ -410,28 +474,69 @@ mod call {
                     Poll::Quiesced(closed) => break closed,
                     Poll::Waiting(again) => {
                         closing = again;
-                        std::thread::sleep(LEAVE_POLL);
+                        std::thread::sleep(CLOSE_POLL);
                     }
                     Poll::TimedOut(leaked) => {
                         // A callback has not left: it may be in the handler, or
                         // winmm may call it again. The port is left open and the
                         // allocation kept.
                         drop(leaked);
-                        return;
+                        return Err(Error::HandlerBusy);
                     }
                 }
             };
+            // The driver's own close (`Event::Closed`) is its confirmation: the
+            // handle is invalid and `teardown` skips the calls.
+            let driver_closed = closed.driver_closed();
+            let mut failed = None;
             // A close winmm did not complete may leave it holding the buffers: the
             // `Leaked` keeps the allocation for ever.
-            if let Outcome::Leaked(leaked) = closed.teardown(|slot| self.teardown(slot)) {
-                drop(leaked);
+            let confirming = match closed.teardown(|slot| self.teardown(slot, &mut failed)) {
+                Outcome::Closed(confirming) => confirming,
+                Outcome::Leaked(leaked) => {
+                    drop(leaked);
+                    return match failed {
+                        Some(error) => Err(error),
+                        None if driver_closed => Ok(()),
+                        None => Err(Error::CloseNotConfirmed),
+                    };
+                }
+            };
+            let origin = Instant::now();
+            let mut confirming = confirming;
+            loop {
+                match confirming.poll(origin.elapsed()) {
+                    Confirm::Confirmed => return Ok(()),
+                    Confirm::Waiting(again) => {
+                        confirming = again;
+                        std::thread::sleep(CLOSE_POLL);
+                    }
+                    Confirm::TimedOut(leaked) => {
+                        // The port is closed but the driver has not said it holds
+                        // nothing of the buffers: the allocation is kept.
+                        drop(leaked);
+                        return Err(Error::CloseNotConfirmed);
+                    }
+                }
             }
         }
     }
 
+    impl Drop for Input {
+        /// Stops the worker and callbacks, returns the buffers and closes the
+        /// port, without waiting: the callbacks and the driver's `MIM_CLOSE` are
+        /// looked at once, and the state is leaked if a callback is still inside or
+        /// the driver has not yet confirmed.
+        fn drop(&mut self) {
+            // The error of a drop has nowhere to go: the leak is its answer.
+            let _ = self.shut(Duration::ZERO);
+        }
+    }
+
     impl Input {
-        /// Resets and closes the port, once no callback is inside.
-        fn teardown(&self, closed: &Slot<Shared>) -> bool {
+        /// Resets and closes the port, once no callback is inside. `midiInClose`'s
+        /// failure is left in `failed`.
+        fn teardown(&self, closed: &Slot<Shared>, failed: &mut Option<Error>) -> bool {
             // `Closed::teardown` skips this closure after a driver `MIM_CLOSE`: the
             // handle is then invalid (Microsoft's `MIM_CLOSE` page) and the state is
             // leaked.
@@ -448,7 +553,14 @@ mod call {
             // A close that succeeded means winmm queues nothing of ours; one that
             // found the port already gone (the device was removed) means the same.
             // Any other result may leave winmm holding the buffers.
-            code == 0 || code == MMSYSERR_INVALHANDLE
+            match check(Operation::MidiInClose, code) {
+                Ok(()) => true,
+                Err(_) if code == MMSYSERR_INVALHANDLE => true,
+                Err(error) => {
+                    *failed = Some(error);
+                    false
+                }
+            }
         }
     }
 
@@ -509,8 +621,14 @@ mod call {
         param2: usize,
     ) {
         let Some(inside) = REGISTRY.enter(instance) else {
+            // The driver's `MIM_CLOSE` for a close that has begun: it holds nothing
+            // of the input from here.
+            if message == MM_MIM_CLOSE {
+                REGISTRY.confirm(instance);
+            }
             return;
         };
+        let _inside_callback = InsideCallback::enter(instance);
         let shared: &Slot<Shared> = &inside;
         // The OS documents the handle as invalid from `MIM_CLOSE` on; recorded
         // before the closing early-out so a close in that window is not lost.

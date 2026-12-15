@@ -7,3 +7,12 @@ max-threads = 1
 [[profile.default.overrides]]
 filter = 'package(tutti-midi-services) and binary(midi_services)'
 test-group = 'midi-services-loopback'
+
+# A loopback pair made or removed by one `tutti-winmm` loopback test moves the others'
+# ports in winmm's list (an open then fails as `PortMoved`), so those run one at a time.
+[test-groups.winmm-loopback]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(tutti-winmm) and binary(winmm) and test(/^loopback::/)'
+test-group = 'winmm-loopback'

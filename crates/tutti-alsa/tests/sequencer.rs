@@ -464,3 +464,38 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
         }
     }
 }
+
+/// A client's name is the one it was opened or renamed with, and a name past 63 bytes is
+/// refused by name instead of being cut.
+#[test]
+fn a_client_name_is_kept_and_a_longer_one_is_refused() {
+    let tag = std::process::id();
+    let name = format!("tutti-alsa-name-{tag}");
+    let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
+    let long = "n".repeat(64);
+    assert!(matches!(
+        client.rename(&long),
+        Err(tutti_alsa::Error::NameTooLong { len: 64, max: 63 })
+    ));
+    assert!(matches!(
+        Client::open(&long, UmpVersion::Midi2),
+        Err(tutti_alsa::Error::NameTooLong { .. })
+    ));
+    let renamed = format!("tutti-alsa-renamed-{tag}");
+    client.rename(&renamed).expect("a rename");
+    let peer = Client::open(&format!("tutti-alsa-looker-{tag}"), UmpVersion::Midi2).expect("peer");
+    let port = client
+        .open_port(
+            "p",
+            PortCaps::READ | PortCaps::SUBS_READ,
+            PortType::MIDI_GENERIC,
+        )
+        .expect("a port");
+    let listing = peer.list_ports();
+    let entry = listing
+        .ports
+        .iter()
+        .find(|entry| entry.address == Address::new(client.id(), port))
+        .expect("the port is listed");
+    assert_eq!(entry.client_name, renamed);
+}

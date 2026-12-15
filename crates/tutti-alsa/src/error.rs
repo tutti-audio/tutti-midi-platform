@@ -7,6 +7,8 @@ pub enum Operation {
     Open,
     /// `snd_seq_client_id`.
     ClientId,
+    /// `snd_seq_set_client_name`.
+    SetClientName,
     /// `snd_seq_set_client_midi_version`.
     SetClientMidiVersion,
     /// `snd_seq_set_client_ump_conversion`.
@@ -76,6 +78,7 @@ impl Operation {
         match self {
             Self::Open => "snd_seq_open",
             Self::ClientId => "snd_seq_client_id",
+            Self::SetClientName => "snd_seq_set_client_name",
             Self::SetClientMidiVersion => "snd_seq_set_client_midi_version",
             Self::SetClientUmpConversion => "snd_seq_set_client_ump_conversion",
             Self::CreateSimplePort => "snd_seq_create_simple_port",
@@ -175,6 +178,14 @@ pub enum Error {
         /// Where the NUL is.
         #[source]
         source: std::ffi::NulError,
+    },
+    /// A client name longer than the sequencer keeps.
+    #[error("ALSA client name of {len} bytes is past the {max} the sequencer keeps")]
+    NameTooLong {
+        /// The name's length in bytes.
+        len: usize,
+        /// The longest name, in bytes.
+        max: usize,
     },
     /// A Function Block number the sequencer does not have: blocks are 0 to 31.
     #[error("Function Block {id} is not a block number (0 to 31)")]

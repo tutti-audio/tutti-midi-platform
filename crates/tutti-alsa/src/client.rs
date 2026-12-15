@@ -20,6 +20,26 @@ pub(crate) fn c_name(name: &str) -> Result<CString, Error> {
     CString::new(name).map_err(|source| Error::NulInName { source })
 }
 
+/// The longest client name in bytes: `snd_seq_client_info_t`'s `name` is 64 bytes with the
+/// NUL, and `snd_seq_set_client_name` copies at most 63.
+pub(crate) const MAX_CLIENT_NAME: usize = 63;
+
+/// A client name as a C string.
+///
+/// # Errors
+///
+/// [`Error::NulInName`] when `name` has a NUL, [`Error::NameTooLong`] when it is longer
+/// than 63 bytes, which alsa-lib would cut.
+pub(crate) fn client_name(name: &str) -> Result<CString, Error> {
+    if name.len() > MAX_CLIENT_NAME {
+        return Err(Error::NameTooLong {
+            len: name.len(),
+            max: MAX_CLIENT_NAME,
+        });
+    }
+    c_name(name)
+}
+
 /// The MIDI protocol a UMP client asks the kernel to deliver (and to convert
 /// to, at the port boundary, from what a source sends).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,7 +85,8 @@ pub struct Client {
 unsafe impl Send for Client {}
 
 impl Client {
-    /// Opens a client in UMP mode with `version`, named `name` to other clients.
+    /// Opens a client in UMP mode with `version`, named `name` to other clients (at
+    /// most 63 bytes, as alsa-lib keeps).
     ///
     /// Two steps:
     /// 1. `snd_seq_open`: an ordinary sequencer client.
@@ -79,7 +100,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The step that failed, with alsa-lib's code.
+    /// [`Error::NameTooLong`] for a name past 63 bytes; else the step that failed, with
+    /// alsa-lib's code.
     pub fn open(name: &str, version: UmpVersion) -> Result<Self, Error> {
         let client = Self::open_plain(name)?;
         client.set_ump_version(version)?;
@@ -141,9 +163,10 @@ impl Client {
             id: ClientId::of(0),
         };
 
-        let cname = c_name(name)?;
+        let cname = client_name(name)?;
         // SAFETY: `client.seq` is open; `cname` outlives the call.
-        unsafe { sys::snd_seq_set_client_name(client.seq, cname.as_ptr()) };
+        let rc = unsafe { sys::snd_seq_set_client_name(client.seq, cname.as_ptr()) };
+        check(rc, Operation::SetClientName)?;
 
         // SAFETY: `client.seq` is open.
         let rc = unsafe { sys::snd_seq_client_id(client.seq) };
@@ -201,12 +224,14 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::NulInName`] when `name` has a NUL.
+    /// [`Error::NulInName`] when `name` has a NUL and [`Error::NameTooLong`] when it is
+    /// longer than 63 bytes, both before anything is renamed; else
+    /// `snd_seq_set_client_name`'s code.
     pub fn rename(&self, name: &str) -> Result<(), Error> {
-        let cname = c_name(name)?;
+        let cname = client_name(name)?;
         // SAFETY: `self.seq` is open; `cname` outlives the call.
-        unsafe { sys::snd_seq_set_client_name(self.seq, cname.as_ptr()) };
-        Ok(())
+        let rc = unsafe { sys::snd_seq_set_client_name(self.seq, cname.as_ptr()) };
+        check(rc, Operation::SetClientName).map(drop)
     }
 
     /// The sequencer handle, for the crate's other modules.
@@ -232,5 +257,22 @@ mod tests {
     fn a_name_with_a_nul_is_refused() {
         assert!(matches!(c_name("a\0b"), Err(Error::NulInName { .. })));
         assert_eq!(c_name("ok").unwrap().to_str(), Ok("ok"));
+    }
+
+    /// A client name keeps up to 63 bytes (the 64-byte field less its NUL) and refuses
+    /// more, by name, counting bytes and not characters.
+    #[test]
+    fn a_client_name_past_63_bytes_is_refused() {
+        assert!(client_name(&"a".repeat(63)).is_ok());
+        assert!(matches!(
+            client_name(&"a".repeat(64)),
+            Err(Error::NameTooLong { len: 64, max: 63 })
+        ));
+        // 32 two-byte characters are 64 bytes.
+        assert!(matches!(
+            client_name(&"é".repeat(32)),
+            Err(Error::NameTooLong { len: 64, .. })
+        ));
+        assert!(matches!(client_name("a\0b"), Err(Error::NulInName { .. })));
     }
 }

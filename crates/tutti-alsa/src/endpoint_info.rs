@@ -78,7 +78,7 @@ fn is_absent(rc: i32) -> bool {
 }
 
 /// What the sequencer records of one UMP Endpoint, as an Endpoint Info Notification (M2-104
-/// §7.1.1) says it, with its Device Identity and Product Instance Id (§7.1.3, §7.1.5) and the
+/// §7.1.2) says it, with its Device Identity and Product Instance Id (§7.1.3, §7.1.5) and the
 /// [`FunctionBlockInfo`] of each of its blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointInfo {
@@ -106,7 +106,7 @@ pub struct EndpointInfo {
 }
 
 /// What the sequencer records of one Function Block (Group Terminal Block), as a Function
-/// Block Info Notification (M2-104 §7.1.7) says it, and its name.
+/// Block Info Notification (M2-104 §7.1.8) says it, and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionBlockInfo {
     /// What the record says of the block, as a Function Block Info

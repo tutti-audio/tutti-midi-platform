@@ -10,17 +10,17 @@ use crate::sys;
 /// it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notification {
-    /// A client opened: its number.
+    /// A client started: its number.
     ClientStart(ClientId),
-    /// A client closed: its number.
+    /// A client exited: its number.
     ClientExit(ClientId),
-    /// A client set its info (its name among it): its number.
+    /// A client's info changed (its name, for one): its number.
     ClientChange(ClientId),
-    /// A port was created.
+    /// A port started: its address.
     PortStart(Address),
-    /// A port was deleted.
+    /// A port exited: its address.
     PortExit(Address),
-    /// A port's info was set, its name or capabilities.
+    /// A port's info changed (its name or capabilities): its address.
     PortChange(Address),
 }
 

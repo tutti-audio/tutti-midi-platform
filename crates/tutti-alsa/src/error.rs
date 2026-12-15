@@ -140,8 +140,8 @@ pub enum Error {
         /// The code it returned: a negative errno, or one of alsa-lib's own.
         code: i32,
     },
-    /// A client, port or queue id from alsa-lib that is no address byte, which
-    /// is what a sequencer address holds.
+    /// A client, port or queue id from alsa-lib that does not fit in a byte, so it cannot
+    /// be part of an `Address`.
     #[error("ALSA {what} {id} is not a sequencer address byte")]
     Address {
         /// What the id names (`"client"`, `"port"`, `"queue"`).
@@ -152,7 +152,8 @@ pub enum Error {
         #[source]
         source: std::num::TryFromIntError,
     },
-    /// A client or port number from alsa-lib past the sequencer's tables.
+    /// A client or port number from alsa-lib that fits in a byte but is outside the
+    /// range [`ClientId`](crate::ClientId) or [`PortId`](crate::PortId) holds.
     #[error("ALSA {what} {id} is outside the sequencer's numbers")]
     Number {
         /// What the number names (`"client"`, `"port"`).
@@ -160,8 +161,8 @@ pub enum Error {
         /// The number alsa-lib gave.
         id: i32,
     },
-    /// A client and port the sequencer lists that no address names: a number
-    /// past its tables.
+    /// A listed client and port of which at least one is outside the range of
+    /// [`ClientId`](crate::ClientId) or [`PortId`](crate::PortId), so no `Address` names them.
     #[error("ALSA lists client {client} port {port}, which is no sequencer address")]
     NotAddress {
         /// The client number alsa-lib gave.

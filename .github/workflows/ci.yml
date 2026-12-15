@@ -54,7 +54,19 @@ jobs:
         with:
           tool: nextest@0.9.145
       - run: cargo clippy -p tutti-core-midi --all-targets --all-features --locked
-      - run: cargo nextest run -p tutti-core-midi --all-features --locked
+      # An app keeps its Core MIDI client for as long as it runs, and the MIDI server stays up while
+      # a client does: it exits about six seconds after its last client and a process that connects
+      # as it exits gets -304. The example holds a client for the whole test run, as an app does.
+      - name: nextest, with a Core MIDI client alive
+        run: |
+          cargo build -p tutti-core-midi --example client --all-features --locked
+          mkfifo client.stdin
+          target/debug/examples/client < client.stdin > client.out &
+          exec 3> client.stdin
+          trap 'exec 3>&-; wait' EXIT
+          for _ in $(seq 60); do grep -q 'client ready' client.out && break; sleep 0.5; done
+          grep -q 'client ready' client.out
+          cargo nextest run -p tutti-core-midi --all-features --locked
       - run: cargo test -p tutti-core-midi --all-features --doc --locked
 
   # winmm and Windows MIDI Services: the tests that need no service or audio endpoint.

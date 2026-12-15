@@ -1,42 +1,14 @@
 //! Sending UMP packets to a port's subscribers, now or at a queue's time.
 
-use std::ptr::NonNull;
 use std::time::Duration;
 
 use crate::client::Client;
 use crate::clock::Queue;
 use crate::error::{Error, Operation, check};
 use crate::ports::PortId;
+use crate::record::Record;
 use crate::sys;
 use tutti_ump::Ump;
-
-/// A `snd_seq_client_pool_t`.
-pub(crate) struct ClientPool(NonNull<sys::snd_seq_client_pool_t>);
-
-impl ClientPool {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let mut ptr: *mut sys::snd_seq_client_pool_t = std::ptr::null_mut();
-        // SAFETY: `ptr` is a valid out-pointer.
-        let rc = unsafe { sys::snd_seq_client_pool_malloc(&mut ptr) };
-        check(rc, Operation::ClientPoolMalloc)?;
-        NonNull::new(ptr)
-            .map(Self)
-            .ok_or(crate::Error::NullPointer {
-                operation: Operation::ClientPoolMalloc,
-            })
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_client_pool_t {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for ClientPool {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` and freed here, once.
-        unsafe { sys::snd_seq_client_pool_free(self.0.as_ptr()) };
-    }
-}
 
 impl Client {
     /// Sends one UMP message to everything subscribed to `port` (see
@@ -137,7 +109,7 @@ impl Client {
     ///
     /// `snd_seq_get_client_pool`'s code.
     pub fn output_free(&self) -> Result<usize, Error> {
-        let pool = ClientPool::new()?;
+        let pool = Record::<sys::snd_seq_client_pool_t>::new()?;
         // SAFETY: `self.raw()` is open and `pool` is a live record.
         let rc = unsafe { sys::snd_seq_get_client_pool(self.raw(), pool.as_ptr()) };
         check(rc, Operation::GetClientPool)?;

@@ -12,8 +12,6 @@ use std::ffi::CStr;
 use std::ffi::CString;
 use std::os::raw::c_char;
 #[cfg(alsa_ump_create)]
-use std::ptr::NonNull;
-
 use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_midi1::sysex::ManufacturerId;
@@ -31,6 +29,7 @@ use crate::client::Client;
 use crate::client::c_name;
 use crate::error::{Error, Operation, check};
 use crate::ports::ClientId;
+use crate::record::Record;
 use crate::sys;
 
 /// Function Blocks a UMP Endpoint has: numbered 0 to 31.
@@ -382,62 +381,6 @@ fn name(ptr: *const c_char) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// A `snd_ump_block_info_t`.
-pub(crate) struct UmpBlockInfo(NonNull<sys::snd_ump_block_info_t>);
-
-impl UmpBlockInfo {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let mut ptr: *mut sys::snd_ump_block_info_t = std::ptr::null_mut();
-        // SAFETY: `ptr` is a valid out-pointer.
-        let rc = unsafe { sys::snd_ump_block_info_malloc(&mut ptr) };
-        check(rc, Operation::UmpBlockInfoMalloc)?;
-        NonNull::new(ptr)
-            .map(Self)
-            .ok_or(crate::Error::NullPointer {
-                operation: Operation::UmpBlockInfoMalloc,
-            })
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut sys::snd_ump_block_info_t {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for UmpBlockInfo {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` and freed here, once.
-        unsafe { sys::snd_ump_block_info_free(self.0.as_ptr()) };
-    }
-}
-
-/// A `snd_ump_endpoint_info_t`.
-pub(crate) struct UmpEndpointInfo(NonNull<sys::snd_ump_endpoint_info_t>);
-
-impl UmpEndpointInfo {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let mut ptr: *mut sys::snd_ump_endpoint_info_t = std::ptr::null_mut();
-        // SAFETY: `ptr` is a valid out-pointer.
-        let rc = unsafe { sys::snd_ump_endpoint_info_malloc(&mut ptr) };
-        check(rc, Operation::UmpEndpointInfoMalloc)?;
-        NonNull::new(ptr)
-            .map(Self)
-            .ok_or(crate::Error::NullPointer {
-                operation: Operation::UmpEndpointInfoMalloc,
-            })
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut sys::snd_ump_endpoint_info_t {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for UmpEndpointInfo {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` and freed here, once.
-        unsafe { sys::snd_ump_endpoint_info_free(self.0.as_ptr()) };
-    }
-}
-
 impl Client {
     /// The UMP Endpoint of `client`, and its blocks; `None` when the sequencer
     /// has none for it: a legacy client, reached through the kernel's
@@ -448,7 +391,7 @@ impl Client {
     /// The code of a query that failed for any other reason than the Endpoint
     /// being absent.
     pub fn endpoint_info(&self, client: ClientId) -> Result<Option<EndpointInfo>, Error> {
-        let info = UmpEndpointInfo::new()?;
+        let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
         let rc = unsafe {
@@ -521,7 +464,7 @@ impl Client {
         client: ClientId,
         id: u32,
     ) -> Result<Option<FunctionBlockInfo>, Error> {
-        let info = UmpBlockInfo::new()?;
+        let info = Record::<sys::snd_ump_block_info_t>::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
         let rc = unsafe {

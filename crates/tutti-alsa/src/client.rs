@@ -9,10 +9,10 @@ use crate::ports::ClientId;
 use crate::sys;
 
 /// `-EAGAIN`: nothing queued yet on a non-blocking client.
-pub(crate) const EAGAIN: i32 = -11;
+pub(crate) const EAGAIN: i32 = -libc::EAGAIN;
 
 /// `-ENOSPC`: the input FIFO of the sequencer overran and events were lost.
-pub(crate) const ENOSPC: i32 = -28;
+pub(crate) const ENOSPC: i32 = -libc::ENOSPC;
 
 /// A name as a C string.
 ///

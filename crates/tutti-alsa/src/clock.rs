@@ -1,12 +1,12 @@
 //! The queue a timestamping port reads its timestamps from, and the clock that says what time
 //! it is now.
 
-use std::ptr::NonNull;
 use std::time::Duration;
 
 use crate::client::Client;
 use crate::error::{Error, Operation, address_byte, check};
 use crate::ports::PortId;
+use crate::record::Record;
 use crate::sys;
 
 /// A queue's real-time clock, read through a status record kept for the
@@ -14,7 +14,7 @@ use crate::sys;
 #[derive(Debug)]
 pub struct Queue {
     pub(crate) queue: u8,
-    status: QueueStatus,
+    status: Record<sys::snd_seq_queue_status_t>,
 }
 
 impl Queue {
@@ -85,7 +85,7 @@ impl Client {
         check(rc, Operation::DrainOutput)?;
         Ok(Queue {
             queue,
-            status: QueueStatus::new()?,
+            status: Record::new()?,
         })
     }
 
@@ -132,43 +132,5 @@ impl Client {
         // validates.
         let rc = unsafe { sys::snd_seq_free_queue(self.raw(), i32::from(queue.queue)) };
         check(rc, Operation::FreeQueue).map(drop)
-    }
-}
-
-/// A `snd_seq_queue_status_t`.
-pub(crate) struct QueueStatus(NonNull<sys::snd_seq_queue_status_t>);
-
-// SAFETY: the record is plain memory alsa-lib fills on a call; it is owned by
-// this value alone and used through `&mut self` or `&self` of its one owner.
-unsafe impl Send for QueueStatus {}
-
-impl std::fmt::Debug for QueueStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QueueStatus").finish_non_exhaustive()
-    }
-}
-
-impl QueueStatus {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let mut ptr: *mut sys::snd_seq_queue_status_t = std::ptr::null_mut();
-        // SAFETY: `ptr` is a valid out-pointer.
-        let rc = unsafe { sys::snd_seq_queue_status_malloc(&mut ptr) };
-        check(rc, Operation::QueueStatusMalloc)?;
-        NonNull::new(ptr)
-            .map(Self)
-            .ok_or(crate::Error::NullPointer {
-                operation: Operation::QueueStatusMalloc,
-            })
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_queue_status_t {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for QueueStatus {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` and freed here, once.
-        unsafe { sys::snd_seq_queue_status_free(self.0.as_ptr()) };
     }
 }

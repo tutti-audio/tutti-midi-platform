@@ -94,6 +94,7 @@ mod legacy;
 mod notification;
 mod output;
 mod ports;
+mod record;
 mod sys;
 #[cfg(alsa_ump_create)]
 mod ump_endpoint;

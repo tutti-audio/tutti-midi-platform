@@ -5,10 +5,10 @@
 use std::ffi::CStr;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::os::raw::c_char;
-use std::ptr::NonNull;
 
 use crate::client::{Client, c_name};
 use crate::error::{Error, Operation, check};
+use crate::record::Record;
 use crate::sys;
 
 /// The sequencer's client table holds 192 clients (the kernel's SNDRV_SEQ_MAX_CLIENTS):
@@ -441,7 +441,7 @@ impl BitAnd for PortType {
 }
 
 /// `-ENOENT`: no client or port after this one, the end of a query.
-const ENOENT: i32 = -2;
+const ENOENT: i32 = -libc::ENOENT;
 
 /// One client the sequencer lists (`snd_seq_query_next_client`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -478,64 +478,6 @@ fn owned(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-/// A `snd_seq_port_info_t`.
-#[derive(Debug)]
-pub(crate) struct PortInfoRecord(NonNull<sys::snd_seq_port_info_t>);
-
-impl PortInfoRecord {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let mut ptr: *mut sys::snd_seq_port_info_t = std::ptr::null_mut();
-        // SAFETY: `ptr` is a valid out-pointer.
-        let rc = unsafe { sys::snd_seq_port_info_malloc(&mut ptr) };
-        check(rc, Operation::PortInfoMalloc)?;
-        NonNull::new(ptr)
-            .map(Self)
-            .ok_or(crate::Error::NullPointer {
-                operation: Operation::PortInfoMalloc,
-            })
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_port_info_t {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for PortInfoRecord {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` and freed here, once.
-        unsafe { sys::snd_seq_port_info_free(self.0.as_ptr()) };
-    }
-}
-
-/// A `snd_seq_client_info_t`.
-#[derive(Debug)]
-pub(crate) struct ClientInfoRecord(NonNull<sys::snd_seq_client_info_t>);
-
-impl ClientInfoRecord {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let mut ptr: *mut sys::snd_seq_client_info_t = std::ptr::null_mut();
-        // SAFETY: `ptr` is a valid out-pointer.
-        let rc = unsafe { sys::snd_seq_client_info_malloc(&mut ptr) };
-        check(rc, Operation::ClientInfoMalloc)?;
-        NonNull::new(ptr)
-            .map(Self)
-            .ok_or(crate::Error::NullPointer {
-                operation: Operation::ClientInfoMalloc,
-            })
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_client_info_t {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for ClientInfoRecord {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `new` and freed here, once.
-        unsafe { sys::snd_seq_client_info_free(self.0.as_ptr()) };
-    }
-}
-
 /// The clients the sequencer lists, from [`Client::clients`]: each one is a
 /// `snd_seq_query_next_client`. An item is an error when a query failed
 /// (the iterator then ends) or answered a number that is no client.
@@ -543,7 +485,7 @@ impl Drop for ClientInfoRecord {
 #[must_use = "iterators are lazy and do nothing unless consumed"]
 pub struct Clients<'a> {
     client: &'a Client,
-    record: ClientInfoRecord,
+    record: Record<sys::snd_seq_client_info_t>,
     ended: bool,
 }
 
@@ -590,7 +532,7 @@ impl std::iter::FusedIterator for Clients<'_> {}
 #[must_use = "iterators are lazy and do nothing unless consumed"]
 pub struct Ports<'a> {
     client: &'a Client,
-    record: PortInfoRecord,
+    record: Record<sys::snd_seq_port_info_t>,
     /// The client's number, for an error naming a port past the tables.
     number: i32,
     ended: bool,
@@ -651,7 +593,7 @@ impl Client {
     /// [`Error::NullPointer`] or the code of the allocation that failed; each query's
     /// failure is an item.
     pub fn clients(&self) -> Result<Clients<'_>, Error> {
-        let record = ClientInfoRecord::new()?;
+        let record = Record::<sys::snd_seq_client_info_t>::new()?;
         // SAFETY: `record` is a live record; the query walks from the client set
         // here, and -1 starts at the first.
         unsafe { sys::snd_seq_client_info_set_client(record.as_ptr(), -1) };
@@ -671,7 +613,7 @@ impl Client {
     /// [`Error::NullPointer`] or the code of the allocation that failed; each query's
     /// failure is an item.
     pub fn ports(&self, client: ClientId) -> Result<Ports<'_>, Error> {
-        let record = PortInfoRecord::new()?;
+        let record = Record::<sys::snd_seq_port_info_t>::new()?;
         let number = i32::from(client.get());
         // SAFETY: `record` is a live record; the query walks from the port set here,
         // and -1 starts at the first.
@@ -813,7 +755,7 @@ impl Client {
         port: PortId,
         edit: impl FnOnce(*mut sys::snd_seq_port_info_t),
     ) -> Result<(), Error> {
-        let info = PortInfoRecord::new()?;
+        let info = Record::<sys::snd_seq_port_info_t>::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record.
         let rc =
             unsafe { sys::snd_seq_get_port_info(self.raw(), i32::from(port.get()), info.as_ptr()) };

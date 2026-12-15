@@ -8,11 +8,12 @@ use tutti_ump::stream::ProductInstanceId;
 
 use crate::client::Client;
 use crate::endpoint_info::{
-    BlockFields, EndpointInfo, IdentityNumbers, UmpBlockInfo, UmpEndpointInfo, block_number,
-    c_name_of, endpoint_flags, protocol_bits, protocol_caps_bits, version_word,
+    BlockFields, EndpointInfo, IdentityNumbers, block_number, c_name_of, endpoint_flags,
+    protocol_bits, protocol_caps_bits, version_word,
 };
 
 use crate::error::{Error, Operation, check};
+use crate::record::Record;
 use crate::sys;
 
 impl Client {
@@ -41,7 +42,7 @@ impl Client {
         endpoint: &EndpointInfo,
         num_groups: GroupsSpanned,
     ) -> Result<(), Error> {
-        let info = UmpEndpointInfo::new()?;
+        let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
         let p = info.as_ptr();
         let cname = c_name_of(endpoint.name.as_deref())?;
         let protocol = protocol_bits(endpoint.protocol)?;
@@ -87,7 +88,7 @@ impl Client {
         };
         check(rc, Operation::CreateUmpEndpoint)?;
         for (fields, id, cname) in &numbered {
-            let info = UmpBlockInfo::new()?;
+            let info = Record::<sys::snd_ump_block_info_t>::new()?;
             let p = info.as_ptr();
             // SAFETY: `info` is a live record; `cname` outlives the call that copies it.
             unsafe {

@@ -184,6 +184,11 @@ mod coremidi {
         /// It sits on the destination because the call takes a destination and no
         /// port. [`flush_all_output`] does the same for every destination.
         ///
+        /// On a GitHub-hosted macOS 26 runner, a message sent through an [`Output`] for
+        /// a time 300 ms ahead to a virtual destination of this process still arrived
+        /// after this call: whether Core MIDI holds such a message for scheduling is its
+        /// own, and the header does not say.
+        ///
         /// # Errors
         ///
         /// [`Error::Os`] when `MIDIFlushOutput` returns a non-zero status.

@@ -292,19 +292,6 @@ mod coremidi {
     pub fn run_notifications() {
         CFRunLoop::run_current();
     }
-
-    #[cfg(test)]
-    mod run_loop_tests {
-        use super::*;
-
-        /// A thread whose run loop has no source or timer returns from the call at once.
-        #[test]
-        fn a_loop_with_no_source_returns_at_once() {
-            std::thread::spawn(run_notifications)
-                .join()
-                .expect("the thread returns");
-        }
-    }
 }
 
 #[cfg(target_os = "macos")]

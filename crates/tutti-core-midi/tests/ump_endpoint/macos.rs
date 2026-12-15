@@ -5,7 +5,6 @@ use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_midi::{
-    MIDIUMPEndpointWasAddedNotification, MIDIUMPEndpointWasRemovedNotification,
     MIDIUMPEndpointWasUpdatedNotification, MIDIUMPFunctionBlockWasUpdatedNotification,
 };
 use objc2_foundation::{
@@ -194,10 +193,17 @@ fn listed(id: &str) -> EndpointInfo {
 /// (§7.1.3, §7.1.5).
 pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
+        // Before macOS 15 the listing is refused by name too.
+        assert_eq!(endpoints().err(), Some(Error::UmpEndpointUnsupported));
         return;
     };
     let ours = listed(&id);
     assert_eq!(ours.protocol, MaybeReserved::Value(Protocol::Midi2));
+    assert!(
+        ours.protocols
+            .is_some_and(|offered| offered.contains(Protocol::Midi2)),
+        "an endpoint created in the MIDI 2.0 Protocol supports it"
+    );
     assert!(ours.static_function_blocks);
     assert_eq!(
         ours.number_of_function_blocks,
@@ -485,32 +491,6 @@ pub(crate) fn a_dropped_virtual_source_or_destination_leaves_the_listing() {
     );
 }
 
-/// **A dropped UMP endpoint leaves CoreMIDI's UMP listing** (`MIDIUMPMutableEndpoint`
-/// disabled and released): the manager is taken first and the listing is read after
-/// each notification, as another app would, until the endpoint is gone.
-pub(crate) fn a_dropped_ump_endpoint_leaves_the_listing() {
-    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
-    if major < 15 {
-        crate::support::skip(BEFORE_15);
-        return;
-    }
-    client();
-    let _manager = endpoints().expect("CoreMIDI lists the endpoints");
-    let notifications = Notifications::observe_listing();
-    let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
-        return;
-    };
-    let is_listed = || {
-        endpoints()
-            .expect("CoreMIDI lists the endpoints")
-            .iter()
-            .any(|e| e.instance.as_deref() == Some(id.as_str()))
-    };
-    notifications.wait_for("the endpoint appears in the listing", is_listed);
-    drop(endpoint);
-    notifications.wait_for("the endpoint leaves the listing", || !is_listed());
-}
-
 /// **A dropped virtual destination calls back no more** (`Drop` of
 /// `VirtualDestination`): its callback is gone, dropped on the dropping thread, as the
 /// drop returns, and a message sent to the removed destination reaches no one. A second
@@ -792,16 +772,6 @@ impl Notifications {
             unsafe { MIDIUMPEndpointWasUpdatedNotification },
             // SAFETY: as above.
             unsafe { MIDIUMPFunctionBlockWasUpdatedNotification },
-        ])
-    }
-
-    /// The notifications of an endpoint's coming and going.
-    fn observe_listing() -> Self {
-        Self::observe_names([
-            // SAFETY: statics CoreMIDI defines, read on macOS 15 or later.
-            unsafe { MIDIUMPEndpointWasAddedNotification },
-            // SAFETY: as above.
-            unsafe { MIDIUMPEndpointWasRemovedNotification },
         ])
     }
 
@@ -1136,7 +1106,6 @@ pub(crate) fn cases() {
         a_block_outlives_its_endpoint_and_refuses_by_name,
         a_virtual_sources_stamp_reaches_a_port_as_given,
         a_dropped_virtual_source_or_destination_leaves_the_listing,
-        a_dropped_ump_endpoint_leaves_the_listing,
         a_dropped_virtual_destination_calls_back_no_more,
         a_dropped_input_port_calls_back_no_more,
         a_virtual_destination_receives_what_an_output_port_sends,

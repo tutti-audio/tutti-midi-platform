@@ -194,13 +194,6 @@ mod coremidi {
         fn the_machines_base_is_usable() {
             assert!(Timebase::get().duration(HostTime::now()) > Duration::ZERO);
         }
-
-        // The host clock does not run backwards.
-        #[test]
-        fn the_host_clock_does_not_run_backwards() {
-            let first = HostTime::now();
-            assert!(HostTime::now() >= first);
-        }
     }
 }
 

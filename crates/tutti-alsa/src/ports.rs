@@ -3,7 +3,7 @@
 //! sequencer's clients and ports.
 
 use std::ffi::CStr;
-use std::ops::BitOr;
+use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::os::raw::c_char;
 use std::ptr::NonNull;
 
@@ -31,19 +31,6 @@ impl ClientId {
         if raw < CLIENTS { Some(Self(raw)) } else { None }
     }
 
-    /// [`new`](Self::new) for a literal.
-    ///
-    /// # Panics
-    ///
-    /// When `new` refuses `raw`.
-    #[must_use]
-    pub const fn of(raw: u8) -> Self {
-        match Self::new(raw) {
-            Some(id) => id,
-            None => panic!("not a sequencer client"),
-        }
-    }
-
     /// From alsa-lib's integer; `None` when it is no client.
     pub(crate) fn from_int(raw: i32) -> Option<Self> {
         Self::new(u8::try_from(raw).ok()?)
@@ -53,6 +40,12 @@ impl ClientId {
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
+    }
+}
+
+impl std::fmt::Display for ClientId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -81,19 +74,6 @@ impl PortId {
         if raw < PORTS { Some(Self(raw)) } else { None }
     }
 
-    /// [`new`](Self::new) for a literal.
-    ///
-    /// # Panics
-    ///
-    /// When `new` refuses `raw`.
-    #[must_use]
-    pub const fn of(raw: u8) -> Self {
-        match Self::new(raw) {
-            Some(id) => id,
-            None => panic!("not a sequencer port"),
-        }
-    }
-
     /// From alsa-lib's integer; `None` when it is no port.
     pub(crate) fn from_int(raw: i32) -> Option<Self> {
         Self::new(u8::try_from(raw).ok()?)
@@ -103,6 +83,12 @@ impl PortId {
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
+    }
+}
+
+impl std::fmt::Display for PortId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -132,22 +118,12 @@ impl Address {
     /// The system client's announce port (`SND_SEQ_CLIENT_SYSTEM`,
     /// `SND_SEQ_PORT_SYSTEM_ANNOUNCE`), which sends an event whenever a client or
     /// port starts, exits or changes.
-    pub const ANNOUNCE: Self = Self::of(0, 1);
+    pub const ANNOUNCE: Self = Self::new(ClientId(0), PortId(1));
 
     /// The port `port` of client `client`.
     #[must_use]
     pub const fn new(client: ClientId, port: PortId) -> Self {
         Self { client, port }
-    }
-
-    /// [`new`](Self::new) for literal numbers.
-    ///
-    /// # Panics
-    ///
-    /// When either number is past the sequencer's tables.
-    #[must_use]
-    pub const fn of(client: u8, port: u8) -> Self {
-        Self::new(ClientId::of(client), PortId::of(port))
     }
 
     /// From alsa-lib's integers; `None` when either is no address.
@@ -173,6 +149,13 @@ impl Address {
 
 /// The address as one number a caller can store: the client in the upper half,
 /// the port in the lower.
+/// The sequencer's own notation, `client:port` (as `aconnect -l` writes it).
+impl std::fmt::Display for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.client, self.port)
+    }
+}
+
 impl From<Address> for u64 {
     fn from(address: Address) -> Self {
         (u64::from(address.client.get()) << 32) | u64::from(address.port.get())
@@ -198,7 +181,8 @@ impl TryFrom<u64> for Address {
 }
 
 /// What a port allows (`SND_SEQ_PORT_CAP_*`), a set of flags.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// `Default` is the empty set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PortCaps(u32);
 
 impl PortCaps {
@@ -235,7 +219,8 @@ impl PortCaps {
     }
 
     /// Whether every capability of `other` is in this set.
-    const fn contains(self, other: Self) -> bool {
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
@@ -263,8 +248,23 @@ impl BitOr for PortCaps {
     }
 }
 
+impl BitOrAssign for PortCaps {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+impl BitAnd for PortCaps {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
 /// What a port is (`SND_SEQ_PORT_TYPE_*`), a set of flags.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// `Default` is the empty set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PortType(u32);
 
 impl PortType {
@@ -311,6 +311,12 @@ impl PortType {
     pub const fn bits(self) -> u32 {
         self.0
     }
+
+    /// Whether every flag of `other` is in this set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
 }
 
 impl BitOr for PortType {
@@ -321,11 +327,25 @@ impl BitOr for PortType {
     }
 }
 
+impl BitOrAssign for PortType {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+impl BitAnd for PortType {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
 /// `-ENOENT`: no client or port after this one, the end of a query.
 const ENOENT: i32 = -2;
 
 /// One client the sequencer lists (`snd_seq_query_next_client`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClientInfo {
     /// The client's number.
     pub id: ClientId,
@@ -334,7 +354,7 @@ pub struct ClientInfo {
 }
 
 /// One port the sequencer lists (`snd_seq_query_next_port`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PortInfo {
     /// The port's address.
     pub address: Address,
@@ -421,6 +441,7 @@ impl Drop for ClientInfoRecord {
 /// `snd_seq_query_next_client`. An item is an error when a query failed
 /// (the iterator then ends) or answered a number that is no client.
 #[derive(Debug)]
+#[must_use = "iterators are lazy and do nothing unless consumed"]
 pub struct Clients<'a> {
     client: &'a Client,
     record: ClientInfoRecord,
@@ -467,6 +488,7 @@ impl std::iter::FusedIterator for Clients<'_> {}
 /// `snd_seq_query_next_port`. An item is an error when a query failed (the iterator then
 /// ends) or answered a port past the sequencer's tables.
 #[derive(Debug)]
+#[must_use = "iterators are lazy and do nothing unless consumed"]
 pub struct Ports<'a> {
     client: &'a Client,
     record: PortInfoRecord,
@@ -676,7 +698,7 @@ mod tests {
         assert_eq!(ClientId::new(192), None);
         assert_eq!(ClientId::new(255), None);
         assert_eq!(ClientId::try_from(192), Err(192));
-        assert_eq!(u8::from(ClientId::of(130)), 130);
+        assert_eq!(u8::from(ClientId::new(130).unwrap()), 130);
         assert_eq!(ClientId::from_int(-1), None);
         assert_eq!(ClientId::from_int(256), None);
     }
@@ -689,7 +711,7 @@ mod tests {
         assert_eq!(PortId::new(254), None);
         assert_eq!(PortId::new(255), None);
         assert_eq!(PortId::try_from(254), Err(254));
-        assert_eq!(u8::from(PortId::of(9)), 9);
+        assert_eq!(u8::from(PortId::new(9).unwrap()), 9);
         assert_eq!(PortId::from_int(-1), None);
     }
 
@@ -697,7 +719,13 @@ mod tests {
     /// nothing otherwise, a negative included.
     #[test]
     fn alsa_integers_are_an_address_only_in_range() {
-        assert_eq!(Address::from_ints(130, 9), Some(Address::of(130, 9)));
+        assert_eq!(
+            Address::from_ints(130, 9),
+            Some(Address::new(
+                ClientId::new(130).unwrap(),
+                PortId::new(9).unwrap()
+            ))
+        );
         assert_eq!(Address::from_ints(-1, 0), None);
         assert_eq!(Address::from_ints(0, 256), None);
         assert_eq!(Address::from_ints(192, 0), None);
@@ -708,10 +736,17 @@ mod tests {
     /// went in, at the ends of both ranges.
     #[test]
     fn a_packed_address_unpacks_to_itself() {
-        assert_eq!(u64::from(Address::of(5, 3)), (5 << 32) | 3);
+        assert_eq!(
+            u64::from(Address::new(
+                ClientId::new(5).unwrap(),
+                PortId::new(3).unwrap()
+            )),
+            (5 << 32) | 3
+        );
         for client in [0, 1, 128, 191] {
             for port in [0, 1, 253] {
-                let address = Address::of(client, port);
+                let address =
+                    Address::new(ClientId::new(client).unwrap(), PortId::new(port).unwrap());
                 assert_eq!(Address::try_from(u64::from(address)), Ok(address));
             }
         }
@@ -766,5 +801,39 @@ mod tests {
         assert!(!PortCaps::from_bits(0).can_read_from());
         // A bit with no name stays and does not change the answer.
         assert!(PortCaps::from_bits(read.bits() | 0x8000).can_read_from());
+    }
+
+    /// An id prints as its number and an address as the sequencer's `client:port`.
+    #[test]
+    fn ids_and_addresses_print_as_the_sequencer_writes_them() {
+        let address = Address::new(ClientId::new(130).unwrap(), PortId::new(9).unwrap());
+        assert_eq!(address.client().to_string(), "130");
+        assert_eq!(address.port().to_string(), "9");
+        assert_eq!(address.to_string(), "130:9");
+        assert_eq!(Address::ANNOUNCE.to_string(), "0:1");
+    }
+
+    #[test]
+    fn flag_sets_combine_intersect_and_test_membership() {
+        let mut caps = PortCaps::default();
+        assert_eq!(caps.bits(), 0);
+        caps |= PortCaps::WRITE;
+        caps |= PortCaps::SUBS_WRITE;
+        assert_eq!(caps, PortCaps::WRITE | PortCaps::SUBS_WRITE);
+        assert!(caps.contains(PortCaps::WRITE));
+        assert!(!caps.contains(PortCaps::READ));
+        assert_eq!(caps & PortCaps::READ, PortCaps::default());
+        assert_eq!(caps & PortCaps::WRITE, PortCaps::WRITE);
+
+        let mut kind = PortType::default();
+        assert_eq!(kind.bits(), 0);
+        kind |= PortType::MIDI_UMP;
+        assert_eq!(kind, PortType::MIDI_UMP);
+        assert!(!kind.contains(PortType::APPLICATION));
+        assert!((kind | PortType::APPLICATION).contains(PortType::APPLICATION));
+        assert_eq!(
+            (kind | PortType::APPLICATION) & PortType::APPLICATION,
+            PortType::APPLICATION
+        );
     }
 }

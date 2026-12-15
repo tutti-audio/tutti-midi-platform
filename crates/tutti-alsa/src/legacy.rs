@@ -15,7 +15,6 @@ use tutti_midi1::{MidiChannel, U7, U14};
 
 use crate::client::{Client, EAGAIN};
 use crate::error::{Error, Operation, check};
-use crate::input::Read;
 use crate::notification::Notification;
 use crate::ports::PortId;
 use crate::sys;
@@ -30,7 +29,8 @@ use tutti_midi1::data_format::system_exclusive;
 ///
 /// `at` is the timestamp the port gave the event ([`Client::set_port_timestamping`](crate::Client::set_port_timestamping)),
 /// as the time since its queue started; `None` when the port is not timestamping.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LegacyEvent {
     /// A channel voice message: `SND_SEQ_EVENT_NOTEON`, `NOTEOFF`, `KEYPRESS`, `CONTROLLER`,
     /// `PGMCHANGE`, `CHANPRESS` or `PITCHBEND`.
@@ -458,21 +458,21 @@ impl Client {
     }
 
     /// Reads one legacy event (`snd_seq_event_input`). The client answers
-    /// [`Read::Empty`] when none is queued.
+    /// `None` when none is queued.
     ///
     /// # Errors
     ///
     /// `snd_seq_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
     /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
     /// lost"; the FIFO is cleared), which [`Error::overrun`] names.
-    pub fn read_legacy_event(&self) -> Result<Read<LegacyEvent>, Error> {
+    pub fn read_legacy_event(&self) -> Result<Option<LegacyEvent>, Error> {
         let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
         // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
         // success alsa-lib points it at a buffer it owns, valid until the
         // next call on this client, and copied by value at once below.
         let rc = unsafe { sys::snd_seq_event_input(self.raw(), &mut ev) };
         if rc == EAGAIN {
-            return Ok(Read::Empty);
+            return Ok(None);
         }
         check(rc, Operation::EventInput)?;
         // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev` (it sets it
@@ -483,7 +483,7 @@ impl Client {
             operation: Operation::EventInput,
         })?;
         // SAFETY: as above.
-        Ok(Read::Event(unsafe { LegacyEvent::from_event(ev) }))
+        Ok(Some(unsafe { LegacyEvent::from_event(ev) }))
     }
 
     /// Sends a channel voice `message` on `channel` to everything subscribed to
@@ -978,7 +978,10 @@ mod tests {
         announce.data[..2].copy_from_slice(&[130, 9]);
         assert_eq!(
             decoded(&announce),
-            LegacyEvent::Notification(Notification::PortStart(crate::Address::of(130, 9)))
+            LegacyEvent::Notification(Notification::PortStart(crate::Address::new(
+                crate::ClientId::new(130).unwrap(),
+                crate::PortId::new(9).unwrap()
+            )))
         );
     }
 }

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tutti_alsa::{
     Address, Client, ClientId, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, PortCaps,
-    PortId, PortInfo, PortType, Read, UmpVersion,
+    PortId, PortInfo, PortType, UmpVersion,
 };
 use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
 use tutti_midi1::control_change::ControllerNumber;
@@ -124,9 +124,9 @@ impl Pair {
     fn next_ump(&self) -> Ump {
         loop {
             match self.ump.read_event().expect("a read") {
-                Read::Event(Event::Ump { ump, .. }) => return ump,
-                Read::Event(_) => {}
-                Read::Empty => assert!(wait_input(&self.ump), "no event reached the UMP client"),
+                Some(Event::Ump { ump, .. }) => return ump,
+                Some(_) => {}
+                None => assert!(wait_input(&self.ump), "no event reached the UMP client"),
             }
         }
     }
@@ -135,9 +135,9 @@ impl Pair {
     fn next_legacy(&self) -> LegacyEvent {
         loop {
             match self.legacy.read_legacy_event().expect("a read") {
-                Read::Event(LegacyEvent::Notification(_) | LegacyEvent::Other) => {}
-                Read::Event(event) => return event,
-                Read::Empty => assert!(
+                Some(LegacyEvent::Notification(_) | LegacyEvent::Other) => {}
+                Some(event) => return event,
+                None => assert!(
                     wait_input(&self.legacy),
                     "no event reached the legacy client"
                 ),
@@ -353,12 +353,12 @@ fn a_ump_packet_of_four_words_arrives_whole() {
         .expect("a send");
     loop {
         match receiver.read_event().expect("a read") {
-            Read::Event(Event::Ump { ump, .. }) => {
+            Some(Event::Ump { ump, .. }) => {
                 assert_eq!(ump.words(), words);
                 break;
             }
-            Read::Event(_) => {}
-            Read::Empty => assert!(wait_input(&receiver), "no event arrived"),
+            Some(_) => {}
+            None => assert!(wait_input(&receiver), "no event arrived"),
         }
     }
 }
@@ -378,11 +378,11 @@ fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
         .expect("a send");
     loop {
         match pair.ump.read_event().expect("a read") {
-            Read::Event(event) => {
+            Some(event) => {
                 assert_eq!(event, Event::Other);
                 break;
             }
-            Read::Empty => assert!(wait_input(&pair.ump), "no event reached the UMP client"),
+            None => assert!(wait_input(&pair.ump), "no event reached the UMP client"),
         }
     }
     pair.ump.set_ump_conversion(true).expect("conversion on");
@@ -480,12 +480,12 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
         .expect("a send");
     loop {
         match device.read_event().expect("a read") {
-            Read::Event(Event::Ump { ump, .. }) => {
+            Some(Event::Ump { ump, .. }) => {
                 assert_eq!(ump.words(), words);
                 break;
             }
-            Read::Event(_) => {}
-            Read::Empty => assert!(wait_input(&device), "no packet reached the Endpoint port"),
+            Some(_) => {}
+            None => assert!(wait_input(&device), "no packet reached the Endpoint port"),
         }
     }
 }
@@ -546,7 +546,11 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
         .map(|found| found.expect("a client"))
         .collect();
     assert!(clients.windows(2).all(|pair| pair[0].id < pair[1].id));
-    assert_eq!(clients[0].id, ClientId::of(0), "the system client is first");
+    assert_eq!(
+        clients[0].id,
+        ClientId::new(0).unwrap(),
+        "the system client is first"
+    );
     assert_eq!(clients[0].name, "System");
     assert!(
         clients
@@ -554,10 +558,13 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
             .any(|found| found.id == client.id() && found.name == name)
     );
 
-    let system = ports_of(&client, ClientId::of(0));
+    let system = ports_of(&client, ClientId::new(0).unwrap());
     assert_eq!(
         system.iter().map(|port| port.address).collect::<Vec<_>>(),
-        [Address::of(0, 0), Address::ANNOUNCE]
+        [
+            Address::new(ClientId::new(0).unwrap(), PortId::new(0).unwrap()),
+            Address::ANNOUNCE
+        ]
     );
     assert_eq!(
         (system[0].name.as_str(), system[1].name.as_str()),
@@ -583,7 +590,7 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
         ]
     );
     let absent = (0..192u8)
-        .map(ClientId::of)
+        .filter_map(ClientId::new)
         .find(|id| clients.iter().all(|found| found.id != *id))
         .expect("a client number nobody holds");
     let mut none = client.ports(absent).expect("the port query");

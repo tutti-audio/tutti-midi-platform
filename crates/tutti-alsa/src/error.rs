@@ -2,6 +2,7 @@
 
 /// An alsa-lib function this crate calls, named in the errors it raises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Operation {
     /// `snd_seq_open`.
     Open,
@@ -131,6 +132,7 @@ impl std::fmt::Display for Operation {
 /// with another sequencer protocol) are not `errno`s and have no OS text.
 /// [`raw_os_error`](Self::raw_os_error) hands back the code either way.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// An alsa-lib call returned a negative code.
     #[error("ALSA {operation} failed: {}", std::io::Error::from_raw_os_error(.code.saturating_neg()))]
@@ -243,6 +245,23 @@ impl Error {
     }
 }
 
+/// alsa-lib's own codes start here, negated (`SND_ERROR_BEGIN`); below it a code is a
+/// negated `errno`.
+const SND_ERROR_BEGIN: i32 = 500_000;
+
+/// A call's `errno` as the OS error it is, so `io::ErrorKind` answers `WouldBlock` and the
+/// like; any other error, and alsa-lib's own codes, are `ErrorKind::Other` carrying this error.
+impl From<Error> for std::io::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Call { code, .. } if code < 0 && code > -SND_ERROR_BEGIN => {
+                Self::from_raw_os_error(-code)
+            }
+            other => Self::other(other),
+        }
+    }
+}
+
 /// The address byte of the client, port or queue `id` that `what` names.
 ///
 /// # Errors
@@ -332,5 +351,26 @@ mod tests {
             address_byte("port", -1).unwrap_err().to_string(),
             "ALSA port -1 is not a sequencer address byte"
         );
+    }
+
+    #[test]
+    fn an_errno_converts_to_the_io_error_of_that_errno() {
+        let error = std::io::Error::from(check(-11, Operation::UmpEventInput).unwrap_err());
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(error.raw_os_error(), Some(11));
+    }
+
+    #[test]
+    fn a_code_that_is_no_errno_converts_to_an_other_error_that_keeps_the_text() {
+        let incompatible = check(-SND_ERROR_INCOMPATIBLE_VERSION, Operation::Open).unwrap_err();
+        let text = incompatible.to_string();
+        let error = std::io::Error::from(incompatible);
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.raw_os_error(), None);
+        assert_eq!(error.to_string(), text);
+
+        let error = std::io::Error::from(Error::NoRealTime);
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(), Error::NoRealTime.to_string());
     }
 }

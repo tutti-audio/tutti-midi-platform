@@ -70,7 +70,7 @@ impl UmpVersion {
 /// It is `Send` and not `Sync`: one thread uses it at a time.
 ///
 /// A client is non-blocking: [`read_event`](Client::read_event) answers
-/// [`Read::Empty`](crate::Read::Empty) when nothing is queued, and a send into a full destination is
+/// `None` when nothing is queued, and a send into a full destination is
 /// refused with `-EAGAIN`. One client per connection, not one per backend, so one
 /// device going quiet stalls no other's reads.
 #[derive(Debug)]
@@ -163,7 +163,7 @@ impl Client {
         // Owned from here: any failure below closes it by `Drop`.
         let mut client = Self {
             seq,
-            id: ClientId::of(0),
+            id: ClientId::new(0).unwrap(),
         };
 
         let cname = client_name(name)?;

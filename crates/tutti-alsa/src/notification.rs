@@ -8,7 +8,8 @@ use crate::sys;
 
 /// An announcement from the system announce port, with the client (and port)
 /// it names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Notification {
     /// A client started: its number.
     ClientStart(ClientId),

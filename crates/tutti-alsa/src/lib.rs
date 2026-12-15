@@ -18,7 +18,7 @@
 //! # Threads
 //!
 //! The sequencer calls back on no thread, and the crate starts none. A `Client` is `Send` and
-//! not `Sync`, and it is non-blocking: `Client::read_event` answers `Read::Empty` when nothing
+//! not `Sync`, and it is non-blocking: `Client::read_event` answers `None` when nothing
 //! is queued, and a caller waits with `poll(2)` on `Client::poll_descriptors`.
 //!
 //! # What is here
@@ -41,7 +41,7 @@
 //! Listing the clients, then reading what a port receives:
 //!
 //! ```no_run
-//! use tutti_alsa::{Client, Event, PortCaps, PortType, Read, UmpVersion};
+//! use tutti_alsa::{Client, Event, PortCaps, PortType, UmpVersion};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::open("example", UmpVersion::Midi2)?;
@@ -56,7 +56,7 @@
 //!     PortType::MIDI_UMP | PortType::APPLICATION,
 //! )?;
 //! println!("listening on port {}", port.get());
-//! while let Read::Event(event) = client.read_event()? {
+//! while let Some(event) = client.read_event()? {
 //!     if let Event::Ump { ump, timestamp } = event {
 //!         println!("{timestamp:?} {ump:?}");
 //!     }
@@ -102,9 +102,37 @@ pub use client::{Client, UmpVersion};
 pub use clock::Queue;
 pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 pub use error::{Error, Operation};
-pub use input::{Event, Read};
+pub use input::Event;
 pub use legacy::LegacyEvent;
 pub use notification::Notification;
 pub use ports::{
     Address, ClientId, ClientInfo, Clients, PortCaps, PortId, PortInfo, PortType, Ports,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send<T: Send>() {}
+    fn send_sync<T: Send + Sync>() {}
+
+    /// `Client` and `Queue` move between threads and are not shared; every value type and
+    /// the error are both.
+    #[test]
+    fn handles_are_send_and_values_are_send_and_sync() {
+        send::<Client>();
+        send::<Queue>();
+        send_sync::<Error>();
+        send_sync::<Operation>();
+        send_sync::<Event>();
+        send_sync::<LegacyEvent>();
+        send_sync::<Notification>();
+        send_sync::<Address>();
+        send_sync::<PortCaps>();
+        send_sync::<PortType>();
+        send_sync::<ClientInfo>();
+        send_sync::<PortInfo>();
+        send_sync::<EndpointInfo>();
+        send_sync::<FunctionBlockInfo>();
+    }
+}

@@ -8,18 +8,10 @@ use crate::notification::Notification;
 use crate::sys;
 use tutti_ump::Ump;
 
-/// What [`Client::read_event`] (or [`Client::read_legacy_event`]) found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Read<E = Event> {
-    /// One event.
-    Event(E),
-    /// Nothing queued (`-EAGAIN`).
-    Empty,
-}
-
 /// One event read from a port, owned: alsa-lib's buffer is valid only until
 /// the next read, so nothing here borrows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Event {
     /// A UMP message.
     Ump {
@@ -63,14 +55,14 @@ impl Event {
 }
 
 impl Client {
-    /// Reads one event. The client answers [`Read::Empty`] when none is queued.
+    /// Reads one event. The client answers `None` when none is queued.
     ///
     /// # Errors
     ///
     /// `snd_seq_ump_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
     /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
     /// lost"; the FIFO is cleared), which [`Error::overrun`] names.
-    pub fn read_event(&self) -> Result<Read, Error> {
+    pub fn read_event(&self) -> Result<Option<Event>, Error> {
         let mut ev: *mut sys::snd_seq_ump_event_t = std::ptr::null_mut();
         // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
         // success alsa-lib points it at a buffer it owns, valid until the
@@ -79,7 +71,7 @@ impl Client {
         // thread calls into it meanwhile.
         let rc = unsafe { sys::snd_seq_ump_event_input(self.raw(), &mut ev) };
         if rc == EAGAIN {
-            return Ok(Read::Empty);
+            return Ok(None);
         }
         check(rc, Operation::UmpEventInput)?;
         // SAFETY: `rc >= 0` means alsa-lib wrote a complete event at `ev` (it sets it
@@ -88,14 +80,14 @@ impl Client {
         let ev = unsafe { ev.as_ref() }.ok_or(Error::NullPointer {
             operation: Operation::UmpEventInput,
         })?;
-        Ok(Read::Event(Event::from_event(ev)))
+        Ok(Some(Event::from_event(ev)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{Address, ClientId};
+    use crate::ports::{Address, ClientId, PortId};
 
     fn event(kind: u8, client: u8, port: u8) -> Event {
         Event::from_event(&sys::snd_seq_ump_event_t {
@@ -110,27 +102,36 @@ mod tests {
     fn an_announcement_names_its_client_and_port() {
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_START, 130, 9),
-            Event::Notification(Notification::ClientStart(ClientId::of(130)))
+            Event::Notification(Notification::ClientStart(ClientId::new(130).unwrap()))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_START, 130, 9),
-            Event::Notification(Notification::PortStart(Address::of(130, 9)))
+            Event::Notification(Notification::PortStart(Address::new(
+                ClientId::new(130).unwrap(),
+                PortId::new(9).unwrap()
+            )))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_EXIT, 4, 1),
-            Event::Notification(Notification::PortExit(Address::of(4, 1)))
+            Event::Notification(Notification::PortExit(Address::new(
+                ClientId::new(4).unwrap(),
+                PortId::new(1).unwrap()
+            )))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_CHANGE, 4, 0),
-            Event::Notification(Notification::ClientChange(ClientId::of(4)))
+            Event::Notification(Notification::ClientChange(ClientId::new(4).unwrap()))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_CLIENT_EXIT, 4, 0),
-            Event::Notification(Notification::ClientExit(ClientId::of(4)))
+            Event::Notification(Notification::ClientExit(ClientId::new(4).unwrap()))
         );
         assert_eq!(
             event(sys::SND_SEQ_EVENT_PORT_CHANGE, 4, 2),
-            Event::Notification(Notification::PortChange(Address::of(4, 2)))
+            Event::Notification(Notification::PortChange(Address::new(
+                ClientId::new(4).unwrap(),
+                PortId::new(2).unwrap()
+            )))
         );
     }
 

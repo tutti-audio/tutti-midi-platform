@@ -3,35 +3,26 @@
 
 use windows_core::HSTRING;
 
-use crate::call::{call, statics};
+use crate::call::{abi, call, statics};
 use crate::endpoint_info::{
-    EndpointInfo, PlatformEndpointInfo, PlatformFunctionBlockInfo, agreed_protocol, endpoint_info,
-    function_block,
+    EndpointInfo, PlatformDeviceIdentity, PlatformEndpointInfo, PlatformFunctionBlockInfo,
+    PlatformGroupTerminalBlock, agreed_protocol, device_identity, endpoint_info, function_block,
+    group_terminal_block, product_instance_id,
 };
 use crate::error::call as call_error;
-use crate::sys::Windows::Devices::Midi2::Diagnostics::{IMidiDiagnosticsStatics, MidiDiagnostics};
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
     IMidiEndpointDeviceInformationStatics, MidiEndpointDeviceInformation,
     MidiEndpointDeviceInformationFilters, MidiEndpointDeviceInformationSortOrder,
 };
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
-    MidiDeclaredEndpointInfo, MidiDeclaredStreamConfiguration, MidiFunctionBlock,
-    MidiFunctionBlockDirection, MidiFunctionBlockRepresentsMidi10Connection,
-    MidiFunctionBlockUIHint, MidiProtocol,
+    MidiDeclaredDeviceIdentity, MidiDeclaredEndpointInfo, MidiDeclaredStreamConfiguration,
+    MidiFunctionBlock, MidiFunctionBlockDirection, MidiFunctionBlockRepresentsMidi10Connection,
+    MidiFunctionBlockUIHint, MidiGroupTerminalBlock, MidiGroupTerminalBlockDirection,
+    MidiGroupTerminalBlockProtocol, MidiProtocol,
 };
 use crate::sys::Windows::Devices::Midi2::MidiGroup;
 use crate::{Error, Operation};
 use windows_collections::IVectorView;
-
-/// Which of the service's two cross-wired diagnostic loopback endpoints an endpoint is: what
-/// is sent to one arrives at the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Loopback {
-    /// `MidiDiagnostics.DiagnosticsLoopbackAEndpointDeviceId`.
-    A,
-    /// `MidiDiagnostics.DiagnosticsLoopbackBEndpointDeviceId`.
-    B,
-}
 
 /// One endpoint the service lists, with what it declares.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,8 +33,6 @@ pub struct Endpoint {
     /// them. It can change at any time (the watcher reports `Notification::Updated`), and it
     /// is empty until the service has received one: see `EndpointInfo::discovery_complete`.
     pub name: String,
-    /// Which diagnostic loopback endpoint it is, if it is one.
-    pub loopback: Option<Loopback>,
     /// What the service declares of it: its Endpoint Info, Function Blocks and agreed
     /// protocol, or why the read failed: the `Error` of the call that did, for example when
     /// the endpoint left while its properties were read. One endpoint's failed read leaves
@@ -51,70 +40,27 @@ pub struct Endpoint {
     pub info: Result<EndpointInfo, Error>,
 }
 
-/// The ids of the two diagnostic loopback endpoints, which tell an endpoint's `loopback`.
-#[derive(Clone, Debug)]
-pub(crate) struct LoopbackIds {
-    a: HSTRING,
-    b: HSTRING,
+/// The endpoint `information` describes.
+pub(crate) fn describe(information: &MidiEndpointDeviceInformation) -> Result<Endpoint, Error> {
+    let id = call!(Operation::EndpointDeviceId, *information, EndpointDeviceId() -> HSTRING)?
+        .to_string_lossy();
+    let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string_lossy();
+    // One endpoint's unreadable properties leave that endpoint's `info` an `Err`, not
+    // the listing, a lookup or the watcher failed.
+    let info = read_endpoint_info(information);
+    Ok(Endpoint { id, name, info })
 }
 
-impl LoopbackIds {
-    /// Reads the two ids from the service's API.
-    pub(crate) fn read() -> Result<Self, Error> {
-        let diagnostics = statics::<MidiDiagnostics, IMidiDiagnosticsStatics>()?;
-        Ok(Self {
-            a: call!(
-                Operation::DiagnosticsLoopbackAEndpointDeviceId,
-                diagnostics,
-                DiagnosticsLoopbackAEndpointDeviceId() -> HSTRING
-            )?,
-            b: call!(
-                Operation::DiagnosticsLoopbackBEndpointDeviceId,
-                diagnostics,
-                DiagnosticsLoopbackBEndpointDeviceId() -> HSTRING
-            )?,
-        })
-    }
-
-    /// The endpoint `information` describes.
-    pub(crate) fn describe(
-        &self,
-        information: &MidiEndpointDeviceInformation,
-    ) -> Result<Endpoint, Error> {
-        let id = call!(Operation::EndpointDeviceId, *information, EndpointDeviceId() -> HSTRING)?
-            .to_string_lossy();
-        let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string_lossy();
-        // Device interface paths compare without regard to case.
-        let is = |loopback: &HSTRING| id.eq_ignore_ascii_case(&loopback.to_string_lossy());
-        let loopback = if is(&self.a) {
-            Some(Loopback::A)
-        } else if is(&self.b) {
-            Some(Loopback::B)
-        } else {
-            None
-        };
-        // One endpoint's unreadable properties leave that endpoint's `info` an `Err`, not
-        // the listing, a resolve or the watcher failed.
-        let info = read_endpoint_info(information);
-        Ok(Endpoint {
-            id,
-            name,
-            loopback,
-            info,
-        })
-    }
-}
-
-/// The endpoints the service lists now: the standard UMP and MIDI 1.0 endpoints and the
-/// diagnostic loopback pair, by endpoint device id.
+/// The endpoints the service lists now that match `filters`, by endpoint device id.
+/// `MidiEndpointDeviceInformationFilters::AllStandardEndpoints` is the usual choice; the
+/// filters combine with `|`.
 ///
 /// # Errors
 ///
 /// `Error::ApiMissing` when the API is not present, `Error::Os` when the list or an
 /// endpoint's id or name cannot be read and `Error::Refused` when the service answers with no
 /// list.
-pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
-    let loopbacks = LoopbackIds::read()?;
+pub fn endpoints(filters: MidiEndpointDeviceInformationFilters) -> Result<Vec<Endpoint>, Error> {
     let information =
         statics::<MidiEndpointDeviceInformation, IMidiEndpointDeviceInformationStatics>()?;
     let list = call!(
@@ -122,8 +68,7 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
         information,
         FindAll3(
             MidiEndpointDeviceInformationSortOrder::EndpointDeviceId,
-            MidiEndpointDeviceInformationFilters::AllStandardEndpoints
-                | MidiEndpointDeviceInformationFilters::DiagnosticLoopback
+            filters
         ) -> Option<IVectorView<MidiEndpointDeviceInformation>>
     )?
     .ok_or(Error::Refused {
@@ -136,9 +81,28 @@ pub fn endpoints() -> Result<Vec<Endpoint>, Error> {
             let endpoint = list
                 .GetAt(index)
                 .map_err(call_error(Operation::VectorViewGetAt))?;
-            loopbacks.describe(&endpoint)
+            describe(&endpoint)
         })
         .collect()
+}
+
+/// The endpoint with the endpoint device id `id`, or `None` when the service has none.
+///
+/// # Errors
+///
+/// `Error::ApiMissing` when the API is not present and `Error::Os` when the lookup, or the
+/// endpoint's id or name, cannot be read.
+pub fn endpoint(id: &str) -> Result<Option<Endpoint>, Error> {
+    let information =
+        statics::<MidiEndpointDeviceInformation, IMidiEndpointDeviceInformationStatics>()?;
+    let id = HSTRING::from(id);
+    call!(
+        Operation::CreateFromEndpointDeviceId,
+        information,
+        CreateFromEndpointDeviceId(abi(&id)) -> Option<MidiEndpointDeviceInformation>
+    )?
+    .map(|found| describe(&found))
+    .transpose()
 }
 
 /// The properties `information` declares.
@@ -194,6 +158,19 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
             SpecificationVersionMinor() -> u8
         )?,
     };
+    let product_instance_id = product_instance_id(
+        &call!(Operation::ProductInstanceId, declared, ProductInstanceId() -> HSTRING)?
+            .to_string_lossy(),
+    );
+    // An endpoint that declares no identity has none: the service answers with no object.
+    let identity = call!(
+        Operation::GetDeclaredDeviceIdentity,
+        *information,
+        GetDeclaredDeviceIdentity() -> Option<MidiDeclaredDeviceIdentity>
+    )?
+    .map(|identity| platform_identity(&identity))
+    .transpose()?
+    .and_then(|identity| device_identity(&identity));
     let list = call!(
         Operation::GetDeclaredFunctionBlocks,
         *information,
@@ -211,6 +188,26 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
             platform_block(&block).map(|block| function_block(&block))
         })
         .collect::<Result<_, _>>()?;
+    // An endpoint with no Group Terminal Blocks, which only USB devices have, may answer with
+    // no list.
+    let group_terminal_blocks = match call!(
+        Operation::GetGroupTerminalBlocks,
+        *information,
+        GetGroupTerminalBlocks() -> Option<IVectorView<MidiGroupTerminalBlock>>
+    )? {
+        Some(list) => {
+            let count = list.Size().map_err(call_error(Operation::VectorViewSize))?;
+            (0..count)
+                .map(|index| {
+                    let block = list
+                        .GetAt(index)
+                        .map_err(call_error(Operation::VectorViewGetAt))?;
+                    platform_terminal_block(&block).map(|block| group_terminal_block(&block))
+                })
+                .collect::<Result<_, _>>()?
+        }
+        None => Vec::new(),
+    };
     let stream = call!(
         Operation::GetDeclaredStreamConfiguration,
         *information,
@@ -226,6 +223,9 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
     Ok(EndpointInfo {
         info: endpoint_info(&info),
         blocks,
+        identity,
+        product_instance_id,
+        group_terminal_blocks,
         protocol,
         discovery_complete,
     })
@@ -261,6 +261,100 @@ fn platform_block(block: &MidiFunctionBlock) -> Result<PlatformFunctionBlockInfo
             Operation::MaxSystemExclusive8Streams,
             *block,
             MaxSystemExclusive8Streams() -> u8
+        )?,
+    })
+}
+
+/// The bytes `read` writes through its length and data parameters (the array a WinRT member
+/// returns), in a `Vec`; the service's allocation is freed.
+fn bytes(
+    operation: Operation,
+    this: *mut core::ffi::c_void,
+    read: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut u8,
+    ) -> windows_core::HRESULT,
+) -> Result<Vec<u8>, Error> {
+    let mut len = 0u32;
+    let mut data: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `this` is a live interface pointer of the vtable `read` came from, and the two
+    // out parameters are live locals of the types the member writes.
+    unsafe { read(this, &raw mut len, &raw mut data) }
+        .ok()
+        .map_err(call_error(operation))?;
+    if data.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: on success the member wrote `len` bytes at `data`, allocated with
+    // `CoTaskMemAlloc`, which the `Array` now owns and frees.
+    let array = unsafe { windows_core::Array::<u8>::from_raw_parts(data, len) };
+    Ok(array.to_vec())
+}
+
+/// The service's numbers of the device identity `identity`.
+fn platform_identity(
+    identity: &MidiDeclaredDeviceIdentity,
+) -> Result<PlatformDeviceIdentity, Error> {
+    let vtable = windows_core::Interface::vtable(identity);
+    let this = windows_core::Interface::as_raw(identity);
+    Ok(PlatformDeviceIdentity {
+        system_exclusive_id: bytes(Operation::SystemExclusiveId, this, vtable.SystemExclusiveId)?,
+        family: [
+            call!(Operation::DeviceFamilyLsb, *identity, DeviceFamilyLsb() -> u8)?,
+            call!(Operation::DeviceFamilyMsb, *identity, DeviceFamilyMsb() -> u8)?,
+        ],
+        model_number: [
+            call!(Operation::DeviceFamilyModelNumberLsb, *identity, DeviceFamilyModelNumberLsb() -> u8)?,
+            call!(Operation::DeviceFamilyModelNumberMsb, *identity, DeviceFamilyModelNumberMsb() -> u8)?,
+        ],
+        software_revision_level: bytes(
+            Operation::SoftwareRevisionLevel,
+            this,
+            vtable.SoftwareRevisionLevel,
+        )?,
+    })
+}
+
+/// The service's numbers of `block`.
+fn platform_terminal_block(
+    block: &MidiGroupTerminalBlock,
+) -> Result<PlatformGroupTerminalBlock, Error> {
+    let first_group = call!(
+        Operation::GroupTerminalBlockFirstGroup,
+        *block,
+        FirstGroup() -> Option<MidiGroup>
+    )?
+    .ok_or(Error::Refused {
+        operation: Operation::GroupTerminalBlockFirstGroup,
+    })?;
+    Ok(PlatformGroupTerminalBlock {
+        number: call!(Operation::GroupTerminalBlockNumber, *block, Number() -> u8)?,
+        name: call!(Operation::GroupTerminalBlockName, *block, Name() -> HSTRING)?
+            .to_string_lossy(),
+        direction: call!(
+            Operation::GroupTerminalBlockDirection,
+            *block,
+            Direction() -> MidiGroupTerminalBlockDirection
+        )?
+        .0,
+        protocol: call!(
+            Operation::GroupTerminalBlockProtocol,
+            *block,
+            Protocol() -> MidiGroupTerminalBlockProtocol
+        )?
+        .0,
+        first_group: call!(Operation::Index, first_group, Index() -> u8)?,
+        group_count: call!(Operation::GroupTerminalBlockGroupCount, *block, GroupCount() -> u8)?,
+        max_input_bandwidth: call!(
+            Operation::MaxDeviceInputBandwidthIn4KBitsPerSecondUnits,
+            *block,
+            MaxDeviceInputBandwidthIn4KBitsPerSecondUnits() -> u16
+        )?,
+        max_output_bandwidth: call!(
+            Operation::MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits,
+            *block,
+            MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits() -> u16
         )?,
     })
 }

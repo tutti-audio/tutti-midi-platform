@@ -8,7 +8,7 @@ use tutti_rt_panic::Fuse;
 use windows_core::{IInspectable, Ref};
 
 use crate::call::{call, statics};
-use crate::ports::{Endpoint, LoopbackIds};
+use crate::ports::{Endpoint, describe};
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
     IMidiEndpointDeviceWatcherStatics, MidiEndpointDeviceInformation,
     MidiEndpointDeviceInformationAddedEventArgs, MidiEndpointDeviceInformationFilters,
@@ -70,7 +70,7 @@ enum Token {
 }
 
 impl EndpointDeviceWatcher {
-    /// Starts reporting changes to the standard endpoints and the diagnostic loopback pair.
+    /// Starts reporting changes to the endpoints that match `filters`.
     /// `on_change` receives each change on a thread the API owns, not the caller's, one at a
     /// time: the watcher raises its events and waits for the handler, which may be a different
     /// thread from one call to the next. Microsoft's rules for the handler:
@@ -97,19 +97,18 @@ impl EndpointDeviceWatcher {
     ///
     /// `Error::ApiMissing` when the API is not present, `Error::Os` when a call fails and
     /// `Error::Refused` when the service creates no watcher.
-    pub fn start<F>(on_change: F) -> Result<Self, Error>
+    pub fn start<F>(
+        filters: MidiEndpointDeviceInformationFilters,
+        on_change: F,
+    ) -> Result<Self, Error>
     where
         F: FnMut(Result<Notification, Error>) + Send + 'static,
     {
-        let loopbacks = LoopbackIds::read()?;
         let statics = statics::<MidiEndpointDeviceWatcher, IMidiEndpointDeviceWatcherStatics>()?;
         let watcher = call!(
             Operation::MidiEndpointDeviceWatcherCreate,
             statics,
-            Create2(
-                MidiEndpointDeviceInformationFilters::AllStandardEndpoints
-                    | MidiEndpointDeviceInformationFilters::DiagnosticLoopback
-            ) -> Option<MidiEndpointDeviceWatcher>
+            Create2(filters) -> Option<MidiEndpointDeviceWatcher>
         )?
         .ok_or(Error::Refused {
             operation: Operation::MidiEndpointDeviceWatcherCreate,
@@ -125,22 +124,18 @@ impl EndpointDeviceWatcher {
             tokens: Vec::new(),
             fuse,
         };
-        this.register(&state, &loopbacks)?;
+        this.register(&state)?;
         call!(Operation::Start, this.watcher, Start())?;
         Ok(this)
     }
 
     /// Registers the five handlers, each recording its token as it succeeds.
-    fn register<F>(
-        &mut self,
-        state: &Arc<HandlerState<F>>,
-        loopbacks: &LoopbackIds,
-    ) -> Result<(), Error>
+    fn register<F>(&mut self, state: &Arc<HandlerState<F>>) -> Result<(), Error>
     where
         F: FnMut(Result<Notification, Error>) + Send + 'static,
     {
         let added = {
-            let (state, loopbacks) = (Arc::clone(state), loopbacks.clone());
+            let state = Arc::clone(state);
             TypedEventHandler::<
                 MidiEndpointDeviceWatcher,
                 MidiEndpointDeviceInformationAddedEventArgs,
@@ -149,7 +144,7 @@ impl EndpointDeviceWatcher {
                     deliver_event(&state, args.as_ref(), |args| {
                         call!(Operation::AddedDevice, *args, AddedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::AddedDevice }))
-                            .and_then(|device| loopbacks.describe(&device))
+                            .and_then(|device| describe(&device))
                             .map(Notification::Added)
                     })
                 },
@@ -188,7 +183,7 @@ impl EndpointDeviceWatcher {
         )?;
         self.tokens.push(Token::Removed(token));
         let updated = {
-            let (state, loopbacks) = (Arc::clone(state), loopbacks.clone());
+            let state = Arc::clone(state);
             TypedEventHandler::<
                 MidiEndpointDeviceWatcher,
                 MidiEndpointDeviceInformationUpdatedEventArgs,
@@ -197,7 +192,7 @@ impl EndpointDeviceWatcher {
                     deliver_event(&state, args.as_ref(), |args| {
                         call!(Operation::UpdatedDevice, *args, UpdatedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::UpdatedDevice }))
-                            .and_then(|device| loopbacks.describe(&device))
+                            .and_then(|device| describe(&device))
                             .map(Notification::Updated)
                     })
                 },

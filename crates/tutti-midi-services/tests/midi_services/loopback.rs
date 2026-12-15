@@ -5,20 +5,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use crate::deadline::Deadline;
+use crate::diagnostic::{Loopback, loopback, loopbacks};
 use tutti_midi_services::{
-    Connection, ConnectionSettings, Endpoint, EndpointDeviceEvent, Error, Loopback, Message,
-    Session, endpoints, ensure_service_available,
+    Connection, ConnectionSettings, EndpointDeviceEvent, Error, Message,
+    MidiEndpointDeviceInformationFilters, Session, endpoint, endpoints,
 };
 use tutti_ump::Ump;
-
-fn loopback(which: Loopback) -> Endpoint {
-    ensure_service_available().expect("the MIDI service is available");
-    endpoints()
-        .expect("the service lists its endpoints")
-        .into_iter()
-        .find(|e| e.loopback == Some(which))
-        .unwrap_or_else(|| panic!("the service lists diagnostic loopback {which:?}"))
-}
 
 /// One message the receiving connection was handed, with its timestamp.
 struct Received {
@@ -346,17 +338,29 @@ fn a_send_on_a_connection_of_a_closed_session_is_refused_as_closed() {
     assert_eq!(sender.send(&ump), Err(Error::Closed));
 }
 
-/// **The service lists both loopback endpoints once, each with a name.**
+/// **The `DiagnosticLoopback` filter lists both loopback endpoints, each with a name, and
+/// `AllStandardEndpoints` lists neither.**
 #[test]
-fn the_service_lists_each_loopback_endpoint_once() {
-    ensure_service_available().expect("the MIDI service is available");
-    let listed = endpoints().expect("the service lists its endpoints");
-    for which in [Loopback::A, Loopback::B] {
-        let found: Vec<&Endpoint> = listed
-            .iter()
-            .filter(|e| e.loopback == Some(which))
-            .collect();
-        assert_eq!(found.len(), 1, "{which:?} in {listed:?}");
-        assert!(!found[0].name.is_empty() && !found[0].id.is_empty());
+fn the_filters_pick_the_loopback_endpoints() {
+    let loopbacks = loopbacks();
+    for endpoint in &loopbacks {
+        assert!(!endpoint.name.is_empty() && !endpoint.id.is_empty());
+    }
+    let standard = endpoints(MidiEndpointDeviceInformationFilters::AllStandardEndpoints)
+        .expect("the service lists its endpoints");
+    for endpoint in &loopbacks {
+        assert!(
+            !standard.iter().any(|e| e.id == endpoint.id),
+            "{endpoint:?} in {standard:?}"
+        );
+    }
+}
+
+/// **A lookup by id finds the endpoint the listing has under that id.**
+#[test]
+fn an_endpoint_is_found_by_its_id() {
+    for listed in loopbacks() {
+        let found = endpoint(&listed.id).expect("the lookup runs");
+        assert_eq!(found, Some(listed));
     }
 }

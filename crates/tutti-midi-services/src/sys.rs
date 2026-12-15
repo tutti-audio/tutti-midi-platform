@@ -2043,97 +2043,6 @@ pub mod Windows {
                         b"Windows.Devices.Midi2.MidiSystemTimerSettings",
                     );
             }
-            pub mod Diagnostics {
-                windows_core::imp::define_winrt_interface!(
-                    IMidiDiagnosticsStatics,
-                    IMidiDiagnosticsStatics_Vtbl,
-                    0x8087b303_0519_c0de_31d1_ee0030001000,
-                    b"Windows.Devices.Midi2.Diagnostics.IMidiDiagnosticsStatics"
-                );
-                #[repr(C)]
-                pub struct IMidiDiagnosticsStatics_Vtbl {
-                    pub base__: windows_core::IInspectable_Vtbl,
-                    pub DiagnosticsLoopbackAEndpointDeviceId:
-                        unsafe extern "system" fn(
-                            *mut core::ffi::c_void,
-                            *mut *mut core::ffi::c_void,
-                        ) -> windows_core::HRESULT,
-                    pub DiagnosticsLoopbackBEndpointDeviceId:
-                        unsafe extern "system" fn(
-                            *mut core::ffi::c_void,
-                            *mut *mut core::ffi::c_void,
-                        ) -> windows_core::HRESULT,
-                    pub PingService: unsafe extern "system" fn(
-                        *mut core::ffi::c_void,
-                        u8,
-                        *mut *mut core::ffi::c_void,
-                    )
-                        -> windows_core::HRESULT,
-                    pub PingService2: unsafe extern "system" fn(
-                        *mut core::ffi::c_void,
-                        u8,
-                        u32,
-                        *mut *mut core::ffi::c_void,
-                    )
-                        -> windows_core::HRESULT,
-                }
-                windows_core::imp::define_winrt_interface!(
-                    IMidiServicePingResponseSummary,
-                    IMidiServicePingResponseSummary_Vtbl,
-                    0x8087b303_0519_c0de_31d1_dd0030003000,
-                    b"Windows.Devices.Midi2.Diagnostics.IMidiServicePingResponseSummary"
-                );
-                #[repr(C)]
-                pub struct IMidiServicePingResponseSummary_Vtbl {
-                    pub base__: windows_core::IInspectable_Vtbl,
-                }
-                pub struct MidiDiagnostics;
-                impl MidiDiagnostics {
-                    fn IMidiDiagnosticsStatics<
-                        R,
-                        F: FnOnce(&IMidiDiagnosticsStatics) -> windows_core::Result<R>,
-                    >(
-                        callback: F,
-                    ) -> windows_core::Result<R> {
-                        static SHARED: windows_core::imp::FactoryCache<
-                            MidiDiagnostics,
-                            IMidiDiagnosticsStatics,
-                        > = windows_core::imp::FactoryCache::new();
-                        SHARED.call(callback)
-                    }
-                }
-                impl windows_core::RuntimeName for MidiDiagnostics {
-                    const NAME: &'static str = "Windows.Devices.Midi2.Diagnostics.MidiDiagnostics";
-                }
-                #[repr(transparent)]
-                #[derive(Clone, Debug, Eq, PartialEq)]
-                pub struct MidiServicePingResponseSummary(windows_core::IUnknown);
-                windows_core::imp::interface_hierarchy!(
-                    MidiServicePingResponseSummary,
-                    windows_core::IUnknown,
-                    windows_core::IInspectable
-                );
-                impl windows_core::RuntimeType for MidiServicePingResponseSummary {
-                    const SIGNATURE: windows_core::imp::ConstBuffer =
-                        windows_core::imp::ConstBuffer::for_class::<
-                            Self,
-                            IMidiServicePingResponseSummary,
-                        >();
-                }
-                unsafe impl windows_core::Interface for MidiServicePingResponseSummary {
-                    type Vtable =
-                        <IMidiServicePingResponseSummary as windows_core::Interface>::Vtable;
-                    const IID: windows_core::GUID =
-                        <IMidiServicePingResponseSummary as windows_core::Interface>::IID;
-                    const INSPECTABLE: bool = true;
-                }
-                impl windows_core::RuntimeName for MidiServicePingResponseSummary {
-                    const NAME: &'static str =
-                        "Windows.Devices.Midi2.Diagnostics.MidiServicePingResponseSummary";
-                }
-                unsafe impl Send for MidiServicePingResponseSummary {}
-                unsafe impl Sync for MidiServicePingResponseSummary {}
-            }
             pub mod Enumeration {
                 windows_core::imp::define_winrt_interface!(
                     IMidi1PortNameTableEntry,
@@ -2154,6 +2063,96 @@ pub mod Windows {
                 #[repr(C)]
                 pub struct IMidiDeclaredDeviceIdentity_Vtbl {
                     pub base__: windows_core::IInspectable_Vtbl,
+                    pub IsReadOnly: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut bool,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SystemExclusiveId: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut u32,
+                        *mut *mut u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetSystemExclusiveId: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        u8,
+                        u8,
+                        u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub DeviceFamilyLsb: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub DeviceFamilyMsb: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetDeviceFamily: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        u8,
+                        u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub DeviceFamilyModelNumberLsb:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut u8,
+                        ) -> windows_core::HRESULT,
+                    pub DeviceFamilyModelNumberMsb:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut u8,
+                        ) -> windows_core::HRESULT,
+                    pub SetDeviceFamilyModelNumber:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            u8,
+                            u8,
+                        ) -> windows_core::HRESULT,
+                    pub SoftwareRevisionLevel: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut u32,
+                        *mut *mut u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub SetSoftwareRevisionLevel:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            u8,
+                            u8,
+                            u8,
+                            u8,
+                        ) -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    IMidiDeclaredDeviceIdentityFactory,
+                    IMidiDeclaredDeviceIdentityFactory_Vtbl,
+                    0x8087b303_0519_c0de_31d1_ff0040011000,
+                    b"Windows.Devices.Midi2.Enumeration.IMidiDeclaredDeviceIdentityFactory"
+                );
+                #[repr(C)]
+                pub struct IMidiDeclaredDeviceIdentityFactory_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub CreateInstance: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        u8,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
                 }
                 windows_core::imp::define_winrt_interface!(
                     IMidiDeclaredEndpointInfo,
@@ -2940,6 +2939,97 @@ pub mod Windows {
                 #[repr(C)]
                 pub struct IMidiGroupTerminalBlock_Vtbl {
                     pub base__: windows_core::IInspectable_Vtbl,
+                    pub Number: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub Name: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub Direction: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut MidiGroupTerminalBlockDirection,
+                    )
+                        -> windows_core::HRESULT,
+                    pub Protocol: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut MidiGroupTerminalBlockProtocol,
+                    )
+                        -> windows_core::HRESULT,
+                    pub FirstGroup: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub GroupCount: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut u8,
+                    )
+                        -> windows_core::HRESULT,
+                    pub IncludesGroup: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut core::ffi::c_void,
+                        *mut bool,
+                    )
+                        -> windows_core::HRESULT,
+                    pub MaxDeviceInputBandwidthIn4KBitsPerSecondUnits:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut u16,
+                        ) -> windows_core::HRESULT,
+                    pub MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut u16,
+                        ) -> windows_core::HRESULT,
+                    pub CalculatedMaxDeviceInputBandwidthBitsPerSecond:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut u32,
+                        ) -> windows_core::HRESULT,
+                    pub CalculatedMaxDeviceOutputBandwidthBitsPerSecond:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut u32,
+                        ) -> windows_core::HRESULT,
+                    pub AsEquivalentFunctionBlock:
+                        unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        ) -> windows_core::HRESULT,
+                }
+                windows_core::imp::define_winrt_interface!(
+                    IMidiGroupTerminalBlockStatics,
+                    IMidiGroupTerminalBlockStatics_Vtbl,
+                    0x8087b303_0519_c0de_31d1_ee0040010000,
+                    b"Windows.Devices.Midi2.Enumeration.IMidiGroupTerminalBlockStatics"
+                );
+                #[repr(C)]
+                pub struct IMidiGroupTerminalBlockStatics_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub ShortLabel: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub ShortLabelPlural: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub LongLabel: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                    pub LongLabelPlural: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
                 }
                 windows_core::imp::define_winrt_interface!(
                     IMidiParentDeviceInformation,
@@ -3006,6 +3096,68 @@ pub mod Windows {
                     windows_core::IUnknown,
                     windows_core::IInspectable
                 );
+                impl MidiDeclaredDeviceIdentity {
+                    pub fn new() -> windows_core::Result<Self> {
+                        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+                    }
+                    fn IActivationFactory<
+                        R,
+                        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            MidiDeclaredDeviceIdentity,
+                            windows_core::imp::IGenericFactory,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                    pub fn CreateInstance(
+                        sysexidbyte1: u8,
+                        sysexidbyte2: u8,
+                        sysexidbyte3: u8,
+                        devicefamilylsb: u8,
+                        devicefamilymsb: u8,
+                        devicefamilymodelnumberlsb: u8,
+                        devicefamilymodelnumbermsb: u8,
+                        softwarerevisionlevelbyte1: u8,
+                        softwarerevisionlevelbyte2: u8,
+                        softwarerevisionlevelbyte3: u8,
+                        softwarerevisionlevelbyte4: u8,
+                    ) -> windows_core::Result<Self> {
+                        Self::IMidiDeclaredDeviceIdentityFactory(|this| unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(this).CreateInstance)(
+                                windows_core::Interface::as_raw(this),
+                                sysexidbyte1,
+                                sysexidbyte2,
+                                sysexidbyte3,
+                                devicefamilylsb,
+                                devicefamilymsb,
+                                devicefamilymodelnumberlsb,
+                                devicefamilymodelnumbermsb,
+                                softwarerevisionlevelbyte1,
+                                softwarerevisionlevelbyte2,
+                                softwarerevisionlevelbyte3,
+                                softwarerevisionlevelbyte4,
+                                &mut result__,
+                            )
+                            .and_then(|| windows_core::imp::from_abi(result__))
+                        })
+                    }
+                    fn IMidiDeclaredDeviceIdentityFactory<
+                        R,
+                        F: FnOnce(&IMidiDeclaredDeviceIdentityFactory) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            MidiDeclaredDeviceIdentity,
+                            IMidiDeclaredDeviceIdentityFactory,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
                 impl windows_core::RuntimeType for MidiDeclaredDeviceIdentity {
                     const SIGNATURE: windows_core::imp::ConstBuffer =
                         windows_core::imp::ConstBuffer::for_class::<
@@ -3818,6 +3970,37 @@ pub mod Windows {
                     windows_core::IUnknown,
                     windows_core::IInspectable
                 );
+                windows_core::imp::required_hierarchy!(
+                    MidiGroupTerminalBlock,
+                    super::super::super::Foundation::IStringable
+                );
+                impl MidiGroupTerminalBlock {
+                    pub fn ToString(&self) -> windows_core::Result<windows_core::HSTRING> {
+                        let this = &windows_core::Interface::cast::<
+                            super::super::super::Foundation::IStringable,
+                        >(self)?;
+                        unsafe {
+                            let mut result__ = core::mem::zeroed();
+                            (windows_core::Interface::vtable(this).ToString)(
+                                windows_core::Interface::as_raw(this),
+                                &mut result__,
+                            )
+                            .map(|| core::mem::transmute(result__))
+                        }
+                    }
+                    fn IMidiGroupTerminalBlockStatics<
+                        R,
+                        F: FnOnce(&IMidiGroupTerminalBlockStatics) -> windows_core::Result<R>,
+                    >(
+                        callback: F,
+                    ) -> windows_core::Result<R> {
+                        static SHARED: windows_core::imp::FactoryCache<
+                            MidiGroupTerminalBlock,
+                            IMidiGroupTerminalBlockStatics,
+                        > = windows_core::imp::FactoryCache::new();
+                        SHARED.call(callback)
+                    }
+                }
                 impl windows_core::RuntimeType for MidiGroupTerminalBlock {
                     const SIGNATURE: windows_core::imp::ConstBuffer =
                         windows_core::imp::ConstBuffer::for_class::<Self, IMidiGroupTerminalBlock>(
@@ -3835,6 +4018,46 @@ pub mod Windows {
                 }
                 unsafe impl Send for MidiGroupTerminalBlock {}
                 unsafe impl Sync for MidiGroupTerminalBlock {}
+                #[repr(transparent)]
+                #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+                pub struct MidiGroupTerminalBlockDirection(pub i32);
+                impl MidiGroupTerminalBlockDirection {
+                    pub const Bidirectional: Self = Self(0);
+                    pub const BlockInput: Self = Self(1);
+                    pub const BlockOutput: Self = Self(2);
+                }
+                impl windows_core::imp::TypeKind for MidiGroupTerminalBlockDirection {
+                    type TypeKind = windows_core::imp::CopyType;
+                }
+                impl windows_core::RuntimeType for MidiGroupTerminalBlockDirection {
+                    const SIGNATURE : windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice (b"enum(Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockDirection;i4)") ;
+                    const NAME: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::from_slice(
+                            b"Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockDirection",
+                        );
+                }
+                #[repr(transparent)]
+                #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+                pub struct MidiGroupTerminalBlockProtocol(pub i32);
+                impl MidiGroupTerminalBlockProtocol {
+                    pub const Unknown: Self = Self(0);
+                    pub const Midi1Message64: Self = Self(1);
+                    pub const Midi1Message64WithJitterReduction: Self = Self(2);
+                    pub const Midi1Message128: Self = Self(3);
+                    pub const Midi1Message128WithJitterReduction: Self = Self(4);
+                    pub const Midi2: Self = Self(17);
+                    pub const Midi2WithJitterReduction: Self = Self(18);
+                }
+                impl windows_core::imp::TypeKind for MidiGroupTerminalBlockProtocol {
+                    type TypeKind = windows_core::imp::CopyType;
+                }
+                impl windows_core::RuntimeType for MidiGroupTerminalBlockProtocol {
+                    const SIGNATURE : windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice (b"enum(Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockProtocol;i4)") ;
+                    const NAME: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::from_slice(
+                            b"Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockProtocol",
+                        );
+                }
                 #[repr(transparent)]
                 #[derive(Clone, Debug, Eq, PartialEq)]
                 pub struct MidiParentDeviceInformation(windows_core::IUnknown);

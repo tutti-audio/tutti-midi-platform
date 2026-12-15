@@ -14,26 +14,136 @@ use windows_sys::Win32::Devices::Properties::{
     DEVPKEY_Device_FriendlyName, DEVPKEY_Device_InstanceId, DEVPROP_TYPE_STRING,
 };
 use windows_sys::Win32::Media::Audio::{
-    MIDIINCAPSW, MIDIOUTCAPSW, midiInGetDevCapsW, midiInGetNumDevs, midiInMessage,
+    MIDICAPS_CACHE, MIDICAPS_LRVOLUME, MIDICAPS_STREAM, MIDICAPS_VOLUME, MIDIINCAPS2W, MIDIINCAPSW,
+    MIDIOUTCAPS2W, MIDIOUTCAPSW, MOD_FMSYNTH, MOD_MAPPER, MOD_MIDIPORT, MOD_SQSYNTH, MOD_SWSYNTH,
+    MOD_SYNTH, MOD_WAVETABLE, midiInGetDevCapsW, midiInGetNumDevs, midiInMessage,
     midiOutGetDevCapsW, midiOutGetNumDevs, midiOutMessage,
 };
 use windows_sys::Win32::Media::Multimedia::{
     DRV_QUERYDEVICEINTERFACE, DRV_QUERYDEVICEINTERFACESIZE,
 };
+use windows_sys::core::GUID;
 
 use crate::error::{Error, Operation, check};
 use crate::input::Input;
 use crate::output::Output;
 
-/// What a driver reports of one port.
+/// What a driver reports of one port: the fields of `MIDIINCAPS2W` for an
+/// input and `MIDIOUTCAPS2W` for an output.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Caps {
     /// The manufacturer id (`wMid`).
     pub manufacturer: u16,
     /// The product id (`wPid`).
     pub product: u16,
+    /// The driver's version (`vDriverVersion`): the high-order byte is the major
+    /// version and the low-order byte the minor version.
+    pub driver_version: u32,
     /// The product name (`szPname`), which winmm cuts to 31 characters.
     pub name: String,
+    /// The kind of device (`wTechnology`); `None` on an input, whose caps
+    /// have no such field.
+    pub technology: Option<Technology>,
+    /// The number of voices a synthesizer supports (`wVoices`), which is 0 on a
+    /// port that is not one; `None` on an input.
+    pub voices: Option<u16>,
+    /// The number of notes a synthesizer plays at once (`wNotes`); `None` on an
+    /// input.
+    pub notes: Option<u16>,
+    /// The channels the device answers to (`wChannelMask`): bit `n` is channel
+    /// `n` (0 to 15); `None` on an input.
+    pub channel_mask: Option<u16>,
+    /// What the driver supports (`dwSupport`).
+    pub support: Support,
+    /// The manufacturer's GUID (`ManufacturerGuid`), in the order of
+    /// `GUID::from_u128`.
+    pub manufacturer_guid: u128,
+    /// The product's GUID (`ProductGuid`), in the order of `GUID::from_u128`.
+    pub product_guid: u128,
+    /// The name's GUID (`NameGuid`), in the order of `GUID::from_u128`.
+    pub name_guid: u128,
+}
+
+/// The kind of an output device (`wTechnology`), with the names of the `MOD_*`
+/// constants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Technology {
+    /// `MOD_MIDIPORT`: a MIDI hardware port.
+    MidiPort,
+    /// `MOD_SYNTH`: a synthesizer.
+    Synth,
+    /// `MOD_SQSYNTH`: a square wave synthesizer.
+    SquareSynth,
+    /// `MOD_FMSYNTH`: an FM synthesizer.
+    FmSynth,
+    /// `MOD_MAPPER`: the Microsoft MIDI mapper.
+    Mapper,
+    /// `MOD_WAVETABLE`: a hardware wavetable synthesizer.
+    Wavetable,
+    /// `MOD_SWSYNTH`: a software synthesizer.
+    SwSynth,
+    /// A value the header defines no name for.
+    Other(u16),
+}
+
+impl From<u16> for Technology {
+    fn from(raw: u16) -> Self {
+        match u32::from(raw) {
+            MOD_MIDIPORT => Self::MidiPort,
+            MOD_SYNTH => Self::Synth,
+            MOD_SQSYNTH => Self::SquareSynth,
+            MOD_FMSYNTH => Self::FmSynth,
+            MOD_MAPPER => Self::Mapper,
+            MOD_WAVETABLE => Self::Wavetable,
+            MOD_SWSYNTH => Self::SwSynth,
+            _ => Self::Other(raw),
+        }
+    }
+}
+
+/// What a driver supports (`dwSupport`): the `MIDICAPS_*` flags, with their
+/// names. An input's `dwSupport` is reserved, so its value is whatever the driver
+/// wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Support(u32);
+
+impl Support {
+    /// `MIDICAPS_VOLUME`: the device supports volume control.
+    pub const VOLUME: Self = Self(MIDICAPS_VOLUME);
+    /// `MIDICAPS_LRVOLUME`: the device supports separate left and right volume
+    /// control.
+    pub const LRVOLUME: Self = Self(MIDICAPS_LRVOLUME);
+    /// `MIDICAPS_CACHE`: the device supports patch caching.
+    pub const CACHE: Self = Self(MIDICAPS_CACHE);
+    /// `MIDICAPS_STREAM`: the driver supports `midiStreamOut` directly.
+    pub const STREAM: Self = Self(MIDICAPS_STREAM);
+
+    /// The flags as `dwSupport` holds them.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether every flag of `other` is set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl From<u32> for Support {
+    fn from(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+/// The `u128` of `GUID::from_u128` for `guid`.
+fn guid_bits(guid: GUID) -> u128 {
+    (u128::from(guid.data1) << 96)
+        | (u128::from(guid.data2) << 80)
+        | (u128::from(guid.data3) << 64)
+        | u128::from(u64::from_be_bytes(guid.data4))
 }
 
 /// What the driver reports of input position `index`.
@@ -42,23 +152,32 @@ pub struct Caps {
 ///
 /// `BadDeviceId` when the position is past the list, or the driver's own refusal.
 fn input_caps(index: u32) -> Result<Caps, Error> {
-    let mut caps = MIDIINCAPSW::default();
-    // SAFETY: `caps` is a live, writable `MIDIINCAPSW` and the size passed is
+    let mut caps = MIDIINCAPS2W::default();
+    // SAFETY: `caps` is a live, writable `MIDIINCAPS2W` and the size passed is
     // its size, so winmm writes within it.
     let code = unsafe {
         midiInGetDevCapsW(
             index as usize,
-            &raw mut caps,
-            size_of::<MIDIINCAPSW>() as u32,
+            (&raw mut caps).cast::<MIDIINCAPSW>(),
+            size_of::<MIDIINCAPS2W>() as u32,
         )
     };
     check(Operation::MidiInGetDevCaps, code)?;
     // The struct is packed: read each field by value, never by reference.
-    let (manufacturer, product, name) = (caps.wMid, caps.wPid, caps.szPname);
+    let name = caps.szPname;
     Ok(Caps {
-        manufacturer,
-        product,
+        manufacturer: caps.wMid,
+        product: caps.wPid,
+        driver_version: caps.vDriverVersion,
         name: name_of(&name),
+        technology: None,
+        voices: None,
+        notes: None,
+        channel_mask: None,
+        support: Support(caps.dwSupport),
+        manufacturer_guid: guid_bits(caps.ManufacturerGuid),
+        product_guid: guid_bits(caps.ProductGuid),
+        name_guid: guid_bits(caps.NameGuid),
     })
 }
 
@@ -68,22 +187,31 @@ fn input_caps(index: u32) -> Result<Caps, Error> {
 ///
 /// `BadDeviceId` when the position is past the list, or the driver's own refusal.
 fn output_caps(index: u32) -> Result<Caps, Error> {
-    let mut caps = MIDIOUTCAPSW::default();
-    // SAFETY: `caps` is a live, writable `MIDIOUTCAPSW` and the size passed is
+    let mut caps = MIDIOUTCAPS2W::default();
+    // SAFETY: `caps` is a live, writable `MIDIOUTCAPS2W` and the size passed is
     // its size, so winmm writes within it.
     let code = unsafe {
         midiOutGetDevCapsW(
             index as usize,
-            &raw mut caps,
-            size_of::<MIDIOUTCAPSW>() as u32,
+            (&raw mut caps).cast::<MIDIOUTCAPSW>(),
+            size_of::<MIDIOUTCAPS2W>() as u32,
         )
     };
     check(Operation::MidiOutGetDevCaps, code)?;
-    let (manufacturer, product, name) = (caps.wMid, caps.wPid, caps.szPname);
+    let name = caps.szPname;
     Ok(Caps {
-        manufacturer,
-        product,
+        manufacturer: caps.wMid,
+        product: caps.wPid,
+        driver_version: caps.vDriverVersion,
         name: name_of(&name),
+        technology: Some(Technology::from(caps.wTechnology)),
+        voices: Some(caps.wVoices),
+        notes: Some(caps.wNotes),
+        channel_mask: Some(caps.wChannelMask),
+        support: Support(caps.dwSupport),
+        manufacturer_guid: guid_bits(caps.ManufacturerGuid),
+        product_guid: guid_bits(caps.ProductGuid),
+        name_guid: guid_bits(caps.NameGuid),
     })
 }
 
@@ -452,10 +580,44 @@ mod tests {
             caps: Caps {
                 manufacturer: 1,
                 product: 2,
+                driver_version: 0,
                 name: name.to_string(),
+                technology: None,
+                voices: None,
+                notes: None,
+                channel_mask: None,
+                support: Support::default(),
+                manufacturer_guid: 0,
+                product_guid: 0,
+                name_guid: 0,
             },
             interface: interface.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn a_guid_reads_as_the_u128_it_is_built_from() {
+        let bits = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef_u128;
+        assert_eq!(guid_bits(GUID::from_u128(bits)), bits);
+    }
+
+    #[test]
+    fn a_technology_has_the_name_of_its_constant() {
+        assert_eq!(Technology::from(MOD_MIDIPORT as u16), Technology::MidiPort);
+        assert_eq!(
+            Technology::from(MOD_SQSYNTH as u16),
+            Technology::SquareSynth
+        );
+        assert_eq!(Technology::from(MOD_SWSYNTH as u16), Technology::SwSynth);
+        assert_eq!(Technology::from(99), Technology::Other(99));
+    }
+
+    #[test]
+    fn support_holds_the_flags_it_is_given() {
+        let both = Support::from(MIDICAPS_VOLUME | MIDICAPS_STREAM);
+        assert!(both.contains(Support::VOLUME) && both.contains(Support::STREAM));
+        assert!(!both.contains(Support::CACHE));
+        assert_eq!(both.bits(), 9);
     }
 
     #[test]

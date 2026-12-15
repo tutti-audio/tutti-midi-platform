@@ -30,8 +30,9 @@
 //!
 //! - `ensure_service_available` starts the MIDI service if it is stopped and says whether it
 //!   is running.
-//! - `endpoints` lists the endpoints the service reports, as `Endpoint`s with what each
-//!   declares (`EndpointInfo` and `FunctionBlockInfo`).
+//! - `endpoints` lists the endpoints the service reports that match
+//!   `MidiEndpointDeviceInformationFilters`, and `endpoint` looks one up by its id, as
+//!   `Endpoint`s with what each declares (`EndpointInfo` and `FunctionBlockInfo`).
 //! - `Session` is the app's session with the service. `Session::connect` opens a
 //!   `Connection` to an endpoint, which sends and receives UMP.
 //! - `EndpointDeviceWatcher` reports the endpoints added, removed and updated as
@@ -45,12 +46,15 @@
 //! ```no_run
 //! # #[cfg(windows)]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! use tutti_midi_services::{Session, endpoints, ensure_service_available};
+//! use tutti_midi_services::{
+//!     MidiEndpointDeviceInformationFilters, Session, endpoints, ensure_service_available,
+//! };
 //! use tutti_ump::Ump;
 //!
 //! ensure_service_available()?;
 //! let session = Session::create("example")?;
-//! let Some(endpoint) = endpoints()?.into_iter().next() else {
+//! let filters = MidiEndpointDeviceInformationFilters::AllStandardEndpoints;
+//! let Some(endpoint) = endpoints(filters)?.into_iter().next() else {
 //!     return Ok(());
 //! };
 //! let connection = session.connect(&endpoint.id, |message| println!("{message:?}"))?;
@@ -133,7 +137,10 @@ pub use client::{ConnectionBuilder, Session, ensure_service_available};
 #[cfg(windows)]
 pub use clock::TimestampFrequency;
 #[cfg(windows)]
-pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
+pub use endpoint_info::{
+    EndpointInfo, FunctionBlockInfo, GroupTerminalBlock, GroupTerminalBlockDirection,
+    GroupTerminalBlockProtocol,
+};
 #[cfg(windows)]
 pub use error::{Error, Operation};
 #[cfg(windows)]
@@ -141,7 +148,9 @@ pub use input::{Connection, ConnectionSettings, EndpointDeviceEvent, Message};
 #[cfg(windows)]
 pub use notification::{EndpointDeviceWatcher, Notification};
 #[cfg(windows)]
-pub use ports::{Endpoint, Loopback, endpoints};
+pub use ports::{Endpoint, endpoint, endpoints};
+#[cfg(windows)]
+pub use sys::Windows::Devices::Midi2::Enumeration::MidiEndpointDeviceInformationFilters;
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -159,6 +168,7 @@ mod tests {
         send_sync::<Endpoint>();
         send_sync::<EndpointInfo>();
         send_sync::<FunctionBlockInfo>();
+        send_sync::<GroupTerminalBlock>();
         send_sync::<Notification>();
         send_sync::<Message>();
         send_sync::<Error>();

@@ -65,7 +65,8 @@ mod coremidi {
         /// Sends `packets` to `destination` as one event list in `protocol`: each is a
         /// UMP message and the host time CoreMIDI holds it until, or `None` to deliver
         /// it now (`MIDISendEventList` reads a timestamp of 0 as "now"). CoreMIDI
-        /// copies the words before the call returns.
+        /// copies the words before the call returns. A virtual destination reads the
+        /// stamp as sent, so a message sent with `None` arrives stamped 0.
         ///
         /// The timestamps of a list must be in ascending order
         /// (`MIDIServices.h`, `MIDIEventList`), and `None` is the timestamp 0: a
@@ -252,7 +253,9 @@ mod coremidi {
         #[test]
         fn a_list_past_65536_bytes_is_refused() {
             let words = [0x4090_3C00, 0x8000_0000];
-            let packets = vec![(0, &words[..]); 4_000];
+            // Distinct times, since `MIDIEventListAdd` joins packets of one time.
+            let at = |count: u64| (1..=count).map(|time| (time, &words[..]));
+            let packets: Vec<_> = at(4_000).collect();
             let mut big = vec![0u32; capacity(packets.len(), packets.len() * 2)];
             assert!(big.len() * 4 > EVENT_LIST_MAX_BYTES);
             assert_eq!(
@@ -260,7 +263,7 @@ mod coremidi {
                 Err(Error::EventListFull)
             );
             // 3 000 packets are 3 000 * 5 words = 60 000 bytes plus the header.
-            let fits = vec![(0, &words[..]); 3_000];
+            let fits: Vec<_> = at(3_000).collect();
             let mut buffer = vec![0u32; capacity(fits.len(), fits.len() * 2)];
             assert!(EventList::new(&mut buffer, midi2(), fits).is_ok());
         }

@@ -192,8 +192,9 @@ mod coremidi {
     /// receives UMP holds. CoreMIDI calls the block on its delivery thread with each
     /// event list; the callback gets one `Event::List` per list, then one call per UMP
     /// message, in order, with its
-    /// packet's [`HostTime`], as the sender stamped it (a stamp of 0 is a time of 0, not
-    /// "now": `MIDIReceivedEventList`). A packet that ends inside a message drops that
+    /// packet's [`HostTime`], as the sender stamped it: a stamp of 0 is a time of 0, not
+    /// "now" (`MIDIReceivedEventList`), and a list [`Output::send`](crate::Output::send)
+    /// sent with no time arrives stamped 0. A packet that ends inside a message drops that
     /// tail and counts it.
     ///
     /// A panic out of the callback is contained by a [`Fuse`]: the list it panicked

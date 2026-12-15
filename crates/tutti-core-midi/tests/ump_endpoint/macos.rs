@@ -300,7 +300,7 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
     );
 }
 
-/// **The longest Product Instance Id, 42 characters, is listed back intact**
+/// **The longest Product Instance Id, 42 characters, is listed intact**
 /// (M2-104 §7.1.5): `ProductInstanceId` makes a longer one unwritable, and
 /// CoreMIDI accepts the longest.
 pub(crate) fn a_42_character_instance_id_is_listed_intact() {

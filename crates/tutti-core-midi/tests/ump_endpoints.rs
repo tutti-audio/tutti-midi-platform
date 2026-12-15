@@ -41,7 +41,7 @@ const PORT: &str = "tutti-core-midi-test Port";
 /// numbers (M2-104 §7.1.8), and the endpoint's Protocol is the one it was
 /// created in (§7.1.6.2).
 #[test]
-fn an_endpoint_reads_back_its_protocol_and_blocks() {
+fn an_endpoint_lists_its_protocol_and_blocks() {
     let has_class = AnyClass::get(c"MIDIUMPMutableEndpoint").is_some();
     let major = support::macos_major().expect("sw_vers names the macOS version");
     assert_eq!(has_class, major >= 15, "the class exists from macOS 15");

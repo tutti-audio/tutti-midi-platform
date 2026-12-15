@@ -111,7 +111,12 @@ pub struct EndpointInfo {
 pub struct FunctionBlockInfo {
     /// What the record says of the block, as a Function Block Info
     /// Notification carries it. A value the record has that the spec does not
-    /// define is the field's reserved raw, as read.
+    /// define is the field's reserved raw, as read, except where the kernel has
+    /// already changed it when it filled the record from a device's Function Block
+    /// Info Notification (Linux `sound/core/ump.c`, `fill_fb_info`): a MIDI 1.0
+    /// field of 2 or more is stored as MIDI 1.0 at the restricted bandwidth
+    /// (`midi1` is never a reserved value there), and a MIDI 1.0 block's Group
+    /// span is forced to 1.
     pub info: Info,
     /// Its name, when it has one, as long as the sequencer holds it.
     pub name: Option<String>,

@@ -18,9 +18,10 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// The queue's real time now, as the time since it started. `client` is the
-    /// one that made the queue: another client has no such queue, and the call
-    /// fails.
+    /// The queue's real time now, as the time since it started. `client` is
+    /// any open client: the sequencer looks the queue up by number and does not
+    /// check who made it (`SNDRV_SEQ_IOCTL_GET_QUEUE_STATUS`, `-EINVAL` only when
+    /// no queue has that number).
     ///
     /// # Errors
     ///

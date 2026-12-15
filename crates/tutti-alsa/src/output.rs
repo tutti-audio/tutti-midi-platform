@@ -53,8 +53,9 @@ impl Client {
     /// Sends one UMP message to everything subscribed to `port`, held by
     /// `queue` until the queue's real time reaches `at` (a time since the
     /// queue started: [`Queue::now`]); an `at` already past is delivered
-    /// at once. The queue must be this client's own ([`start_queue`](Self::start_queue)):
-    /// another client's is refused by the sequencer.
+    /// at once. The queue must be one this client uses, as the one it made with
+    /// [`start_queue`](Self::start_queue) is: a send on a queue the client does not use
+    /// is refused with `-EINVAL` (kernel `snd_seq_client_enqueue_event`).
     ///
     /// # Errors
     ///

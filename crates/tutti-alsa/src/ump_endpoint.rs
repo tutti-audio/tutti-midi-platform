@@ -1,8 +1,9 @@
-//! Publishing a UMP Endpoint for this process's own client, as a user-space device does
-//! (alsa-lib 1.2.13 or newer).
+//! Creating a UMP Endpoint and its blocks for this process's own client, as a user-space
+//! device does (alsa-lib 1.2.13 or newer).
 
 use std::os::raw::c_uint;
 
+use tutti_ump::function_block::GroupsSpanned;
 use tutti_ump::stream::ProductInstanceId;
 
 use crate::client::Client;
@@ -15,16 +16,31 @@ use crate::error::{Error, Operation, check};
 use crate::sys;
 
 impl Client {
-    /// Publishes `endpoint` and its blocks as this client's own UMP Endpoint,
-    /// as a user-space device does; the sequencer announces the change.
+    /// Creates `endpoint` and its blocks as this client's own UMP Endpoint
+    /// (`snd_seq_create_ump_endpoint`, then `snd_seq_create_ump_block` for each
+    /// block), as a user-space device does.
+    ///
+    /// Call it right after opening the client, before any other port: alsa-lib
+    /// sets the client's protocol from the Endpoint's, renames the client to the
+    /// Endpoint's name, and creates the Endpoint port (port 0, with
+    /// [`PortCaps::UMP_ENDPOINT`](crate::PortCaps::UMP_ENDPOINT) and
+    /// [`PortType::MIDI_UMP`](crate::PortType::MIDI_UMP)) and one port per Group
+    /// (ports 1 to `num_groups`, Group 1 first). A second Endpoint on the same
+    /// client is refused with `-EBUSY`. Each block must lie within the `num_groups`
+    /// Groups, and alsa-lib marks every block it creates active whatever
+    /// [`Info::active`](tutti_ump::function_block::Info::active) says.
     ///
     /// # Errors
     ///
     /// [`crate::Error::NulInName`] for a name with a NUL, [`crate::Error::BlockId`] for a
     /// block past number 31 and [`crate::Error::Reserved`] for a reserved protocol or
-    /// MIDI 1.0 port, all before anything is published; else the code of the
+    /// MIDI 1.0 port, all before anything is created; else the code of the
     /// call that failed.
-    pub fn create_virtual_endpoint(&self, endpoint: &EndpointInfo) -> Result<(), Error> {
+    pub fn create_ump_endpoint(
+        &self,
+        endpoint: &EndpointInfo,
+        num_groups: GroupsSpanned,
+    ) -> Result<(), Error> {
         let info = UmpEndpointInfo::new()?;
         let p = info.as_ptr();
         let cname = c_name_of(endpoint.name.as_deref())?;
@@ -64,9 +80,12 @@ impl Client {
                 sys::snd_ump_endpoint_info_set_sw_revision(p, words.revision.as_ptr());
             }
         }
-        // SAFETY: `self.raw()` is open and `info` is a live record.
-        let rc = unsafe { sys::snd_seq_set_ump_endpoint_info(self.raw(), p.cast()) };
-        check(rc, Operation::SetUmpEndpointInfo)?;
+        // SAFETY: `self.raw()` is open and `info` is a live record, which alsa-lib
+        // copies.
+        let rc = unsafe {
+            sys::snd_seq_create_ump_endpoint(self.raw(), p.cast(), c_uint::from(num_groups.get()))
+        };
+        check(rc, Operation::CreateUmpEndpoint)?;
         for (fields, id, cname) in &numbered {
             let info = UmpBlockInfo::new()?;
             let p = info.as_ptr();
@@ -84,8 +103,8 @@ impl Client {
                 sys::snd_ump_block_info_set_name(p, cname.as_ptr());
             }
             // SAFETY: `self.raw()` is open and `info` is a live record.
-            let rc = unsafe { sys::snd_seq_set_ump_block_info(self.raw(), *id, p.cast()) };
-            check(rc, Operation::SetUmpBlockInfo)?;
+            let rc = unsafe { sys::snd_seq_create_ump_block(self.raw(), *id, p.cast()) };
+            check(rc, Operation::CreateUmpBlock)?;
         }
         Ok(())
     }

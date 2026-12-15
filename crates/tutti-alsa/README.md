@@ -2,7 +2,7 @@
 
 Safe Rust bindings to the Linux ALSA sequencer and its MIDI 2.0 (UMP) interface.
 
-It needs ALSA 1.2.10 or newer (1.2.13 to create its own virtual UMP Endpoint) and is empty on other systems.
+It needs ALSA 1.2.10 or newer (1.2.13 to create its own UMP Endpoint) and is empty on other systems.
 
 This crate is part of [tutti-midi-platform](https://github.com/tutti-audio/tutti-midi-platform), the bindings to the operating systems' MIDI APIs.
 

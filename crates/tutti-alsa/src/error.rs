@@ -51,10 +51,10 @@ pub enum Operation {
     GetUmpEndpointInfo,
     /// `snd_seq_get_ump_block_info`.
     GetUmpBlockInfo,
-    /// `snd_seq_set_ump_endpoint_info`.
-    SetUmpEndpointInfo,
-    /// `snd_seq_set_ump_block_info`.
-    SetUmpBlockInfo,
+    /// `snd_seq_create_ump_endpoint`.
+    CreateUmpEndpoint,
+    /// `snd_seq_create_ump_block`.
+    CreateUmpBlock,
     /// `snd_seq_port_info_malloc`.
     PortInfoMalloc,
     /// `snd_seq_client_info_malloc`.
@@ -98,8 +98,8 @@ impl Operation {
             Self::QueryNextPort => "snd_seq_query_next_port",
             Self::GetUmpEndpointInfo => "snd_seq_get_ump_endpoint_info",
             Self::GetUmpBlockInfo => "snd_seq_get_ump_block_info",
-            Self::SetUmpEndpointInfo => "snd_seq_set_ump_endpoint_info",
-            Self::SetUmpBlockInfo => "snd_seq_set_ump_block_info",
+            Self::CreateUmpEndpoint => "snd_seq_create_ump_endpoint",
+            Self::CreateUmpBlock => "snd_seq_create_ump_block",
             Self::PortInfoMalloc => "snd_seq_port_info_malloc",
             Self::ClientInfoMalloc => "snd_seq_client_info_malloc",
             Self::UmpBlockInfoMalloc => "snd_ump_block_info_malloc",

@@ -300,18 +300,58 @@ pub(crate) const SND_SEQ_TIME_STAMP_REAL: u8 = 1 << 0;
 /// this client never created, and the send fails.
 pub(crate) const SND_SEQ_QUEUE_DIRECT: u8 = 253;
 
-/// Port capabilities.
+/// `SND_SEQ_PORT_CAP_READ`: readable from this port.
 pub(crate) const SND_SEQ_PORT_CAP_READ: c_uint = 1 << 0;
-/// Other clients may write events to the port.
+/// `SND_SEQ_PORT_CAP_WRITE`: writable to this port.
 pub(crate) const SND_SEQ_PORT_CAP_WRITE: c_uint = 1 << 1;
-/// Other clients may subscribe to read from the port.
+/// `SND_SEQ_PORT_CAP_SYNC_READ`: allow read subscriptions.
+pub(crate) const SND_SEQ_PORT_CAP_SYNC_READ: c_uint = 1 << 2;
+/// `SND_SEQ_PORT_CAP_SYNC_WRITE`: allow write subscriptions.
+pub(crate) const SND_SEQ_PORT_CAP_SYNC_WRITE: c_uint = 1 << 3;
+/// `SND_SEQ_PORT_CAP_DUPLEX`: allow read/write duplex.
+pub(crate) const SND_SEQ_PORT_CAP_DUPLEX: c_uint = 1 << 4;
+/// `SND_SEQ_PORT_CAP_SUBS_READ`: allow read subscription.
 pub(crate) const SND_SEQ_PORT_CAP_SUBS_READ: c_uint = 1 << 5;
-/// Other clients may subscribe to write to the port.
+/// `SND_SEQ_PORT_CAP_SUBS_WRITE`: allow write subscription.
 pub(crate) const SND_SEQ_PORT_CAP_SUBS_WRITE: c_uint = 1 << 6;
+/// `SND_SEQ_PORT_CAP_NO_EXPORT`: routing not allowed.
+pub(crate) const SND_SEQ_PORT_CAP_NO_EXPORT: c_uint = 1 << 7;
+/// `SND_SEQ_PORT_CAP_INACTIVE`: inactive port.
+pub(crate) const SND_SEQ_PORT_CAP_INACTIVE: c_uint = 1 << 8;
+/// `SND_SEQ_PORT_CAP_UMP_ENDPOINT`: UMP Endpoint port.
+pub(crate) const SND_SEQ_PORT_CAP_UMP_ENDPOINT: c_uint = 1 << 9;
 
-/// Port types.
+/// `SND_SEQ_PORT_TYPE_SPECIFIC`: Messages sent from/to this port have device-specific semantics.
+pub(crate) const SND_SEQ_PORT_TYPE_SPECIFIC: c_uint = 1 << 0;
+/// `SND_SEQ_PORT_TYPE_MIDI_GENERIC`: This port understands MIDI messages.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GENERIC: c_uint = 1 << 1;
-/// A port owned by an application.
+/// `SND_SEQ_PORT_TYPE_MIDI_GM`: This port is compatible with the General MIDI specification.
+pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GM: c_uint = 1 << 2;
+/// `SND_SEQ_PORT_TYPE_MIDI_GS`: This port is compatible with the Roland GS standard.
+pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GS: c_uint = 1 << 3;
+/// `SND_SEQ_PORT_TYPE_MIDI_XG`: This port is compatible with the Yamaha XG specification.
+pub(crate) const SND_SEQ_PORT_TYPE_MIDI_XG: c_uint = 1 << 4;
+/// `SND_SEQ_PORT_TYPE_MIDI_MT32`: This port is compatible with the Roland MT-32.
+pub(crate) const SND_SEQ_PORT_TYPE_MIDI_MT32: c_uint = 1 << 5;
+/// `SND_SEQ_PORT_TYPE_MIDI_GM2`: This port is compatible with the General MIDI 2 specification.
+pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GM2: c_uint = 1 << 6;
+/// `SND_SEQ_PORT_TYPE_MIDI_UMP`: This port is a UMP port.
+pub(crate) const SND_SEQ_PORT_TYPE_MIDI_UMP: c_uint = 1 << 7;
+/// `SND_SEQ_PORT_TYPE_SYNTH`: This port understands SND_SEQ_EVENT_SAMPLE_xxx messages (these are not MIDI messages).
+pub(crate) const SND_SEQ_PORT_TYPE_SYNTH: c_uint = 1 << 10;
+/// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly).
+pub(crate) const SND_SEQ_PORT_TYPE_DIRECT_SAMPLE: c_uint = 1 << 11;
+/// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly or through a queue).
+pub(crate) const SND_SEQ_PORT_TYPE_SAMPLE: c_uint = 1 << 12;
+/// `SND_SEQ_PORT_TYPE_HARDWARE`: This port is implemented in hardware.
+pub(crate) const SND_SEQ_PORT_TYPE_HARDWARE: c_uint = 1 << 16;
+/// `SND_SEQ_PORT_TYPE_SOFTWARE`: This port is implemented in software.
+pub(crate) const SND_SEQ_PORT_TYPE_SOFTWARE: c_uint = 1 << 17;
+/// `SND_SEQ_PORT_TYPE_SYNTHESIZER`: Messages sent to this port will generate sounds.
+pub(crate) const SND_SEQ_PORT_TYPE_SYNTHESIZER: c_uint = 1 << 18;
+/// `SND_SEQ_PORT_TYPE_PORT`: This port may connect to other devices (whose characteristics are not known).
+pub(crate) const SND_SEQ_PORT_TYPE_PORT: c_uint = 1 << 19;
+/// `SND_SEQ_PORT_TYPE_APPLICATION`: This port belongs to an application, such as a sequencer or editor.
 pub(crate) const SND_SEQ_PORT_TYPE_APPLICATION: c_uint = 1 << 20;
 
 // --- Functions -------------------------------------------------------------
@@ -597,12 +637,20 @@ unsafe extern "C" {
 
 #[cfg(alsa_ump_create)]
 unsafe extern "C" {
-    /// Publish this client's endpoint record.
-    pub(crate) fn snd_seq_set_ump_endpoint_info(seq: *mut snd_seq_t, info: *const c_void) -> c_int;
-    /// Publish this client's block `blk`.
-    pub(crate) fn snd_seq_set_ump_block_info(
+    /// Create this client's UMP Endpoint from `info`: sets the client's protocol,
+    /// renames the client, and creates the Endpoint port (port 0) and one port per
+    /// Group (ports 1 to `num_groups`). `info` is typed `void *` here as the other
+    /// record calls are.
+    pub(crate) fn snd_seq_create_ump_endpoint(
         seq: *mut snd_seq_t,
-        blk: c_int,
+        info: *const c_void,
+        num_groups: c_uint,
+    ) -> c_int;
+    /// Create this client's UMP block `blkid` from `info`, and rename the Group
+    /// ports it spans.
+    pub(crate) fn snd_seq_create_ump_block(
+        seq: *mut snd_seq_t,
+        blkid: c_int,
         info: *const c_void,
     ) -> c_int;
     pub(crate) fn snd_ump_endpoint_info_set_protocol_caps(

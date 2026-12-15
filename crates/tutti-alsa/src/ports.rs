@@ -205,14 +205,26 @@ impl TryFrom<u64> for Address {
 pub struct PortCaps(u32);
 
 impl PortCaps {
-    /// The port may be read from (`SND_SEQ_PORT_CAP_READ`).
+    /// `SND_SEQ_PORT_CAP_READ`: readable from this port.
     pub const READ: Self = Self(sys::SND_SEQ_PORT_CAP_READ);
-    /// The port may be written to (`SND_SEQ_PORT_CAP_WRITE`).
+    /// `SND_SEQ_PORT_CAP_WRITE`: writable to this port.
     pub const WRITE: Self = Self(sys::SND_SEQ_PORT_CAP_WRITE);
-    /// Other clients may subscribe to read from the port (`SND_SEQ_PORT_CAP_SUBS_READ`).
+    /// `SND_SEQ_PORT_CAP_SYNC_READ`: allow read subscriptions.
+    pub const SYNC_READ: Self = Self(sys::SND_SEQ_PORT_CAP_SYNC_READ);
+    /// `SND_SEQ_PORT_CAP_SYNC_WRITE`: allow write subscriptions.
+    pub const SYNC_WRITE: Self = Self(sys::SND_SEQ_PORT_CAP_SYNC_WRITE);
+    /// `SND_SEQ_PORT_CAP_DUPLEX`: allow read/write duplex.
+    pub const DUPLEX: Self = Self(sys::SND_SEQ_PORT_CAP_DUPLEX);
+    /// `SND_SEQ_PORT_CAP_SUBS_READ`: allow read subscription.
     pub const SUBS_READ: Self = Self(sys::SND_SEQ_PORT_CAP_SUBS_READ);
-    /// Other clients may subscribe to write to the port (`SND_SEQ_PORT_CAP_SUBS_WRITE`).
+    /// `SND_SEQ_PORT_CAP_SUBS_WRITE`: allow write subscription.
     pub const SUBS_WRITE: Self = Self(sys::SND_SEQ_PORT_CAP_SUBS_WRITE);
+    /// `SND_SEQ_PORT_CAP_NO_EXPORT`: routing not allowed.
+    pub const NO_EXPORT: Self = Self(sys::SND_SEQ_PORT_CAP_NO_EXPORT);
+    /// `SND_SEQ_PORT_CAP_INACTIVE`: inactive port.
+    pub const INACTIVE: Self = Self(sys::SND_SEQ_PORT_CAP_INACTIVE);
+    /// `SND_SEQ_PORT_CAP_UMP_ENDPOINT`: UMP Endpoint port.
+    pub const UMP_ENDPOINT: Self = Self(sys::SND_SEQ_PORT_CAP_UMP_ENDPOINT);
 
     /// The set a port reports, bits this crate has no name for kept.
     pub(crate) const fn from_bits(bits: u32) -> Self {
@@ -259,9 +271,37 @@ impl BitOr for PortCaps {
 pub struct PortType(u32);
 
 impl PortType {
-    /// A generic MIDI port (`SND_SEQ_PORT_TYPE_MIDI_GENERIC`).
+    /// `SND_SEQ_PORT_TYPE_SPECIFIC`: Messages sent from/to this port have device-specific semantics.
+    pub const SPECIFIC: Self = Self(sys::SND_SEQ_PORT_TYPE_SPECIFIC);
+    /// `SND_SEQ_PORT_TYPE_MIDI_GENERIC`: This port understands MIDI messages.
     pub const MIDI_GENERIC: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GENERIC);
-    /// A port owned by an application (`SND_SEQ_PORT_TYPE_APPLICATION`).
+    /// `SND_SEQ_PORT_TYPE_MIDI_GM`: This port is compatible with the General MIDI specification.
+    pub const MIDI_GM: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GM);
+    /// `SND_SEQ_PORT_TYPE_MIDI_GS`: This port is compatible with the Roland GS standard.
+    pub const MIDI_GS: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GS);
+    /// `SND_SEQ_PORT_TYPE_MIDI_XG`: This port is compatible with the Yamaha XG specification.
+    pub const MIDI_XG: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_XG);
+    /// `SND_SEQ_PORT_TYPE_MIDI_MT32`: This port is compatible with the Roland MT-32.
+    pub const MIDI_MT32: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_MT32);
+    /// `SND_SEQ_PORT_TYPE_MIDI_GM2`: This port is compatible with the General MIDI 2 specification.
+    pub const MIDI_GM2: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GM2);
+    /// `SND_SEQ_PORT_TYPE_MIDI_UMP`: This port is a UMP port.
+    pub const MIDI_UMP: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_UMP);
+    /// `SND_SEQ_PORT_TYPE_SYNTH`: This port understands SND_SEQ_EVENT_SAMPLE_xxx messages (these are not MIDI messages).
+    pub const SYNTH: Self = Self(sys::SND_SEQ_PORT_TYPE_SYNTH);
+    /// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly).
+    pub const DIRECT_SAMPLE: Self = Self(sys::SND_SEQ_PORT_TYPE_DIRECT_SAMPLE);
+    /// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly or through a queue).
+    pub const SAMPLE: Self = Self(sys::SND_SEQ_PORT_TYPE_SAMPLE);
+    /// `SND_SEQ_PORT_TYPE_HARDWARE`: This port is implemented in hardware.
+    pub const HARDWARE: Self = Self(sys::SND_SEQ_PORT_TYPE_HARDWARE);
+    /// `SND_SEQ_PORT_TYPE_SOFTWARE`: This port is implemented in software.
+    pub const SOFTWARE: Self = Self(sys::SND_SEQ_PORT_TYPE_SOFTWARE);
+    /// `SND_SEQ_PORT_TYPE_SYNTHESIZER`: Messages sent to this port will generate sounds.
+    pub const SYNTHESIZER: Self = Self(sys::SND_SEQ_PORT_TYPE_SYNTHESIZER);
+    /// `SND_SEQ_PORT_TYPE_PORT`: This port may connect to other devices (whose characteristics are not known).
+    pub const PORT: Self = Self(sys::SND_SEQ_PORT_TYPE_PORT);
+    /// `SND_SEQ_PORT_TYPE_APPLICATION`: This port belongs to an application, such as a sequencer or editor.
     pub const APPLICATION: Self = Self(sys::SND_SEQ_PORT_TYPE_APPLICATION);
 
     /// The bits, as alsa-lib takes them.
@@ -658,14 +698,16 @@ mod tests {
     }
 
     /// The flags are the kernel's values: READ 1, WRITE 2, SUBS_READ 32,
-    /// SUBS_WRITE 64; MIDI_GENERIC 2 and APPLICATION 1<<20.
+    /// SUBS_WRITE 64, UMP_ENDPOINT 512; MIDI_GENERIC 2, MIDI_UMP 128 and APPLICATION 1<<20.
     #[test]
     fn caps_are_the_kernels_flag_values() {
         assert_eq!(PortCaps::READ.bits(), 0x01);
         assert_eq!(PortCaps::WRITE.bits(), 0x02);
         assert_eq!(PortCaps::SUBS_READ.bits(), 0x20);
         assert_eq!(PortCaps::SUBS_WRITE.bits(), 0x40);
+        assert_eq!(PortCaps::UMP_ENDPOINT.bits(), 0x200);
         assert_eq!(PortType::MIDI_GENERIC.bits(), 0x2);
+        assert_eq!(PortType::MIDI_UMP.bits(), 0x80);
         assert_eq!(PortType::APPLICATION.bits(), 1 << 20);
     }
 

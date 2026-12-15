@@ -14,13 +14,19 @@
 use std::time::Duration;
 
 use tutti_alsa::{
-    Address, Client, Event, LegacyEvent, PortCaps, PortId, PortType, Read, UmpVersion,
+    Address, Client, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, PortCaps, PortId,
+    PortType, Read, UmpVersion,
 };
 use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
 use tutti_midi1::control_change::ControllerNumber;
 use tutti_midi1::system::{self, Common, QuarterFrame, RealTime};
 use tutti_midi1::{MidiChannel, U7, U14};
-use tutti_ump::Ump;
+use tutti_ump::discovery::Protocols;
+use tutti_ump::function_block::{Count, Direction, GroupsSpanned, Info, Number, UserInterfaceHint};
+use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::{self, Protocol};
+use tutti_ump::sysex8::MaxStreams;
+use tutti_ump::{Group, Ump};
 
 /// A bound that only guards a hang: the kernel delivers a direct event before the send returns.
 const HANG_GUARD: Duration = Duration::from_secs(10);
@@ -354,4 +360,107 @@ fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
         .send_channel_voice(pair.legacy_port, channel(3), &note)
         .expect("a send");
     assert_eq!(pair.next_ump().words(), [0x2093_3C64]);
+}
+
+/// An Endpoint of one bidirectional block over Groups 1 and 2, speaking MIDI 2.0.
+fn endpoint(name: &str) -> EndpointInfo {
+    EndpointInfo {
+        protocol: MaybeReserved::Value(Protocol::Midi2),
+        info: stream::EndpointInfo {
+            version: stream::UmpVersion { major: 1, minor: 1 },
+            static_function_blocks: true,
+            number_of_function_blocks: MaybeReserved::Value(Count::new(1).unwrap()),
+            protocols: Some(Protocols::Both),
+            rx_jr: false,
+            tx_jr: false,
+        },
+        name: Some(name.to_owned()),
+        device: None,
+        instance: None,
+        blocks: vec![FunctionBlockInfo {
+            info: Info {
+                active: true,
+                number: MaybeReserved::Value(Number::new(0).unwrap()),
+                direction: MaybeReserved::Value(Direction::Bidirectional),
+                user_interface_hint: UserInterfaceHint::Both,
+                midi1: None,
+                first_group: MaybeReserved::Value(Group::new(0).unwrap()),
+                groups_spanned: MaybeReserved::Value(GroupsSpanned::new(2).unwrap()),
+                midi_ci_version: None,
+                max_sysex8_streams: MaxStreams::new(0),
+            },
+            name: Some("block".to_owned()),
+        }],
+    }
+}
+
+/// alsa-lib's `snd_seq_create_ump_endpoint` makes the Endpoint port (port 0, `UMP_ENDPOINT`)
+/// and a port per Group (ports 1 and 2) right after the client opens, and names the client for
+/// the Endpoint; a packet sent to the Endpoint port reaches the client; a second Endpoint is
+/// refused with `-EBUSY`.
+#[test]
+fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
+    let tag = std::process::id();
+    let device =
+        Client::open(&format!("tutti-alsa-device-{tag}"), UmpVersion::Midi2).expect("device");
+    let name = format!("tutti-alsa-endpoint-{tag}");
+    let description = endpoint(&name);
+    device
+        .create_ump_endpoint(&description, GroupsSpanned::new(2).unwrap())
+        .expect("an Endpoint");
+    let busy = device
+        .create_ump_endpoint(&description, GroupsSpanned::new(2).unwrap())
+        .expect_err("a second Endpoint");
+    assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
+
+    let sender = Client::open(&format!("tutti-alsa-peer-{tag}"), UmpVersion::Midi2).expect("peer");
+    let listing = sender.list_ports();
+    assert!(listing.error.is_none(), "{:?}", listing.error);
+    let ports: Vec<_> = listing
+        .ports
+        .iter()
+        .filter(|entry| entry.address.client() == device.id())
+        .collect();
+    assert_eq!(
+        ports
+            .iter()
+            .map(|entry| entry.address.port().get())
+            .collect::<Vec<_>>(),
+        [0, 1, 2],
+        "the Endpoint port, then Group 1 and Group 2"
+    );
+    assert!(ports.iter().all(|entry| entry.client_name == name));
+    assert_ne!(ports[0].caps.bits() & PortCaps::UMP_ENDPOINT.bits(), 0);
+    assert!(ports[0].caps.can_write_to());
+    assert!(
+        ports[1..]
+            .iter()
+            .all(|entry| entry.caps.bits() & PortCaps::UMP_ENDPOINT.bits() == 0)
+    );
+
+    let out = sender
+        .open_port(
+            "out",
+            PortCaps::READ | PortCaps::SUBS_READ,
+            PortType::MIDI_GENERIC | PortType::APPLICATION,
+        )
+        .expect("a port");
+    sender
+        .connect_to(out, ports[0].address)
+        .expect("a subscription to the Endpoint port");
+    // M2-104 Table 4: type 0x4 is two words (MIDI 2.0 Note On, group 0, channel 0, key 60).
+    let words = [0x4090_3C00, 0xC000_0000];
+    sender
+        .send_to_subscribers(out, &Ump::from_words(&words).expect("a two-word packet"))
+        .expect("a send");
+    loop {
+        match device.read_event().expect("a read") {
+            Read::Event(Event::Ump { ump, .. }) => {
+                assert_eq!(ump.words(), words);
+                break;
+            }
+            Read::Event(_) => {}
+            Read::Empty => assert!(wait_input(&device), "no packet reached the Endpoint port"),
+        }
+    }
 }

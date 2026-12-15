@@ -24,7 +24,7 @@
 //! | `clock.rs` | `Queue`: the queue a timestamping port reads its timestamps from, and the clock that says what time it is now (`start_queue`, `set_port_timestamping`) |
 //! | `endpoint_info.rs` | `EndpointInfo`, `FunctionBlockInfo`: what the sequencer records of a client's UMP Endpoint (the protocol in use as a `MaybeReserved<tutti_ump::stream::Protocol>`, the protocols offered as a `tutti_ump::stream::EndpointInfo`) and its Function Blocks (a `tutti_ump::function_block::Info` and a name), from `Client::endpoint_info` |
 //! | `notification.rs` | `Notification`, what an announce-port event says, and `connect_from_announce` |
-//! | `virtual_endpoint.rs` | with alsa-lib 1.2.13 or newer (`cfg(alsa_ump_create)`), `Client::create_virtual_endpoint` records an Endpoint and its blocks for the client itself |
+//! | `ump_endpoint.rs` | with alsa-lib 1.2.13 or newer (`cfg(alsa_ump_create)`), `Client::create_ump_endpoint` creates the client's own Endpoint, its Endpoint and Group ports and its blocks |
 //! | `legacy.rs` | `LegacyEvent`, what a legacy (MIDI 1.0 byte-event) client reads from `Client::open_legacy`'s `read_legacy_event`: `tutti_midi1` channel voice and system messages, SysEx bytes, and the events ALSA bundles (`SND_SEQ_EVENT_NOTE`, `CONTROL14`, `NONREGPARAM`, `REGPARAM`); it sends with `send_channel_voice`, `send_system` and `send_sysex` |
 //! | `error.rs` | `Error`, `Operation`: the alsa-lib call that failed and its code, from `Error::raw_os_error` |
 //!
@@ -65,7 +65,7 @@ mod output;
 mod ports;
 mod sys;
 #[cfg(alsa_ump_create)]
-mod virtual_endpoint;
+mod ump_endpoint;
 
 pub use client::{Client, UmpVersion};
 pub use clock::Queue;

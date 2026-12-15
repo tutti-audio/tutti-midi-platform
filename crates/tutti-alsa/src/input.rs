@@ -39,7 +39,10 @@ pub enum Event {
 impl Event {
     /// Copies what the backend needs out of `ev`.
     pub(crate) fn from_event(ev: &sys::snd_seq_ump_event_t) -> Self {
-        if ev.type_ == sys::SND_SEQ_EVENT_UMP_PACKET {
+        // A UMP packet is the event whose `flags` carry `SND_SEQ_EVENT_UMP`
+        // (`snd_seq_ev_is_ump`); an event without it is a sequencer event whatever its
+        // `type` and words.
+        if ev.flags & sys::SND_SEQ_EVENT_UMP != 0 {
             // The fixed field holds four words, which every message fits, so
             // the read always finds one.
             if let Ok(ump) = Ump::from_words(&ev.ump) {
@@ -151,24 +154,37 @@ mod tests {
         }
     }
 
+    /// An event without the UMP flag is `Other` even when its type is 0 and its words
+    /// are a valid packet: `snd_seq_ev_is_ump` is the flag, not the type.
+    #[test]
+    fn type_0_without_the_ump_flag_is_other() {
+        let ev = sys::snd_seq_ump_event_t {
+            type_: 0,
+            flags: 0,
+            ump: [0x2090_4040, 0, 0, 0],
+            ..Default::default()
+        };
+        assert_eq!(Event::from_event(&ev), Event::Other);
+    }
+
     /// A UMP packet event carries its message, and the timestamp is its real time as
     /// a duration, none when the flags say the timestamp is a tick.
     #[test]
     fn a_ump_event_carries_its_words_and_real_time_timestamp() {
         let mut ev = sys::snd_seq_ump_event_t {
-            type_: sys::SND_SEQ_EVENT_UMP_PACKET,
+            flags: sys::SND_SEQ_EVENT_UMP,
             ump: [0x2090_4040, 0, 0, 0],
             ..Default::default()
         };
         ev.time[..4].copy_from_slice(&3u32.to_ne_bytes());
         ev.time[4..].copy_from_slice(&500u32.to_ne_bytes());
-        ev.flags = sys::SND_SEQ_TIME_STAMP_REAL;
+        ev.flags = sys::SND_SEQ_EVENT_UMP | sys::SND_SEQ_TIME_STAMP_REAL;
         let Event::Ump { ump, timestamp } = Event::from_event(&ev) else {
             panic!("a UMP packet event is a message");
         };
         assert_eq!(ump, Ump::masked([0x2090_4040, 0, 0, 0]));
         assert_eq!(timestamp, Some(Duration::new(3, 500)));
-        ev.flags = 0;
+        ev.flags = sys::SND_SEQ_EVENT_UMP;
         assert!(matches!(
             Event::from_event(&ev),
             Event::Ump {
@@ -183,7 +199,7 @@ mod tests {
     #[test]
     fn a_ump_event_reads_the_words_of_its_message_type_only() {
         let ev = sys::snd_seq_ump_event_t {
-            type_: sys::SND_SEQ_EVENT_UMP_PACKET,
+            flags: sys::SND_SEQ_EVENT_UMP,
             ump: [0x4090_3C00, 0x8000_0000, 0xDEAD_BEEF, 0xFFFF_FFFF],
             ..Default::default()
         };

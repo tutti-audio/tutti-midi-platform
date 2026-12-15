@@ -280,12 +280,9 @@ pub(crate) const SND_SEQ_EVENT_PORT_CHANGE: u8 = 65;
 /// `-EINVAL`.
 pub(crate) const SND_SEQ_ADDRESS_SUBSCRIBERS: u8 = 254;
 
-/// The type a UMP packet is delivered as (`SND_SEQ_EVENT_SYSTEM`, 0): every
-/// other event a UMP client reads (a subscription notice, an Endpoint change)
-/// has a type of its own and its data in the words.
-pub(crate) const SND_SEQ_EVENT_UMP_PACKET: u8 = 0;
-/// `SND_SEQ_EVENT_UMP`: the event is a UMP packet event (a `snd_seq_ump_event_t`), which the
-/// kernel translates for a destination that is not a UMP client.
+/// `SND_SEQ_EVENT_UMP`: the `flags` bit that makes an event a UMP packet event (alsa-lib's
+/// `snd_seq_ev_is_ump`); its `type` is unused. The kernel translates it for a destination that
+/// is not a UMP client.
 pub(crate) const SND_SEQ_EVENT_UMP: u8 = 1 << 5;
 /// `SND_SEQ_TIME_STAMP_MASK`: the bit of an event's `flags` that says whether
 /// `time` is a tick or a real time.

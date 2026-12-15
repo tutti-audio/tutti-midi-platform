@@ -79,8 +79,9 @@ impl Client {
     ) -> Result<(), Error> {
         let operation = Operation::UmpEventOutputDirect;
         let mut ev = sys::snd_seq_ump_event_t {
-            // `SND_SEQ_EVENT_NONE`. For a UMP event the type field is unused:
-            // the message type lives in the first word's top nibble.
+            // For a UMP event the type field is unused (`snd_seq_ev_set_ump` sets 0, which is
+            // `SND_SEQ_EVENT_SYSTEM`; `SND_SEQ_EVENT_NONE` is 255): the message type lives
+            // in the first word's top nibble.
             type_: 0,
             flags: sys::SND_SEQ_EVENT_UMP,
             source: sys::snd_seq_addr_t {

@@ -16,8 +16,7 @@ use windows_sys::Win32::Devices::Properties::{
 use windows_sys::Win32::Media::Audio::{
     MIDICAPS_CACHE, MIDICAPS_LRVOLUME, MIDICAPS_STREAM, MIDICAPS_VOLUME, MIDIINCAPS2W, MIDIINCAPSW,
     MIDIOUTCAPS2W, MIDIOUTCAPSW, MOD_FMSYNTH, MOD_MAPPER, MOD_MIDIPORT, MOD_SQSYNTH, MOD_SWSYNTH,
-    MOD_SYNTH, MOD_WAVETABLE, midiInGetDevCapsW, midiInGetNumDevs, midiInMessage,
-    midiOutGetDevCapsW, midiOutGetNumDevs, midiOutMessage,
+    MOD_SYNTH, MOD_WAVETABLE, midiInGetDevCapsW, midiOutGetDevCapsW,
 };
 use windows_sys::Win32::Media::Multimedia::{
     DRV_QUERYDEVICEINTERFACE, DRV_QUERYDEVICEINTERFACESIZE,
@@ -25,8 +24,6 @@ use windows_sys::Win32::Media::Multimedia::{
 use windows_sys::core::GUID;
 
 use crate::error::{Error, Operation, check, utf16_text};
-use crate::input::Input;
-use crate::output::Output;
 
 /// What a driver reports of one port: the fields of `MIDIINCAPS2W` for an
 /// input and `MIDIOUTCAPS2W` for an output.
@@ -151,7 +148,7 @@ fn guid_bits(guid: GUID) -> u128 {
 /// # Errors
 ///
 /// `BadDeviceId` when the position is past the list, or the driver's own refusal.
-fn input_caps(index: u32) -> Result<Caps, Error> {
+pub(crate) fn input_caps(index: u32) -> Result<Caps, Error> {
     let mut caps = MIDIINCAPS2W::default();
     // SAFETY: `caps` is a live, writable `MIDIINCAPS2W` and the size passed is
     // its size, so winmm writes within it.
@@ -186,7 +183,7 @@ fn input_caps(index: u32) -> Result<Caps, Error> {
 /// # Errors
 ///
 /// `BadDeviceId` when the position is past the list, or the driver's own refusal.
-fn output_caps(index: u32) -> Result<Caps, Error> {
+pub(crate) fn output_caps(index: u32) -> Result<Caps, Error> {
     let mut caps = MIDIOUTCAPS2W::default();
     // SAFETY: `caps` is a live, writable `MIDIOUTCAPS2W` and the size passed is
     // its size, so winmm writes within it.
@@ -218,7 +215,7 @@ fn output_caps(index: u32) -> Result<Caps, Error> {
 /// The longest interface path read, in bytes: a path past it is not one.
 const MAX_INTERFACE_BYTES: u32 = 4096;
 
-mod sealed {
+pub(crate) mod sealed {
     use super::Caps;
     use crate::{Error, Operation};
 
@@ -241,81 +238,16 @@ mod sealed {
     }
 }
 
-use sealed::Sealed;
-
-/// Which way a [`Port`] goes: it is opened as an [`Input`] or an [`Output`].
+/// Which way a [`Port`] goes: it is opened as an [`Input`](crate::Input) or an [`Output`](crate::Output).
 /// Sealed.
-pub trait Direction: Sealed {}
-
-impl Direction for Input {}
-
-impl Direction for Output {}
-
-impl Sealed for Input {
-    const OPEN: Operation = Operation::MidiInOpen;
-
-    fn count() -> u32 {
-        // SAFETY: takes no arguments and touches no memory of ours.
-        unsafe { midiInGetNumDevs() }
-    }
-
-    fn caps(index: u32) -> Result<Caps, Error> {
-        input_caps(index)
-    }
-
-    fn interface(index: u32) -> Option<String> {
-        interface(|message, dw1, dw2| {
-            // SAFETY: the position stands for the device id in these two
-            // driver messages, which winmm answers itself (a handle is
-            // refused). `dw1` and `dw2` are the pointer and the byte count
-            // that `interface` builds for `message`: a live `u32`, or a live
-            // buffer of that many bytes, for the call.
-            unsafe {
-                midiInMessage(
-                    std::ptr::without_provenance_mut(index as usize),
-                    message,
-                    dw1,
-                    dw2,
-                )
-            }
-        })
-    }
-}
-
-impl Sealed for Output {
-    const OPEN: Operation = Operation::MidiOutOpen;
-
-    fn count() -> u32 {
-        // SAFETY: takes no arguments and touches no memory of ours.
-        unsafe { midiOutGetNumDevs() }
-    }
-
-    fn caps(index: u32) -> Result<Caps, Error> {
-        output_caps(index)
-    }
-
-    fn interface(index: u32) -> Option<String> {
-        interface(|message, dw1, dw2| {
-            // SAFETY: as for `Input`: `dw1` and `dw2` are the pointer and the
-            // byte count `interface` builds for `message`.
-            unsafe {
-                midiOutMessage(
-                    std::ptr::without_provenance_mut(index as usize),
-                    message,
-                    dw1,
-                    dw2,
-                )
-            }
-        })
-    }
-}
+pub trait Direction: sealed::Sealed {}
 
 /// Asks the driver, through `send(message, dw1, dw2)`, for the path's size in
 /// bytes (`DRV_QUERYDEVICEINTERFACESIZE` writes a `u32` at `dw1`) and then for
 /// the path (`DRV_QUERYDEVICEINTERFACE` writes a NUL-terminated UTF-16 string
 /// into the buffer at `dw1` of `dw2` bytes). The pointers passed are live
 /// buffers of those sizes for the call.
-fn interface(send: impl Fn(u32, usize, usize) -> u32) -> Option<String> {
+pub(crate) fn interface(send: impl Fn(u32, usize, usize) -> u32) -> Option<String> {
     let mut bytes = 0u32;
     if send(DRV_QUERYDEVICEINTERFACESIZE, (&raw mut bytes) as usize, 0) != 0
         || bytes == 0
@@ -490,11 +422,6 @@ impl<D: Direction> std::fmt::Debug for Port<D> {
             .finish_non_exhaustive()
     }
 }
-
-/// A listed input port.
-pub type InputPort = Port<Input>;
-/// A listed output port.
-pub type OutputPort = Port<Output>;
 
 /// The ports of direction `D` winmm lists now, in list order. A position the
 /// driver will not describe (a device removed since the count) is left out.
@@ -782,7 +709,7 @@ mod tests {
         assert_eq!(interface(driver(0, 2, 0, &units("\0"))), None);
     }
 
-    fn port(interface: Option<&str>, name: &str, friendly: Option<&str>) -> InputPort {
+    fn port(interface: Option<&str>, name: &str, friendly: Option<&str>) -> Port<crate::Input> {
         Port {
             index: 0,
             device: device(interface, name),

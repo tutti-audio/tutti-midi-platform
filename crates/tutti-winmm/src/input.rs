@@ -152,7 +152,7 @@ pub(crate) fn long_is_event(error: bool, recorded: usize) -> bool {
 }
 
 #[cfg(windows)]
-pub use call::Input;
+pub use call::{Input, InputPort};
 
 #[cfg(windows)]
 mod call {
@@ -180,13 +180,50 @@ mod call {
         AfterClose, CLOSE_TIMEOUT, CallbacksPoll, MimClosePoll, Owner, Registry, Slot,
         WaitForWorker, WorkerPoll,
     };
-    use crate::ports::InputPort;
+    use crate::ports::{Caps, Direction, Port, input_caps, interface, sealed::Sealed};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::Media::Audio::{midiInGetNumDevs, midiInMessage};
     use windows_sys::Win32::System::Threading::{
         CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
     };
+
+    /// A listed input port.
+    pub type InputPort = Port<Input>;
+
+    impl Direction for Input {}
+
+    impl Sealed for Input {
+        const OPEN: Operation = Operation::MidiInOpen;
+
+        fn count() -> u32 {
+            // SAFETY: takes no arguments and touches no memory of ours.
+            unsafe { midiInGetNumDevs() }
+        }
+
+        fn caps(index: u32) -> Result<Caps, Error> {
+            input_caps(index)
+        }
+
+        fn interface(index: u32) -> Option<String> {
+            interface(|message, dw1, dw2| {
+                // SAFETY: the position stands for the device id in these two
+                // driver messages, which winmm answers itself (a handle is
+                // refused). `dw1` and `dw2` are the pointer and the byte count
+                // that `interface` builds for `message`: a live `u32`, or a live
+                // buffer of that many bytes, for the call.
+                unsafe {
+                    midiInMessage(
+                        std::ptr::without_provenance_mut(index as usize),
+                        message,
+                        dw1,
+                        dw2,
+                    )
+                }
+            })
+        }
+    }
 
     /// How many SysEx buffers an input keeps with winmm, and how long each is:
     /// a message longer than one buffer arrives as consecutive [`Event::Long`]s.

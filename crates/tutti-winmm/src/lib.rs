@@ -114,11 +114,11 @@ mod ports;
 #[cfg(windows)]
 pub use error::{Error, Operation};
 #[cfg(windows)]
-pub use input::{Event, Input};
+pub use input::{Event, Input, InputPort};
 #[cfg(windows)]
-pub use output::Output;
+pub use output::{Output, OutputPort};
 #[cfg(windows)]
-pub use ports::{Caps, Direction, InputPort, OutputPort, Port, Support, Technology, ports};
+pub use ports::{Caps, Direction, Port, Support, Technology, ports};
 
 #[cfg(all(test, windows))]
 mod tests {

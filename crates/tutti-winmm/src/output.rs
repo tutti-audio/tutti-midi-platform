@@ -24,7 +24,7 @@ fn word(bytes: Bytes) -> u32 {
 }
 
 #[cfg(windows)]
-pub use call::Output;
+pub use call::{Output, OutputPort};
 
 #[cfg(windows)]
 mod call {
@@ -44,7 +44,41 @@ mod call {
 
     use super::{pack_channel_voice, pack_system};
     use crate::error::{Error, Operation, check, last_os};
-    use crate::ports::OutputPort;
+    use crate::ports::{Caps, Direction, Port, interface, output_caps, sealed::Sealed};
+    use windows_sys::Win32::Media::Audio::{midiOutGetNumDevs, midiOutMessage};
+
+    /// A listed output port.
+    pub type OutputPort = Port<Output>;
+
+    impl Direction for Output {}
+
+    impl Sealed for Output {
+        const OPEN: Operation = Operation::MidiOutOpen;
+
+        fn count() -> u32 {
+            // SAFETY: takes no arguments and touches no memory of ours.
+            unsafe { midiOutGetNumDevs() }
+        }
+
+        fn caps(index: u32) -> Result<Caps, Error> {
+            output_caps(index)
+        }
+
+        fn interface(index: u32) -> Option<String> {
+            interface(|message, dw1, dw2| {
+                // SAFETY: as for `Input`: `dw1` and `dw2` are the pointer and the
+                // byte count `interface` builds for `message`.
+                unsafe {
+                    midiOutMessage(
+                        std::ptr::without_provenance_mut(index as usize),
+                        message,
+                        dw1,
+                        dw2,
+                    )
+                }
+            })
+        }
+    }
 
     /// An open MIDI output: winmm's `HMIDIOUT`, from `midiOutOpen`. [`close`](Self::close)
     /// or dropping it silences the port (which returns a queued SysEx

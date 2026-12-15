@@ -119,6 +119,14 @@ pub enum Operation {
     CreateEndpointConnection,
     /// `MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount`.
     DeclaredFunctionBlockCount,
+    /// `MidiDeclaredDeviceIdentity.DeviceFamilyLsb`.
+    DeviceFamilyLsb,
+    /// `MidiDeclaredDeviceIdentity.DeviceFamilyMsb`.
+    DeviceFamilyMsb,
+    /// `MidiDeclaredDeviceIdentity.DeviceFamilyModelNumberLsb`.
+    DeviceFamilyModelNumberLsb,
+    /// `MidiDeclaredDeviceIdentity.DeviceFamilyModelNumberMsb`.
+    DeviceFamilyModelNumberMsb,
     /// `MidiFunctionBlock.Direction`.
     Direction,
     /// `MidiSession.DisconnectEndpointConnection`.
@@ -141,14 +149,30 @@ pub enum Operation {
     FindAll,
     /// `MidiFunctionBlock.FirstGroup`.
     FirstGroup,
+    /// `MidiEndpointDeviceInformation.GetDeclaredDeviceIdentity`.
+    GetDeclaredDeviceIdentity,
     /// `MidiEndpointDeviceInformation.GetDeclaredEndpointInfo`.
     GetDeclaredEndpointInfo,
     /// `MidiEndpointDeviceInformation.GetDeclaredFunctionBlocks`.
     GetDeclaredFunctionBlocks,
     /// `MidiEndpointDeviceInformation.GetDeclaredStreamConfiguration`.
     GetDeclaredStreamConfiguration,
+    /// `MidiEndpointDeviceInformation.GetGroupTerminalBlocks`.
+    GetGroupTerminalBlocks,
     /// `MidiFunctionBlock.GroupCount`.
     GroupCount,
+    /// `MidiGroupTerminalBlock.Protocol`.
+    GroupTerminalBlockProtocol,
+    /// `MidiGroupTerminalBlock.Number`.
+    GroupTerminalBlockNumber,
+    /// `MidiGroupTerminalBlock.Name`.
+    GroupTerminalBlockName,
+    /// `MidiGroupTerminalBlock.GroupCount`.
+    GroupTerminalBlockGroupCount,
+    /// `MidiGroupTerminalBlock.FirstGroup`.
+    GroupTerminalBlockFirstGroup,
+    /// `MidiGroupTerminalBlock.Direction`.
+    GroupTerminalBlockDirection,
     /// `MidiEndpointConnectionSettings.CreateInstance`.
     MidiEndpointConnectionSettingsCreateInstance,
     /// `MidiEndpointConnection.GetSupportedMaxMidiWordsPerTransmission`.
@@ -161,6 +185,10 @@ pub enum Operation {
     IsEndpointDiscoveryComplete,
     /// `MidiFunctionBlock.IsActive`.
     IsActive,
+    /// `MidiGroupTerminalBlock.MaxDeviceInputBandwidthIn4KBitsPerSecondUnits`.
+    MaxDeviceInputBandwidthIn4KBitsPerSecondUnits,
+    /// `MidiGroupTerminalBlock.MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits`.
+    MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits,
     /// `MidiFunctionBlock.MaxSystemExclusive8Streams`.
     MaxSystemExclusive8Streams,
     /// The arguments of the `MidiEndpointConnection.MessageReceived` handler.
@@ -183,6 +211,8 @@ pub enum Operation {
     Number,
     /// `MidiEndpointConnection.Open`.
     Open,
+    /// `MidiDeclaredEndpointInfo.ProductInstanceId`.
+    ProductInstanceId,
     /// `MidiDeclaredStreamConfiguration.Protocol`.
     Protocol,
     /// `QueryInterface`.
@@ -213,6 +243,8 @@ pub enum Operation {
     SendMultipleMessagesWordArray,
     /// `MidiEndpointConnection.SendSingleMessageWordArray`.
     SendSingleMessageWordArray,
+    /// `MidiDeclaredDeviceIdentity.SoftwareRevisionLevel`.
+    SoftwareRevisionLevel,
     /// `MidiDeclaredEndpointInfo.SpecificationVersionMajor`.
     SpecificationVersionMajor,
     /// `MidiDeclaredEndpointInfo.SpecificationVersionMinor`.
@@ -231,6 +263,8 @@ pub enum Operation {
     SupportsReceivingJitterReductionTimestamps,
     /// `MidiDeclaredEndpointInfo.SupportsSendingJitterReductionTimestamps`.
     SupportsSendingJitterReductionTimestamps,
+    /// `MidiDeclaredDeviceIdentity.SystemExclusiveId`.
+    SystemExclusiveId,
     /// `MidiMessageReceivedEventArgs.Timestamp`.
     Timestamp,
     /// `MidiClock.TimestampConstantMessageQueueMaximumFutureTicks`.
@@ -265,6 +299,14 @@ impl core::fmt::Display for Operation {
             Self::DeclaredFunctionBlockCount => {
                 "MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount"
             }
+            Self::DeviceFamilyLsb => "MidiDeclaredDeviceIdentity.DeviceFamilyLsb",
+            Self::DeviceFamilyMsb => "MidiDeclaredDeviceIdentity.DeviceFamilyMsb",
+            Self::DeviceFamilyModelNumberLsb => {
+                "MidiDeclaredDeviceIdentity.DeviceFamilyModelNumberLsb"
+            }
+            Self::DeviceFamilyModelNumberMsb => {
+                "MidiDeclaredDeviceIdentity.DeviceFamilyModelNumberMsb"
+            }
             Self::Direction => "MidiFunctionBlock.Direction",
             Self::DisconnectEndpointConnection => "MidiSession.DisconnectEndpointConnection",
             Self::EndpointDeviceId => "MidiEndpointDeviceInformation.EndpointDeviceId",
@@ -294,6 +336,9 @@ impl core::fmt::Display for Operation {
             Self::FillWordArray => "MidiMessageReceivedEventArgs.FillWordArray",
             Self::FindAll => "MidiEndpointDeviceInformation.FindAll",
             Self::FirstGroup => "MidiFunctionBlock.FirstGroup",
+            Self::GetDeclaredDeviceIdentity => {
+                "MidiEndpointDeviceInformation.GetDeclaredDeviceIdentity"
+            }
             Self::GetDeclaredEndpointInfo => {
                 "MidiEndpointDeviceInformation.GetDeclaredEndpointInfo"
             }
@@ -303,7 +348,15 @@ impl core::fmt::Display for Operation {
             Self::GetDeclaredStreamConfiguration => {
                 "MidiEndpointDeviceInformation.GetDeclaredStreamConfiguration"
             }
+            Self::GetGroupTerminalBlocks => "MidiEndpointDeviceInformation.GetGroupTerminalBlocks",
+
             Self::GroupCount => "MidiFunctionBlock.GroupCount",
+            Self::GroupTerminalBlockProtocol => "MidiGroupTerminalBlock.Protocol",
+            Self::GroupTerminalBlockNumber => "MidiGroupTerminalBlock.Number",
+            Self::GroupTerminalBlockName => "MidiGroupTerminalBlock.Name",
+            Self::GroupTerminalBlockGroupCount => "MidiGroupTerminalBlock.GroupCount",
+            Self::GroupTerminalBlockFirstGroup => "MidiGroupTerminalBlock.FirstGroup",
+            Self::GroupTerminalBlockDirection => "MidiGroupTerminalBlock.Direction",
             Self::GetSupportedMaxMidiWordsPerTransmission => {
                 "MidiEndpointConnection.GetSupportedMaxMidiWordsPerTransmission"
             }
@@ -313,6 +366,12 @@ impl core::fmt::Display for Operation {
                 "MidiEndpointDeviceInformation.IsEndpointDiscoveryComplete"
             }
             Self::IsActive => "MidiFunctionBlock.IsActive",
+            Self::MaxDeviceInputBandwidthIn4KBitsPerSecondUnits => {
+                "MidiGroupTerminalBlock.MaxDeviceInputBandwidthIn4KBitsPerSecondUnits"
+            }
+            Self::MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits => {
+                "MidiGroupTerminalBlock.MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits"
+            }
             Self::MaxSystemExclusive8Streams => "MidiFunctionBlock.MaxSystemExclusive8Streams",
             Self::MessageArguments => "MidiEndpointConnection.MessageReceived arguments",
             Self::MessageReceived => {
@@ -326,6 +385,7 @@ impl core::fmt::Display for Operation {
             Self::Now => "MidiClock.Now",
             Self::Number => "MidiFunctionBlock.Number",
             Self::Open => "MidiEndpointConnection.Open",
+            Self::ProductInstanceId => "MidiDeclaredEndpointInfo.ProductInstanceId",
             Self::Protocol => "MidiDeclaredStreamConfiguration.Protocol",
             Self::QueryInterface => "QueryInterface",
             Self::Removed => "MidiEndpointDeviceWatcher.Removed (registering the handler)",
@@ -342,6 +402,7 @@ impl core::fmt::Display for Operation {
                 "MidiEndpointConnection.SendMultipleMessagesWordArray"
             }
             Self::SendSingleMessageWordArray => "MidiEndpointConnection.SendSingleMessageWordArray",
+            Self::SoftwareRevisionLevel => "MidiDeclaredDeviceIdentity.SoftwareRevisionLevel",
             Self::SpecificationVersionMajor => "MidiDeclaredEndpointInfo.SpecificationVersionMajor",
             Self::SpecificationVersionMinor => "MidiDeclaredEndpointInfo.SpecificationVersionMinor",
             Self::Start => "MidiEndpointDeviceWatcher.Start",
@@ -355,6 +416,8 @@ impl core::fmt::Display for Operation {
             Self::SupportsSendingJitterReductionTimestamps => {
                 "MidiDeclaredEndpointInfo.SupportsSendingJitterReductionTimestamps"
             }
+            Self::SystemExclusiveId => "MidiDeclaredDeviceIdentity.SystemExclusiveId",
+
             Self::Timestamp => "MidiMessageReceivedEventArgs.Timestamp",
             Self::TimestampConstantMessageQueueMaximumFutureTicks => {
                 "MidiClock.TimestampConstantMessageQueueMaximumFutureTicks"

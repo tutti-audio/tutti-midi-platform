@@ -14,7 +14,6 @@ const FILTER: &[&str] = &[
     "Windows.Devices.Midi2.MidiEndpointConnectionSettings",
     "Windows.Devices.Midi2.MidiMessageReceivedEventArgs",
     "Windows.Devices.Midi2.MidiSendMessageResults",
-    "Windows.Devices.Midi2.Diagnostics.MidiDiagnostics",
     "Windows.Devices.Midi2.Enumeration.MidiEndpointDeviceInformation",
     "Windows.Devices.Midi2.Enumeration.MidiEndpointDeviceInformationFilters",
     "Windows.Devices.Midi2.Enumeration.MidiEndpointDeviceInformationSortOrder",
@@ -31,6 +30,10 @@ const FILTER: &[&str] = &[
     "Windows.Devices.Midi2.Enumeration.MidiFunctionBlockDirection",
     "Windows.Devices.Midi2.Enumeration.MidiFunctionBlockUIHint",
     "Windows.Devices.Midi2.Enumeration.MidiFunctionBlockRepresentsMidi10Connection",
+    "Windows.Devices.Midi2.Enumeration.MidiDeclaredDeviceIdentity",
+    "Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlock",
+    "Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockDirection",
+    "Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockProtocol",
 ];
 
 /// The head of the output: the generator's name and version, and the lints the generated
@@ -68,8 +71,6 @@ const NEEDED: &[&str] = &[
     "EndpointDeviceId",
     "Name",
     "FindAll3",
-    "DiagnosticsLoopbackAEndpointDeviceId",
-    "DiagnosticsLoopbackBEndpointDeviceId",
     "Close",
     "Create2",
     "Start",
@@ -111,6 +112,18 @@ const NEEDED: &[&str] = &[
     "AutoReconnect",
     "IsEndpointDiscoveryComplete",
     "TimestampConstantMessageQueueMaximumFutureTicks",
+    "CreateFromEndpointDeviceId",
+    "ProductInstanceId",
+    "GetDeclaredDeviceIdentity",
+    "SystemExclusiveId",
+    "DeviceFamilyLsb",
+    "DeviceFamilyMsb",
+    "DeviceFamilyModelNumberLsb",
+    "DeviceFamilyModelNumberMsb",
+    "SoftwareRevisionLevel",
+    "GetGroupTerminalBlocks",
+    "MaxDeviceInputBandwidthIn4KBitsPerSecondUnits",
+    "MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits",
 ];
 
 fn main() -> ExitCode {

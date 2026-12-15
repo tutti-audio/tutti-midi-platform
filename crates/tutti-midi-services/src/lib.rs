@@ -137,7 +137,10 @@ pub use client::{ConnectionBuilder, Session, ensure_service_available};
 #[cfg(windows)]
 pub use clock::TimestampFrequency;
 #[cfg(windows)]
-pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
+pub use endpoint_info::{
+    EndpointInfo, FunctionBlockInfo, GroupTerminalBlock, GroupTerminalBlockDirection,
+    GroupTerminalBlockProtocol,
+};
 #[cfg(windows)]
 pub use error::{Error, Operation};
 #[cfg(windows)]
@@ -165,6 +168,7 @@ mod tests {
         send_sync::<Endpoint>();
         send_sync::<EndpointInfo>();
         send_sync::<FunctionBlockInfo>();
+        send_sync::<GroupTerminalBlock>();
         send_sync::<Notification>();
         send_sync::<Message>();
         send_sync::<Error>();

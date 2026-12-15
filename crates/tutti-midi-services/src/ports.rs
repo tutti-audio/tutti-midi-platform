@@ -5,8 +5,9 @@ use windows_core::HSTRING;
 
 use crate::call::{abi, call, statics};
 use crate::endpoint_info::{
-    EndpointInfo, PlatformEndpointInfo, PlatformFunctionBlockInfo, agreed_protocol, endpoint_info,
-    function_block,
+    EndpointInfo, PlatformDeviceIdentity, PlatformEndpointInfo, PlatformFunctionBlockInfo,
+    PlatformGroupTerminalBlock, agreed_protocol, device_identity, endpoint_info, function_block,
+    group_terminal_block, product_instance_id,
 };
 use crate::error::call as call_error;
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
@@ -14,9 +15,10 @@ use crate::sys::Windows::Devices::Midi2::Enumeration::{
     MidiEndpointDeviceInformationFilters, MidiEndpointDeviceInformationSortOrder,
 };
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
-    MidiDeclaredEndpointInfo, MidiDeclaredStreamConfiguration, MidiFunctionBlock,
-    MidiFunctionBlockDirection, MidiFunctionBlockRepresentsMidi10Connection,
-    MidiFunctionBlockUIHint, MidiProtocol,
+    MidiDeclaredDeviceIdentity, MidiDeclaredEndpointInfo, MidiDeclaredStreamConfiguration,
+    MidiFunctionBlock, MidiFunctionBlockDirection, MidiFunctionBlockRepresentsMidi10Connection,
+    MidiFunctionBlockUIHint, MidiGroupTerminalBlock, MidiGroupTerminalBlockDirection,
+    MidiGroupTerminalBlockProtocol, MidiProtocol,
 };
 use crate::sys::Windows::Devices::Midi2::MidiGroup;
 use crate::{Error, Operation};
@@ -156,6 +158,19 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
             SpecificationVersionMinor() -> u8
         )?,
     };
+    let product_instance_id = product_instance_id(
+        &call!(Operation::ProductInstanceId, declared, ProductInstanceId() -> HSTRING)?
+            .to_string_lossy(),
+    );
+    let identity = call!(
+        Operation::GetDeclaredDeviceIdentity,
+        *information,
+        GetDeclaredDeviceIdentity() -> Option<MidiDeclaredDeviceIdentity>
+    )?
+    .ok_or(Error::Refused {
+        operation: Operation::GetDeclaredDeviceIdentity,
+    })?;
+    let identity = device_identity(&platform_identity(&identity)?);
     let list = call!(
         Operation::GetDeclaredFunctionBlocks,
         *information,
@@ -173,6 +188,25 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
             platform_block(&block).map(|block| function_block(&block))
         })
         .collect::<Result<_, _>>()?;
+    let terminal_blocks = call!(
+        Operation::GetGroupTerminalBlocks,
+        *information,
+        GetGroupTerminalBlocks() -> Option<IVectorView<MidiGroupTerminalBlock>>
+    )?
+    .ok_or(Error::Refused {
+        operation: Operation::GetGroupTerminalBlocks,
+    })?;
+    let count = terminal_blocks
+        .Size()
+        .map_err(call_error(Operation::VectorViewSize))?;
+    let group_terminal_blocks = (0..count)
+        .map(|index| {
+            let block = terminal_blocks
+                .GetAt(index)
+                .map_err(call_error(Operation::VectorViewGetAt))?;
+            platform_terminal_block(&block).map(|block| group_terminal_block(&block))
+        })
+        .collect::<Result<_, _>>()?;
     let stream = call!(
         Operation::GetDeclaredStreamConfiguration,
         *information,
@@ -188,6 +222,9 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
     Ok(EndpointInfo {
         info: endpoint_info(&info),
         blocks,
+        identity,
+        product_instance_id,
+        group_terminal_blocks,
         protocol,
         discovery_complete,
     })
@@ -223,6 +260,100 @@ fn platform_block(block: &MidiFunctionBlock) -> Result<PlatformFunctionBlockInfo
             Operation::MaxSystemExclusive8Streams,
             *block,
             MaxSystemExclusive8Streams() -> u8
+        )?,
+    })
+}
+
+/// The bytes `read` writes through its length and data parameters (the array a WinRT member
+/// returns), in a `Vec`; the service's allocation is freed.
+fn bytes(
+    operation: Operation,
+    this: *mut core::ffi::c_void,
+    read: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut u8,
+    ) -> windows_core::HRESULT,
+) -> Result<Vec<u8>, Error> {
+    let mut len = 0u32;
+    let mut data: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `this` is a live interface pointer of the vtable `read` came from, and the two
+    // out parameters are live locals of the types the member writes.
+    unsafe { read(this, &raw mut len, &raw mut data) }
+        .ok()
+        .map_err(call_error(operation))?;
+    if data.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: on success the member wrote `len` bytes at `data`, allocated with
+    // `CoTaskMemAlloc`, which the `Array` now owns and frees.
+    let array = unsafe { windows_core::Array::<u8>::from_raw_parts(data, len) };
+    Ok(array.to_vec())
+}
+
+/// The service's numbers of the device identity `identity`.
+fn platform_identity(
+    identity: &MidiDeclaredDeviceIdentity,
+) -> Result<PlatformDeviceIdentity, Error> {
+    let vtable = windows_core::Interface::vtable(identity);
+    let this = windows_core::Interface::as_raw(identity);
+    Ok(PlatformDeviceIdentity {
+        system_exclusive_id: bytes(Operation::SystemExclusiveId, this, vtable.SystemExclusiveId)?,
+        family: [
+            call!(Operation::DeviceFamilyLsb, *identity, DeviceFamilyLsb() -> u8)?,
+            call!(Operation::DeviceFamilyMsb, *identity, DeviceFamilyMsb() -> u8)?,
+        ],
+        model_number: [
+            call!(Operation::DeviceFamilyModelNumberLsb, *identity, DeviceFamilyModelNumberLsb() -> u8)?,
+            call!(Operation::DeviceFamilyModelNumberMsb, *identity, DeviceFamilyModelNumberMsb() -> u8)?,
+        ],
+        software_revision_level: bytes(
+            Operation::SoftwareRevisionLevel,
+            this,
+            vtable.SoftwareRevisionLevel,
+        )?,
+    })
+}
+
+/// The service's numbers of `block`.
+fn platform_terminal_block(
+    block: &MidiGroupTerminalBlock,
+) -> Result<PlatformGroupTerminalBlock, Error> {
+    let first_group = call!(
+        Operation::GroupTerminalBlockFirstGroup,
+        *block,
+        FirstGroup() -> Option<MidiGroup>
+    )?
+    .ok_or(Error::Refused {
+        operation: Operation::GroupTerminalBlockFirstGroup,
+    })?;
+    Ok(PlatformGroupTerminalBlock {
+        number: call!(Operation::GroupTerminalBlockNumber, *block, Number() -> u8)?,
+        name: call!(Operation::GroupTerminalBlockName, *block, Name() -> HSTRING)?
+            .to_string_lossy(),
+        direction: call!(
+            Operation::GroupTerminalBlockDirection,
+            *block,
+            Direction() -> MidiGroupTerminalBlockDirection
+        )?
+        .0,
+        protocol: call!(
+            Operation::GroupTerminalBlockProtocol,
+            *block,
+            Protocol() -> MidiGroupTerminalBlockProtocol
+        )?
+        .0,
+        first_group: call!(Operation::Index, first_group, Index() -> u8)?,
+        group_count: call!(Operation::GroupTerminalBlockGroupCount, *block, GroupCount() -> u8)?,
+        max_input_bandwidth: call!(
+            Operation::MaxDeviceInputBandwidthIn4KBitsPerSecondUnits,
+            *block,
+            MaxDeviceInputBandwidthIn4KBitsPerSecondUnits() -> u16
+        )?,
+        max_output_bandwidth: call!(
+            Operation::MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits,
+            *block,
+            MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits() -> u16
         )?,
     })
 }

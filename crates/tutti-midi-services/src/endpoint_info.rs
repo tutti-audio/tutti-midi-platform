@@ -4,10 +4,14 @@
 //!
 //! The numbers are the spec's (M2-104 §7.1.2, §7.1.8), so the mapping runs on every target.
 
+use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
-use tutti_ump::function_block::{Info, UserInterfaceHint};
+use tutti_ump::function_block::{GroupsSpanned, Info, UserInterfaceHint};
+use tutti_ump::midi1::U7;
+use tutti_ump::midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
+use tutti_ump::midi1::sysex::ManufacturerId;
 use tutti_ump::reserved::MaybeReserved;
-use tutti_ump::stream::{self, Protocol, UmpVersion};
+use tutti_ump::stream::{self, ProductInstanceId, Protocol, UmpVersion};
 use tutti_ump::sysex8::MaxStreams;
 
 /// One Function Block an endpoint declares, as its Function Block Info Notification
@@ -19,6 +23,93 @@ pub struct FunctionBlockInfo {
     /// Its name, or `None` when the name is blank: the block has none, or its name has not
     /// been received yet (the endpoint's `discovery_complete` tells which, once it is true).
     pub name: Option<String>,
+}
+
+/// Which way a Group Terminal Block's messages go, from the block's point of view
+/// (`MidiGroupTerminalBlockDirection`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GroupTerminalBlockDirection {
+    /// `Bidirectional`: the block both sends and receives messages.
+    Bidirectional,
+    /// `BlockInput`: the block receives messages.
+    BlockInput,
+    /// `BlockOutput`: the block sends messages.
+    BlockOutput,
+    /// A number the service defines no name for.
+    Other(i32),
+}
+
+/// The protocol a Group Terminal Block uses (`MidiGroupTerminalBlockProtocol`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GroupTerminalBlockProtocol {
+    /// `Unknown`: not known or not set.
+    Unknown,
+    /// `Midi1Message64`: the MIDI 1.0 protocol, packets up to 64 bits.
+    Midi1Message64,
+    /// `Midi1Message64WithJitterReduction`: as `Midi1Message64`, with Jitter Reduction
+    /// Timestamps.
+    Midi1Message64WithJitterReduction,
+    /// `Midi1Message128`: the MIDI 1.0 protocol, packets up to 128 bits.
+    Midi1Message128,
+    /// `Midi1Message128WithJitterReduction`: as `Midi1Message128`, with Jitter Reduction
+    /// Timestamps.
+    Midi1Message128WithJitterReduction,
+    /// `Midi2`: the MIDI 2.0 protocol.
+    Midi2,
+    /// `Midi2WithJitterReduction`: the MIDI 2.0 protocol, with Jitter Reduction Timestamps.
+    Midi2WithJitterReduction,
+    /// A number the service defines no name for.
+    Other(i32),
+}
+
+/// One Group Terminal Block a USB device declares (`MidiGroupTerminalBlock`, from the USB
+/// MIDI 2.0 descriptors). A device with Function Blocks is read through them instead.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GroupTerminalBlock {
+    /// `Number`: the block number.
+    pub number: u8,
+    /// `Name`: from the USB descriptors, or `None` when it is empty.
+    pub name: Option<String>,
+    /// `Direction`.
+    pub direction: GroupTerminalBlockDirection,
+    /// `Protocol`.
+    pub protocol: GroupTerminalBlockProtocol,
+    /// `FirstGroup`: the first Group the block covers.
+    pub first_group: MaybeReserved<Group>,
+    /// `GroupCount`: how many Groups it covers.
+    pub group_count: MaybeReserved<GroupsSpanned>,
+    /// `MaxDeviceInputBandwidthIn4KBitsPerSecondUnits`: the device's maximum input bandwidth,
+    /// in units of 4 kilobits per second.
+    pub max_device_input_bandwidth_in_4k_bits_per_second_units: u16,
+    /// `MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits`: the device's maximum output
+    /// bandwidth, in units of 4 kilobits per second.
+    pub max_device_output_bandwidth_in_4k_bits_per_second_units: u16,
+}
+
+/// One Group Terminal Block as the service's properties give it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlatformGroupTerminalBlock {
+    pub(crate) number: u8,
+    /// Empty for a block with no name.
+    pub(crate) name: String,
+    pub(crate) direction: i32,
+    pub(crate) protocol: i32,
+    pub(crate) first_group: u8,
+    pub(crate) group_count: u8,
+    pub(crate) max_input_bandwidth: u16,
+    pub(crate) max_output_bandwidth: u16,
+}
+
+/// The device identity as the service's properties give it: the byte arrays as read, of
+/// whatever length the service wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlatformDeviceIdentity {
+    pub(crate) system_exclusive_id: Vec<u8>,
+    pub(crate) family: [u8; 2],
+    pub(crate) model_number: [u8; 2],
+    pub(crate) software_revision_level: Vec<u8>,
 }
 
 /// One Function Block as the service's properties give it.
@@ -64,6 +155,17 @@ pub struct EndpointInfo {
     pub info: stream::EndpointInfo,
     /// The Function Blocks it declares, in the service's order.
     pub blocks: Vec<FunctionBlockInfo>,
+    /// The device identity the endpoint declared (its Device Identity Notification, M2-104
+    /// §7.1.3). `None` when the service holds none or one that is not a valid Identity Reply:
+    /// a manufacturer id that is none (`00 00 00`) or a byte above 7 bits.
+    pub identity: Option<IdentityReply>,
+    /// The Product Instance Id the endpoint declared (M2-104 §7.1.5). `None` when the
+    /// service's text is not one: it holds a byte outside printable ASCII or is longer than 42
+    /// bytes. It is empty when the endpoint declares none.
+    pub product_instance_id: Option<ProductInstanceId>,
+    /// The Group Terminal Blocks a USB device declares, in the service's order; none for any
+    /// other endpoint.
+    pub group_terminal_blocks: Vec<GroupTerminalBlock>,
     /// The protocol the service and the endpoint agreed on, filled in by MIDI 2.0 protocol
     /// negotiation. `None` when they have agreed on none (yet), which is neither MIDI 1.0 nor
     /// MIDI 2.0.
@@ -144,6 +246,65 @@ pub(crate) fn function_block(block: &PlatformFunctionBlockInfo) -> FunctionBlock
             max_sysex8_streams: MaxStreams::new(block.max_sysex8_streams),
         },
         name: (!block.name.is_empty()).then(|| block.name.clone()),
+    }
+}
+
+/// The Identity Reply `identity` reads as, or `None` when it is none: a System Exclusive id
+/// that is not three bytes of a manufacturer id, or any byte above 7 bits.
+pub(crate) fn device_identity(identity: &PlatformDeviceIdentity) -> Option<IdentityReply> {
+    let manufacturer =
+        ManufacturerId::new(identity.system_exclusive_id.as_slice().try_into().ok()?)?;
+    let pair =
+        |bytes: [u8; 2]| -> Option<[U7; 2]> { Some([U7::new(bytes[0])?, U7::new(bytes[1])?]) };
+    let revision: [u8; 4] = identity
+        .software_revision_level
+        .as_slice()
+        .try_into()
+        .ok()?;
+    let revision = [
+        U7::new(revision[0])?,
+        U7::new(revision[1])?,
+        U7::new(revision[2])?,
+        U7::new(revision[3])?,
+    ];
+    Some(IdentityReply {
+        manufacturer,
+        family_code: pair(identity.family)?,
+        family_member_code: pair(identity.model_number)?,
+        software_revision_level: SoftwareRevisionLevel::from(revision),
+    })
+}
+
+/// The Product Instance Id `text` reads as, or `None` when it is not one.
+pub(crate) fn product_instance_id(text: &str) -> Option<ProductInstanceId> {
+    ProductInstanceId::new(text).ok()
+}
+
+/// The Group Terminal Block `block` reads as, its name `None` when empty.
+pub(crate) fn group_terminal_block(block: &PlatformGroupTerminalBlock) -> GroupTerminalBlock {
+    GroupTerminalBlock {
+        number: block.number,
+        name: (!block.name.is_empty()).then(|| block.name.clone()),
+        direction: match block.direction {
+            0 => GroupTerminalBlockDirection::Bidirectional,
+            1 => GroupTerminalBlockDirection::BlockInput,
+            2 => GroupTerminalBlockDirection::BlockOutput,
+            other => GroupTerminalBlockDirection::Other(other),
+        },
+        protocol: match block.protocol {
+            0 => GroupTerminalBlockProtocol::Unknown,
+            1 => GroupTerminalBlockProtocol::Midi1Message64,
+            2 => GroupTerminalBlockProtocol::Midi1Message64WithJitterReduction,
+            3 => GroupTerminalBlockProtocol::Midi1Message128,
+            4 => GroupTerminalBlockProtocol::Midi1Message128WithJitterReduction,
+            17 => GroupTerminalBlockProtocol::Midi2,
+            18 => GroupTerminalBlockProtocol::Midi2WithJitterReduction,
+            other => GroupTerminalBlockProtocol::Other(other),
+        },
+        first_group: MaybeReserved::from_raw(block.first_group),
+        group_count: MaybeReserved::from_raw(block.group_count),
+        max_device_input_bandwidth_in_4k_bits_per_second_units: block.max_input_bandwidth,
+        max_device_output_bandwidth_in_4k_bits_per_second_units: block.max_output_bandwidth,
     }
 }
 
@@ -333,5 +494,149 @@ mod tests {
                 UserInterfaceHint::Sender
             ]
         );
+    }
+
+    fn identity() -> PlatformDeviceIdentity {
+        PlatformDeviceIdentity {
+            system_exclusive_id: vec![0x00, 0x20, 0x29],
+            family: [0x01, 0x02],
+            model_number: [0x03, 0x04],
+            software_revision_level: vec![1, 2, 3, 4],
+        }
+    }
+
+    /// MIDI 1.0 Device Inquiry (M2-104 §7.1.3): the service's bytes are the reply's fields, the
+    /// family and model number least significant byte first.
+    #[test]
+    fn an_identity_reads_as_the_reply_with_those_bytes() {
+        let read = device_identity(&identity()).expect("a valid identity");
+        let u7 = |byte| U7::new(byte).unwrap();
+        assert_eq!(
+            read.manufacturer,
+            ManufacturerId::new([0x00, 0x20, 0x29]).unwrap()
+        );
+        assert_eq!(read.family_code, [u7(1), u7(2)]);
+        assert_eq!(read.family_member_code, [u7(3), u7(4)]);
+        assert_eq!(
+            read.software_revision_level,
+            SoftwareRevisionLevel::from([1, 2, 3, 4].map(u7))
+        );
+    }
+
+    /// "00 and 00 00 00 are not to be used" as a manufacturer id, and every byte is 7 bits: an
+    /// identity that breaks either, or has a byte array of the wrong length, is none.
+    #[test]
+    fn an_identity_that_is_no_reply_is_none() {
+        let none = [
+            PlatformDeviceIdentity {
+                system_exclusive_id: vec![0, 0, 0],
+                ..identity()
+            },
+            PlatformDeviceIdentity {
+                family: [0x80, 0],
+                ..identity()
+            },
+            PlatformDeviceIdentity {
+                software_revision_level: vec![1, 2, 3, 0x80],
+                ..identity()
+            },
+            PlatformDeviceIdentity {
+                system_exclusive_id: vec![0x20],
+                ..identity()
+            },
+            PlatformDeviceIdentity {
+                software_revision_level: vec![1, 2, 3],
+                ..identity()
+            },
+        ];
+        for identity in none {
+            assert_eq!(device_identity(&identity), None, "{identity:?}");
+        }
+    }
+
+    /// M2-104 §7.1.5: an Id is printable ASCII of at most 42 bytes, and may be empty.
+    #[test]
+    fn a_product_instance_id_is_printable_ascii_of_at_most_42_bytes() {
+        assert_eq!(product_instance_id("SN-0001").unwrap().as_str(), "SN-0001");
+        assert!(product_instance_id("").unwrap().is_empty());
+        assert_eq!(product_instance_id("caf\u{e9}"), None);
+        assert_eq!(product_instance_id(&"x".repeat(43)), None);
+    }
+
+    fn terminal_block() -> PlatformGroupTerminalBlock {
+        PlatformGroupTerminalBlock {
+            number: 1,
+            name: String::new(),
+            direction: 0,
+            protocol: 17,
+            first_group: 0,
+            group_count: 4,
+            max_input_bandwidth: 3,
+            max_output_bandwidth: 5,
+        }
+    }
+
+    /// The service's `MidiGroupTerminalBlockDirection` and `MidiGroupTerminalBlockProtocol`
+    /// numbers read as the names Microsoft gives them; any other number is kept.
+    #[test]
+    fn a_terminal_blocks_numbers_read_as_their_names() {
+        let read = |direction, protocol| {
+            let block = group_terminal_block(&PlatformGroupTerminalBlock {
+                direction,
+                protocol,
+                ..terminal_block()
+            });
+            (block.direction, block.protocol)
+        };
+        assert_eq!(
+            read(1, 0),
+            (
+                GroupTerminalBlockDirection::BlockInput,
+                GroupTerminalBlockProtocol::Unknown
+            )
+        );
+        assert_eq!(
+            read(2, 18),
+            (
+                GroupTerminalBlockDirection::BlockOutput,
+                GroupTerminalBlockProtocol::Midi2WithJitterReduction
+            )
+        );
+        assert_eq!(read(0, 3).1, GroupTerminalBlockProtocol::Midi1Message128);
+        assert_eq!(
+            read(7, 9),
+            (
+                GroupTerminalBlockDirection::Other(7),
+                GroupTerminalBlockProtocol::Other(9)
+            )
+        );
+    }
+
+    /// A block's numbers pass through, an empty name as none, and its Groups read as the
+    /// spec's Group and count fields.
+    #[test]
+    fn a_terminal_blocks_fields_pass_through() {
+        let read = group_terminal_block(&PlatformGroupTerminalBlock {
+            name: "Keys".into(),
+            ..terminal_block()
+        });
+        assert_eq!(read.name.as_deref(), Some("Keys"));
+        assert_eq!(read.number, 1);
+        assert_eq!(read.first_group.value().map(|g| g.get()), Some(0));
+        assert_eq!(read.group_count.value().map(|n| n.get()), Some(4));
+        assert_eq!(
+            read.max_device_input_bandwidth_in_4k_bits_per_second_units,
+            3
+        );
+        assert_eq!(
+            read.max_device_output_bandwidth_in_4k_bits_per_second_units,
+            5
+        );
+        assert_eq!(group_terminal_block(&terminal_block()).name, None);
+        let reserved = group_terminal_block(&PlatformGroupTerminalBlock {
+            group_count: 17,
+            ..terminal_block()
+        });
+        assert!(matches!(reserved.group_count, MaybeReserved::Reserved(_)));
     }
 }

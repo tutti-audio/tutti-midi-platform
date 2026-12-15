@@ -6,10 +6,8 @@ use std::ffi::CStr;
 use std::ops::BitOr;
 use std::os::raw::c_char;
 use std::ptr::NonNull;
-use std::sync::Arc;
 
 use crate::client::{Client, c_name};
-use crate::endpoint_info::EndpointInfo;
 use crate::error::{Error, Operation, check};
 use crate::sys;
 
@@ -304,6 +302,11 @@ impl PortType {
     /// `SND_SEQ_PORT_TYPE_APPLICATION`: This port belongs to an application, such as a sequencer or editor.
     pub const APPLICATION: Self = Self(sys::SND_SEQ_PORT_TYPE_APPLICATION);
 
+    /// The set a port reports, bits this crate has no name for kept.
+    pub(crate) const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
     /// The bits, as alsa-lib takes them.
     #[must_use]
     pub const fn bits(self) -> u32 {
@@ -322,56 +325,46 @@ impl BitOr for PortType {
 /// `-ENOENT`: no client or port after this one, the end of a query.
 const ENOENT: i32 = -2;
 
-/// One port of another client.
+/// One client the sequencer lists (`snd_seq_query_next_client`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PortEntry {
+pub struct ClientInfo {
+    /// The client's number.
+    pub id: ClientId,
+    /// The client's name (`snd_seq_client_info_get_name`).
+    pub name: String,
+}
+
+/// One port the sequencer lists (`snd_seq_query_next_port`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortInfo {
     /// The port's address.
     pub address: Address,
-    /// The owning client's name, or `Client <id>` when it reports none.
-    pub client_name: String,
-    /// The port's name, or `Port <n>` when it reports none.
+    /// The port's name (`snd_seq_port_info_get_name`).
     pub name: String,
     /// What the port allows.
     pub caps: PortCaps,
-    /// The client's UMP Endpoint, when the sequencer has one: a genuine UMP
-    /// endpoint rather than a legacy client reached through the kernel's
-    /// converter. The same record, shared, for every port of a client.
-    pub endpoint: Option<Arc<EndpointInfo>>,
+    /// What the port is.
+    pub port_type: PortType,
 }
 
-/// What [`Client::list_ports`] found.
-#[derive(Debug)]
-pub struct Ports {
-    /// The ports found, in the sequencer's order.
-    pub ports: Vec<PortEntry>,
-    /// The first error that stopped the listing early, when one did: a query
-    /// that failed with anything but `-ENOENT`, the end of a list (a client that
-    /// exits during the listing answers `-ENXIO`), or an Endpoint query or an
-    /// allocation that failed. `ports` is then missing some ports.
-    pub error: Option<Error>,
-}
-
-/// A C string alsa-lib owns, copied. `None` for NULL: "the library reported no
-/// name" and "the name is empty" are different, and the caller substitutes its
-/// own label for the former.
-fn owned(ptr: *const c_char) -> Option<String> {
+/// A C string alsa-lib owns, copied: its text, lossily, and empty for NULL.
+fn owned(ptr: *const c_char) -> String {
     if ptr.is_null() {
-        return None;
+        return String::new();
     }
     // SAFETY: non-NULL, and alsa-lib's info getters return NUL-terminated
     // strings valid until the owning info record is freed or changed; copied
     // at once, so nothing borrows past that point.
-    Some(
-        unsafe { CStr::from_ptr(ptr) }
-            .to_string_lossy()
-            .into_owned(),
-    )
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// A `snd_seq_port_info_t`.
-pub(crate) struct PortInfo(NonNull<sys::snd_seq_port_info_t>);
+#[derive(Debug)]
+pub(crate) struct PortInfoRecord(NonNull<sys::snd_seq_port_info_t>);
 
-impl PortInfo {
+impl PortInfoRecord {
     pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_port_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
@@ -389,7 +382,7 @@ impl PortInfo {
     }
 }
 
-impl Drop for PortInfo {
+impl Drop for PortInfoRecord {
     fn drop(&mut self) {
         // SAFETY: allocated by `new` and freed here, once.
         unsafe { sys::snd_seq_port_info_free(self.0.as_ptr()) };
@@ -397,9 +390,10 @@ impl Drop for PortInfo {
 }
 
 /// A `snd_seq_client_info_t`.
-pub(crate) struct ClientInfo(NonNull<sys::snd_seq_client_info_t>);
+#[derive(Debug)]
+pub(crate) struct ClientInfoRecord(NonNull<sys::snd_seq_client_info_t>);
 
-impl ClientInfo {
+impl ClientInfoRecord {
     pub(crate) fn new() -> Result<Self, Error> {
         let mut ptr: *mut sys::snd_seq_client_info_t = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out-pointer.
@@ -417,103 +411,160 @@ impl ClientInfo {
     }
 }
 
-impl Drop for ClientInfo {
+impl Drop for ClientInfoRecord {
     fn drop(&mut self) {
         // SAFETY: allocated by `new` and freed here, once.
         unsafe { sys::snd_seq_client_info_free(self.0.as_ptr()) };
     }
 }
 
-impl Client {
-    /// Every port of every client but this one and the kernel's own (Timer,
-    /// Announce), which are not devices.
-    ///
-    /// Offering this client's own port back as a device invites a feedback
-    /// loop, and it is never what a caller meant.
-    #[must_use]
-    pub fn list_ports(&self) -> Ports {
-        let mut out = Ports {
-            ports: Vec::new(),
-            error: None,
-        };
-        let (cinfo, pinfo) = match (ClientInfo::new(), PortInfo::new()) {
-            (Ok(cinfo), Ok(pinfo)) => (cinfo, pinfo),
-            (Err(error), _) | (_, Err(error)) => {
-                out.error = Some(error);
-                return out;
-            }
-        };
-        let seq = self.raw();
+/// The clients the sequencer lists, from [`Client::clients`]: each one is a
+/// `snd_seq_query_next_client`. An item is an error when a query failed
+/// (the iterator then ends) or answered a number that is no client.
+#[derive(Debug)]
+pub struct Clients<'a> {
+    client: &'a Client,
+    record: ClientInfoRecord,
+    ended: bool,
+}
 
-        // SAFETY: `cinfo` is a live record; `query_next_client` walks from the
-        // id set here, and -1 starts at the first.
-        unsafe { sys::snd_seq_client_info_set_client(cinfo.as_ptr(), -1) };
-        loop {
-            // SAFETY: `seq` is open and `cinfo` is a live record.
-            let rc = unsafe { sys::snd_seq_query_next_client(seq, cinfo.as_ptr()) };
-            if rc < 0 {
-                out.end_of(rc, Operation::QueryNextClient);
-                break;
-            }
-            // SAFETY: `cinfo` is a live record the query just filled.
-            let client = unsafe { sys::snd_seq_client_info_get_client(cinfo.as_ptr()) };
-            if client == i32::from(self.id.get()) || client == sys::SND_SEQ_CLIENT_SYSTEM {
-                continue;
-            }
-            // SAFETY: as above; the name is copied before the record changes.
-            let client_name = owned(unsafe { sys::snd_seq_client_info_get_name(cinfo.as_ptr()) })
-                .unwrap_or_else(|| format!("Client {client}"));
+impl Iterator for Clients<'_> {
+    type Item = Result<ClientInfo, Error>;
 
-            // SAFETY: `pinfo` is a live record.
-            unsafe {
-                sys::snd_seq_port_info_set_client(pinfo.as_ptr(), client);
-                sys::snd_seq_port_info_set_port(pinfo.as_ptr(), -1);
-            }
-            let mut ump: Option<Option<Arc<EndpointInfo>>> = None;
-            loop {
-                // SAFETY: `seq` is open and `pinfo` is a live record.
-                let rc = unsafe { sys::snd_seq_query_next_port(seq, pinfo.as_ptr()) };
-                if rc < 0 {
-                    out.end_of(rc, Operation::QueryNextPort);
-                    break;
-                }
-                // SAFETY: `pinfo` is a live record the query just filled.
-                let (port, caps) = unsafe {
-                    (
-                        sys::snd_seq_port_info_get_port(pinfo.as_ptr()),
-                        sys::snd_seq_port_info_get_capability(pinfo.as_ptr()),
-                    )
-                };
-                let Some(address) = Address::from_ints(client, port) else {
-                    // A port the sequencer lists with a number past its tables
-                    // is not offered, and the listing records the error.
-                    out.error.get_or_insert(Error::NotAddress { client, port });
-                    continue;
-                };
-                // SAFETY: as above; the name is copied before the record changes.
-                let name = owned(unsafe { sys::snd_seq_port_info_get_name(pinfo.as_ptr()) })
-                    .unwrap_or_else(|| format!("Port {port}"));
-                if ump.is_none() {
-                    match self.endpoint_info(address.client()) {
-                        Ok(endpoint) => ump = Some(endpoint.map(Arc::new)),
-                        // Not knowing a port's Endpoint is not a legacy port: the
-                        // client's ports are left out and the look is short.
-                        Err(error) => {
-                            out.error.get_or_insert(error);
-                            break;
-                        }
-                    }
-                }
-                out.ports.push(PortEntry {
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.ended {
+            return None;
+        }
+        // SAFETY: `self.client` is open and `record` is a live record, which the
+        // query reads the last client from and fills with the next.
+        let rc = unsafe { sys::snd_seq_query_next_client(self.client.raw(), self.record.as_ptr()) };
+        if rc == ENOENT {
+            self.ended = true;
+            return None;
+        }
+        if let Err(error) = check(rc, Operation::QueryNextClient) {
+            self.ended = true;
+            return Some(Err(error));
+        }
+        // SAFETY: `record` is a live record the query just filled; the name is
+        // copied before the record changes.
+        let (id, name) = unsafe {
+            (
+                sys::snd_seq_client_info_get_client(self.record.as_ptr()),
+                owned(sys::snd_seq_client_info_get_name(self.record.as_ptr())),
+            )
+        };
+        Some(
+            ClientId::from_int(id)
+                .map(|id| ClientInfo { id, name })
+                .ok_or(Error::Number { what: "client", id }),
+        )
+    }
+}
+
+impl std::iter::FusedIterator for Clients<'_> {}
+
+/// The ports of one client the sequencer lists, from [`Client::ports`]: each one is a
+/// `snd_seq_query_next_port`. An item is an error when a query failed (the iterator then
+/// ends) or answered a port past the sequencer's tables.
+#[derive(Debug)]
+pub struct Ports<'a> {
+    client: &'a Client,
+    record: PortInfoRecord,
+    /// The client's number, for an error naming a port past the tables.
+    number: i32,
+    ended: bool,
+}
+
+impl Iterator for Ports<'_> {
+    type Item = Result<PortInfo, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.ended {
+            return None;
+        }
+        // SAFETY: `self.client` is open and `record` is a live record, which the
+        // query reads the last port from and fills with the next.
+        let rc = unsafe { sys::snd_seq_query_next_port(self.client.raw(), self.record.as_ptr()) };
+        if rc == ENOENT {
+            self.ended = true;
+            return None;
+        }
+        if let Err(error) = check(rc, Operation::QueryNextPort) {
+            self.ended = true;
+            return Some(Err(error));
+        }
+        // SAFETY: `record` is a live record the query just filled; the name is
+        // copied before the record changes.
+        let (port, name, caps, port_type) = unsafe {
+            (
+                sys::snd_seq_port_info_get_port(self.record.as_ptr()),
+                owned(sys::snd_seq_port_info_get_name(self.record.as_ptr())),
+                sys::snd_seq_port_info_get_capability(self.record.as_ptr()),
+                sys::snd_seq_port_info_get_type(self.record.as_ptr()),
+            )
+        };
+        Some(
+            Address::from_ints(self.number, port)
+                .map(|address| PortInfo {
                     address,
-                    client_name: client_name.clone(),
                     name,
                     caps: PortCaps::from_bits(caps),
-                    endpoint: ump.clone().flatten(),
-                });
-            }
+                    port_type: PortType::from_bits(port_type),
+                })
+                .ok_or(Error::NotAddress {
+                    client: self.number,
+                    port,
+                }),
+        )
+    }
+}
+
+impl std::iter::FusedIterator for Ports<'_> {}
+
+impl Client {
+    /// The sequencer's clients in order (`snd_seq_query_next_client`), this one and the
+    /// system client among them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NullPointer`] or the code of the allocation that failed; each query's
+    /// failure is an item.
+    pub fn clients(&self) -> Result<Clients<'_>, Error> {
+        let record = ClientInfoRecord::new()?;
+        // SAFETY: `record` is a live record; the query walks from the client set
+        // here, and -1 starts at the first.
+        unsafe { sys::snd_seq_client_info_set_client(record.as_ptr(), -1) };
+        Ok(Clients {
+            client: self,
+            record,
+            ended: false,
+        })
+    }
+
+    /// The ports of `client` in order (`snd_seq_query_next_port`). For a client that does
+    /// not exist (or exits during the walk) the query answers `-ENXIO`, which is the one
+    /// item.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NullPointer`] or the code of the allocation that failed; each query's
+    /// failure is an item.
+    pub fn ports(&self, client: ClientId) -> Result<Ports<'_>, Error> {
+        let record = PortInfoRecord::new()?;
+        let number = i32::from(client.get());
+        // SAFETY: `record` is a live record; the query walks from the port set here,
+        // and -1 starts at the first.
+        unsafe {
+            sys::snd_seq_port_info_set_client(record.as_ptr(), number);
+            sys::snd_seq_port_info_set_port(record.as_ptr(), -1);
         }
-        out
+        Ok(Ports {
+            client: self,
+            record,
+            number,
+            ended: false,
+        })
     }
 
     /// Creates a port on this client with `caps` and `port_type`, and returns its number.
@@ -587,7 +638,7 @@ impl Client {
         port: PortId,
         edit: impl FnOnce(*mut sys::snd_seq_port_info_t),
     ) -> Result<(), Error> {
-        let info = PortInfo::new()?;
+        let info = PortInfoRecord::new()?;
         // SAFETY: `self.raw()` is open and `info` is a live record.
         let rc =
             unsafe { sys::snd_seq_get_port_info(self.raw(), i32::from(port.get()), info.as_ptr()) };
@@ -610,18 +661,6 @@ impl Client {
             // SAFETY: `info` is a live record, filled from this client's port.
             unsafe { sys::snd_seq_port_info_set_capability(info, caps.bits()) };
         })
-    }
-}
-
-impl Ports {
-    /// Records why a query ended: `-ENOENT` is the end of the list and nothing
-    /// is wrong; any other code leaves the walk short.
-    fn end_of(&mut self, rc: i32, operation: Operation) {
-        if rc != ENOENT
-            && let Err(error) = check(rc, operation)
-        {
-            self.error.get_or_insert(error);
-        }
     }
 }
 

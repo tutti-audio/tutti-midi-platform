@@ -14,8 +14,8 @@
 use std::time::Duration;
 
 use tutti_alsa::{
-    Address, Client, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, PortCaps, PortId,
-    PortType, Read, UmpVersion,
+    Address, Client, ClientId, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, PortCaps,
+    PortId, PortInfo, PortType, Read, UmpVersion,
 };
 use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
 use tutti_midi1::control_change::ControllerNumber;
@@ -60,6 +60,25 @@ fn wait_input(client: &Client) -> bool {
             "poll: {error}"
         );
     }
+}
+
+/// The name `looker` finds for client `id` (`snd_seq_query_next_client`).
+fn client_name_of(looker: &Client, id: ClientId) -> Option<String> {
+    looker
+        .clients()
+        .expect("the client query")
+        .map(|client| client.expect("a client"))
+        .find(|client| client.id == id)
+        .map(|client| client.name)
+}
+
+/// The ports `looker` finds for client `id` (`snd_seq_query_next_port`).
+fn ports_of(looker: &Client, id: ClientId) -> Vec<PortInfo> {
+    looker
+        .ports(id)
+        .expect("the port query")
+        .map(|port| port.expect("a port"))
+        .collect()
 }
 
 /// A legacy client whose port a UMP client reads, and the UMP client.
@@ -425,13 +444,7 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
 
     let sender = Client::open(&format!("tutti-alsa-peer-{tag}"), UmpVersion::Midi2).expect("peer");
-    let listing = sender.list_ports();
-    assert!(listing.error.is_none(), "{:?}", listing.error);
-    let ports: Vec<_> = listing
-        .ports
-        .iter()
-        .filter(|entry| entry.address.client() == device.id())
-        .collect();
+    let ports = ports_of(&sender, device.id());
     assert_eq!(
         ports
             .iter()
@@ -440,8 +453,9 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
         [0, 1, 2],
         "the Endpoint port, then Group 1 and Group 2"
     );
-    assert!(ports.iter().all(|entry| entry.client_name == name));
+    assert_eq!(client_name_of(&sender, device.id()), Some(name));
     assert_ne!(ports[0].caps.bits() & PortCaps::UMP_ENDPOINT.bits(), 0);
+    assert_ne!(ports[0].port_type.bits() & PortType::MIDI_UMP.bits(), 0);
     assert!(ports[0].caps.can_write_to());
     assert!(
         ports[1..]
@@ -502,11 +516,81 @@ fn a_client_name_is_kept_and_a_longer_one_is_refused() {
             PortType::MIDI_GENERIC,
         )
         .expect("a port");
-    let listing = peer.list_ports();
-    let entry = listing
-        .ports
-        .iter()
-        .find(|entry| entry.address == Address::new(client.id(), port))
-        .expect("the port is listed");
-    assert_eq!(entry.client_name, renamed);
+    assert!(
+        ports_of(&peer, client.id())
+            .iter()
+            .any(|entry| entry.address == Address::new(client.id(), port)),
+        "the port is listed"
+    );
+    assert_eq!(client_name_of(&peer, client.id()), Some(renamed));
+}
+
+/// The queries list what the sequencer has, unfiltered and in its order: the system client 0 with
+/// its Timer (port 0) and Announce (port 1) ports, a client's own ports with the name, caps and
+/// type they were created with, and no port for a client that does not exist.
+#[test]
+fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
+    let tag = std::process::id();
+    let name = format!("tutti-alsa-listed-{tag}");
+    let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
+    let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
+    let caps = PortCaps::WRITE | PortCaps::SUBS_WRITE;
+    let first = client.open_port("first", caps, kind).expect("a port");
+    let second = client
+        .open_port("second", PortCaps::READ | PortCaps::SUBS_READ, kind)
+        .expect("a port");
+
+    let clients: Vec<_> = client
+        .clients()
+        .expect("the client query")
+        .map(|found| found.expect("a client"))
+        .collect();
+    assert!(clients.windows(2).all(|pair| pair[0].id < pair[1].id));
+    assert_eq!(clients[0].id, ClientId::of(0), "the system client is first");
+    assert_eq!(clients[0].name, "System");
+    assert!(
+        clients
+            .iter()
+            .any(|found| found.id == client.id() && found.name == name)
+    );
+
+    let system = ports_of(&client, ClientId::of(0));
+    assert_eq!(
+        system.iter().map(|port| port.address).collect::<Vec<_>>(),
+        [Address::of(0, 0), Address::ANNOUNCE]
+    );
+    assert_eq!(
+        (system[0].name.as_str(), system[1].name.as_str()),
+        ("Timer", "Announce")
+    );
+
+    let own = ports_of(&client, client.id());
+    assert_eq!(
+        own,
+        [
+            PortInfo {
+                address: Address::new(client.id(), first),
+                name: "first".to_owned(),
+                caps,
+                port_type: kind,
+            },
+            PortInfo {
+                address: Address::new(client.id(), second),
+                name: "second".to_owned(),
+                caps: PortCaps::READ | PortCaps::SUBS_READ,
+                port_type: kind,
+            },
+        ]
+    );
+    let absent = (0..192u8)
+        .map(ClientId::of)
+        .find(|id| clients.iter().all(|found| found.id != *id))
+        .expect("a client number nobody holds");
+    let mut none = client.ports(absent).expect("the port query");
+    let refused = none
+        .next()
+        .expect("the query's answer")
+        .expect_err("no such client");
+    assert_eq!(refused.raw_os_error(), Some(-libc::ENXIO));
+    assert!(none.next().is_none(), "the walk ends after its error");
 }

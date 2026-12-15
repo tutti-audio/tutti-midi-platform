@@ -18,7 +18,7 @@
 //! | File | Holds |
 //! |---|---|
 //! | `client.rs` | `Client`: an open sequencer client in UMP MIDI-2.0 mode (or a legacy one), closed on drop; `UmpVersion`; `poll_descriptors`, the client's input descriptors as `libc::pollfd`s for the caller's own `poll(2)` |
-//! | `ports.rs` | `Address`, `ClientId`, `PortId`, `PortCaps`, `PortType` (a port's client and number, what it allows, what it is); `open_port`, `connect_from`, `connect_to`, `list_ports` (`Ports`, `PortEntry`) |
+//! | `ports.rs` | `Address`, `ClientId`, `PortId`, `PortCaps`, `PortType` (a port's client and number, what it allows, what it is); `open_port`, `connect_from`, `connect_to`; `clients` and `ports`, iterators over `snd_seq_query_next_client` and `snd_seq_query_next_port` (`Clients`, `Ports`, `ClientInfo`, `PortInfo`) |
 //! | `input.rs` | `read_event` and `Read`; `Event`, an event copied out of alsa-lib's buffer (a UMP message, a `Notification` or `Other`) |
 //! | `output.rs` | `send_to_subscribers`, `send_to_subscribers_at` and `output_free` |
 //! | `clock.rs` | `Queue`: the queue a timestamping port reads its timestamps from, and the clock that says what time it is now (`start_queue`, `set_port_timestamping`) |
@@ -74,4 +74,6 @@ pub use error::{Error, Operation};
 pub use input::{Event, Read};
 pub use legacy::LegacyEvent;
 pub use notification::Notification;
-pub use ports::{Address, ClientId, PortCaps, PortEntry, PortId, PortType, Ports};
+pub use ports::{
+    Address, ClientId, ClientInfo, Clients, PortCaps, PortId, PortInfo, PortType, Ports,
+};

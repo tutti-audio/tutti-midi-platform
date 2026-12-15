@@ -249,10 +249,6 @@ pub(crate) const SND_SEQ_CLIENT_UMP_MIDI_1_0: c_int = 1;
 /// `SND_SEQ_CLIENT_UMP_MIDI_2_0` — the client speaks UMP with MIDI 2.0 protocol.
 pub(crate) const SND_SEQ_CLIENT_UMP_MIDI_2_0: c_int = 2;
 
-/// `SND_SEQ_CLIENT_SYSTEM` — the kernel's own client, which owns the announce
-/// port.
-pub(crate) const SND_SEQ_CLIENT_SYSTEM: c_int = 0;
-
 /// `SND_SEQ_EVENT_CLIENT_START` — announced when a client opens; the event's data
 /// begins with its `snd_seq_addr_t`.
 pub(crate) const SND_SEQ_EVENT_CLIENT_START: u8 = 60;
@@ -484,6 +480,8 @@ unsafe extern "C" {
     pub(crate) fn snd_seq_port_info_get_name(info: *const snd_seq_port_info_t) -> *const c_char;
     /// The port's `SND_SEQ_PORT_CAP_*` bits.
     pub(crate) fn snd_seq_port_info_get_capability(info: *const snd_seq_port_info_t) -> c_uint;
+    /// The port's `SND_SEQ_PORT_TYPE_*` bits.
+    pub(crate) fn snd_seq_port_info_get_type(info: *const snd_seq_port_info_t) -> c_uint;
     /// Fill `info` from one of `seq`'s own ports.
     pub(crate) fn snd_seq_get_port_info(
         seq: *mut snd_seq_t,

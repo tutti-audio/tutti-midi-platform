@@ -99,7 +99,7 @@ mod sys;
 #[cfg(alsa_ump_create)]
 mod ump_endpoint;
 
-pub use client::{Client, ClientId, UmpVersion};
+pub use client::{Client, ClientId, MAX_CLIENT_NAME, UmpVersion};
 pub use clock::Queue;
 pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
 pub use error::{Error, Operation};

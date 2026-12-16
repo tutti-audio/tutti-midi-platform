@@ -64,9 +64,11 @@ pub(crate) fn c_name(name: &str) -> Result<CString, Error> {
     CString::new(name).map_err(|source| Error::NulInName { source })
 }
 
-/// The longest client name in bytes: `snd_seq_client_info_t`'s `name` is 64 bytes with the
-/// NUL, and `snd_seq_set_client_name` copies at most 63.
-pub(crate) const MAX_CLIENT_NAME: usize = 63;
+/// The longest client name in bytes that the sequencer keeps: alsa-lib's
+/// `snd_seq_client_info_t` holds a `name` of 64 bytes with its NUL, and
+/// `snd_seq_set_client_name` copies at most 63. A longer name is refused with
+/// [`Error::NameTooLong`], never cut.
+pub const MAX_CLIENT_NAME: usize = 63;
 
 /// A client name as a C string.
 ///

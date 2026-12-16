@@ -105,6 +105,10 @@ impl Client {
     /// a scheduled send needs a cell of, until the queue delivers it. A send
     /// that finds the pool full is refused.
     ///
+    /// Each call allocates and frees the pool record it reads (`snd_seq_client_pool_malloc`),
+    /// so call it where an allocation is allowed: before a scheduled multi-packet send, never
+    /// from a thread that must not allocate.
+    ///
     /// # Errors
     ///
     /// `snd_seq_get_client_pool`'s code.

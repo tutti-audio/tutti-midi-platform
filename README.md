@@ -11,7 +11,7 @@ Safe Rust bindings to the operating systems' MIDI APIs: ALSA's sequencer on Linu
 | Crate | The API | Platform |
 |---|---|---|
 | `tutti-alsa` | the ALSA sequencer and its UMP interface | Linux (needs `libasound2-dev` and `pkg-config` to build) |
-| `tutti-core-midi` | CoreMIDI, with MIDI 2.0 virtual endpoints and device endpoints | macOS |
+| `tutti-core-midi` | CoreMIDI, with MIDI 2.0 virtual endpoints and device endpoints | macOS 15 or later |
 | `tutti-winmm` | the Windows Multimedia MIDI API (MIDI 1.0 bytes) | Windows |
 | `tutti-midi-services` | Windows MIDI Services (`Windows.Devices.Midi2`) | Windows |
 

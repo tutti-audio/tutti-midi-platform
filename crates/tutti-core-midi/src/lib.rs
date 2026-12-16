@@ -4,10 +4,17 @@
 //! The crate is empty off macOS, except for the parts that make no OS call. Every `unsafe`
 //! call into CoreMIDI is inside the crate, behind safe handles.
 //!
+//! # Minimum macOS
+//!
+//! macOS 15 is the minimum. The crate links the UMP classes (`MIDIUMPEndpointManager`,
+//! `MIDIUMPMutableEndpoint`) and the notification constants directly, so a binary that
+//! uses it does not start on an older macOS. The build's deployment target is 15.0
+//! (`.cargo/config.toml`).
+//!
 //! # The OS API and its units
 //!
 //! The API is CoreMIDI (`MIDIServices.h`: the `MIDIEventList` calls of macOS 11 and the
-//! `MIDIUMPMutableEndpoint` class of macOS 15) and the Mach host clock. Messages cross the
+//! `MIDIUMPMutableEndpoint` class) and the Mach host clock. Messages cross the
 //! crate as `tutti_ump` types. CoreMIDI's own forms stay: a `MIDITimeStamp` is `HostTime`, host
 //! ticks that `Timebase` converts to nanoseconds, rounding down both ways; a failure is an
 //! `OSStatus`; an object is named by its `MIDIUniqueID` (`UniqueId`).
@@ -20,7 +27,7 @@
 //! and the notification closure of the `Client`, which runs on the run loop where
 //! `MIDIClientCreate` was first called in the process (`MIDINotifyProc`: the thread of
 //! `Client::new`, unless another library in the process created a client before it).
-//! From macOS 15 the same closure receives the four notifications of `MIDIUMPEndpointManager`, delivered on
+//! The same closure receives the four notifications of `MIDIUMPEndpointManager`, delivered on
 //! the thread that posts them (macOS 26.6: the client's own notification thread); see `Client::new`.
 //! `RunLoop::current` names the calling thread's loop, `RunLoop::run` runs it and `RunLoop::stop` ends it.
 //!
@@ -47,8 +54,7 @@
 //! - `VirtualSource` and `VirtualDestination` are endpoints the process makes, with a
 //!   protocol of its choice.
 //! - `VirtualEndpoint` is a UMP Endpoint the process makes, with Function Blocks
-//!   (`FunctionBlock`) and an `UmpSender`. It needs macOS 15, and its creation is
-//!   `Error::UmpEndpointUnsupported` before that.
+//!   (`FunctionBlock`) and an `UmpSender`.
 //! - `endpoints` lists the UMP Endpoints and Function Blocks CoreMIDI reports, as
 //!   `EndpointInfo` and `FunctionBlockInfo`.
 //! - `Error` names the CoreMIDI function that failed (`Operation`) and its status.

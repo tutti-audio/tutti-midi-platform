@@ -402,7 +402,6 @@ mod coremidi {
     use coremidi_sys::{MIDIEndpointRef, MIDIProtocolID};
     use objc2::AnyThread;
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::AnyClass;
     use objc2_core_midi::{
         MIDI2DeviceInfo, MIDI2DeviceManufacturer, MIDI2DeviceRevisionLevel,
         MIDIProtocolID as Protocol_, MIDIUMPFunctionBlockDirection, MIDIUMPFunctionBlockMIDI1Info,
@@ -578,9 +577,8 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::UmpEndpointUnsupported`] before macOS 15, [`Error::Exception`] when
-        /// CoreMIDI raises an Objective-C exception, and [`Error::NoObject`] when it
-        /// refuses to make the endpoint.
+        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// [`Error::NoObject`] when it refuses to make the endpoint.
         pub fn create<F>(self, on_ump: F) -> Result<VirtualEndpoint, Error>
         where
             F: FnMut(Message) + Send + 'static,
@@ -594,13 +592,6 @@ mod coremidi {
                 ..
             } = self;
             let protocol = protocol_id(protocol);
-            // `ClassType::class` panics on a missing class; the lookup by name is the
-            // availability check.
-            if AnyClass::get(c"MIDIUMPMutableEndpoint").is_none()
-                || AnyClass::get(c"MIDIUMPMutableFunctionBlock").is_none()
-            {
-                return Err(Error::UmpEndpointUnsupported);
-            }
             // Declared before the endpoint, so it drops after the endpoint is taken
             // down: the endpoint's callback reads it.
             let mut receiver = Receiver::ump(on_ump);

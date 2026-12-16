@@ -2,7 +2,8 @@
 
 Safe Rust bindings to Apple's CoreMIDI and the host clock: MIDI 2.0 virtual ports and device endpoints.
 
-It is empty off macOS.
+It is empty off macOS. macOS 15 is the minimum: the crate links the UMP classes and
+notification constants directly, and the build targets macOS 15.0.
 
 This crate is part of [tutti-midi-platform](https://github.com/tutti-audio/tutti-midi-platform), the bindings to the operating systems' MIDI APIs.
 

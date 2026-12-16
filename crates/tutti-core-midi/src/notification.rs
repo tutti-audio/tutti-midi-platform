@@ -104,7 +104,7 @@ pub struct UmpFunctionBlockUpdate {
 }
 
 /// A notification of a CoreMIDI client: a `MIDINotification` by its `messageID` with the
-/// payload that message carries, or, from macOS 15, one of the four notifications of
+/// payload that message carries, or one of the four notifications of
 /// `MIDIUMPEndpointManager`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -130,15 +130,15 @@ pub enum Notification {
         /// `errorCode`, an `OSStatus`.
         error_code: i32,
     },
-    /// `MIDIUMPEndpointWasAddedNotification` (macOS 15): a UMP Endpoint was discovered.
+    /// `MIDIUMPEndpointWasAddedNotification`: a UMP Endpoint was discovered.
     UmpEndpointAdded(UmpEndpoint),
-    /// `MIDIUMPEndpointWasRemovedNotification` (macOS 15): a UMP Endpoint is no longer
+    /// `MIDIUMPEndpointWasRemovedNotification`: a UMP Endpoint is no longer
     /// available.
     UmpEndpointRemoved(UmpEndpoint),
-    /// `MIDIUMPEndpointWasUpdatedNotification` (macOS 15): a UMP Endpoint updated its stream
+    /// `MIDIUMPEndpointWasUpdatedNotification`: a UMP Endpoint updated its stream
     /// configuration or changed the state of one of its Function Blocks.
     UmpEndpointUpdated(UmpEndpoint),
-    /// `MIDIUMPFunctionBlockWasUpdatedNotification` (macOS 15): a Function Block's enabled
+    /// `MIDIUMPFunctionBlockWasUpdatedNotification`: a Function Block's enabled
     /// state, Group configuration, UI hint or MIDI 1.0 status changed.
     UmpFunctionBlockUpdated(UmpFunctionBlockUpdate),
     /// Any other `messageID`, or a message too short for the structure its `messageID`

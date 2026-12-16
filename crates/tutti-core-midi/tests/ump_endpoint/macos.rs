@@ -23,11 +23,6 @@ use tutti_units::Losses;
 
 use crate::support::OsFunctionBlock;
 
-/// What a case that needs `MIDIUMPMutableEndpoint` reports on a macOS before 15, where
-/// it checked the refusal by name and nothing else.
-const BEFORE_15: &str =
-    "macOS before 15 has no MIDIUMPMutableEndpoint: only its refusal was checked";
-
 const KEYS: &str = "tutti-core-midi-test Keys";
 const PORT: &str = "tutti-core-midi-test Port";
 
@@ -167,29 +162,20 @@ fn jr() -> Ump {
 }
 
 /// Creates the endpoint of the cases, without waiting for the manager to announce it, with its Product Instance Id, the longest one (42
-/// characters, M2-104 §7.1.5): `Some` on
-/// macOS 15 or later, where it must be created, and `None` before it, where it
-/// must be refused by name. The name and the id are unique on the machine, so a
+/// characters, M2-104 §7.1.5). The name and the id are unique on the machine, so a
 /// case never meets an endpoint of another case or of another test run.
 fn endpoint_unannounced(
     on_ump: impl FnMut(Message) + Send + 'static,
-) -> Option<(VirtualEndpoint, Vec<FunctionBlock>, String)> {
-    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
+) -> (VirtualEndpoint, Vec<FunctionBlock>, String) {
     let id = format!("{:x<42}", crate::support::unique_name("t"));
-    let created = create(
+    let (endpoint, blocks) = create(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&id),
         &[(keys(), Some(KEYS)), (port(), Some(PORT))],
         on_ump,
-    );
-    if major >= 15 {
-        let (endpoint, blocks) = created.expect("macOS 15 creates the endpoint");
-        Some((endpoint, blocks, id))
-    } else {
-        assert_eq!(created.err(), Some(Error::UmpEndpointUnsupported));
-        crate::support::skip(BEFORE_15);
-        None
-    }
+    )
+    .expect("macOS 15 creates the endpoint");
+    (endpoint, blocks, id)
 }
 
 /// Waits for the manager's `UmpEndpointAdded` for the endpoint whose source and destination are
@@ -216,10 +202,10 @@ fn announced(endpoint: &VirtualEndpoint) -> Notification {
 /// [`endpoint_unannounced`], once the manager has announced the endpoint, so a listing holds it.
 fn endpoint(
     on_ump: impl FnMut(Message) + Send + 'static,
-) -> Option<(VirtualEndpoint, Vec<FunctionBlock>, String)> {
-    let created = endpoint_unannounced(on_ump)?;
+) -> (VirtualEndpoint, Vec<FunctionBlock>, String) {
+    let created = endpoint_unannounced(on_ump);
     announced(&created.0);
-    Some(created)
+    created
 }
 
 /// The listed endpoint whose Product Instance Id is `id`. Finding it is the
@@ -241,11 +227,7 @@ fn listed(id: &str) -> EndpointInfo {
 /// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 bytes ("shall not be any longer
 /// than 42 bytes", §7.1.5).
 pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
-    let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
-        // Before macOS 15 the listing is refused by name too.
-        assert_eq!(endpoints().err(), Some(Error::UmpEndpointUnsupported));
-        return;
-    };
+    let (endpoint, _blocks, id) = endpoint(|_| {});
     let ours = listed(&id);
     assert!(
         ours.name
@@ -279,8 +261,8 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
             info.groups_spanned.value().map(GroupsSpanned::get),
         )
     };
-    // The listing carries a block's registered direction from macOS 26 and reads 0 before
-    // it (`endpoints`).
+    // The listing carries a block's registered direction from macOS 26 and reads 0 on
+    // macOS 15 (`endpoints`).
     let direction = |info: Info, registered: Direction| {
         let major = crate::support::macos_major().expect("sw_vers names the macOS version");
         if major >= 26 {
@@ -319,20 +301,12 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
         midi_ci_version: 2,
         ..base(0)
     });
-    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
     let refused = create(
         "tutti-core-midi-test-ci",
         &instance("tutti-core-midi-test-ci"),
         &[(ci, None)],
         |_| {},
     );
-    if major < 15 {
-        // Before macOS 15 there is no endpoint to register on; the block's refusal is
-        // checked without CoreMIDI in the unit tests of `platform_blocks`.
-        assert_eq!(refused.err(), Some(Error::UmpEndpointUnsupported));
-        crate::support::skip(BEFORE_15);
-        return;
-    }
     assert_eq!(
         refused.err(),
         Some(Error::Block(BlockRefusal::MidiCiVersion {
@@ -350,11 +324,9 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
 /// the one sent arrives.
 pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {
     let (tx, rx) = mpsc::channel();
-    let Some((endpoint, _blocks, id)) = endpoint(move |message| {
+    let (endpoint, _blocks, id) = endpoint(move |message| {
         let _ = tx.send(message.ump);
-    }) else {
-        return;
-    };
+    });
     let destination = find_destination(
         listed(&id)
             .destination_unique_id
@@ -377,9 +349,7 @@ pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {
 /// source. CoreMIDI sends messages of its own first, so the port is read until
 /// the one sent arrives.
 pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source() {
-    let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
-        return;
-    };
+    let (endpoint, _blocks, id) = endpoint(|_| {});
     let source = find_source(
         listed(&id)
             .source_unique_id
@@ -718,9 +688,7 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
 /// observed, since CoreMIDI accepts a send on a disposed reference silently.)
 pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
     use std::sync::atomic::AtomicBool;
-    let Some((endpoint, _, _)) = endpoint(|_| {}) else {
-        return;
-    };
+    let (endpoint, _, _) = endpoint(|_| {});
     let sender = endpoint.sender();
     let dropped = Arc::new(AtomicBool::new(false));
     let (started_tx, started_rx) = mpsc::channel();
@@ -759,9 +727,7 @@ pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
 /// A send on a sender whose endpoint was dropped is refused by name, and its
 /// counters still read.
 pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
-    let Some((endpoint, _, _)) = endpoint(|_| {}) else {
-        return;
-    };
+    let (endpoint, _, _) = endpoint(|_| {});
     let sender = endpoint.sender();
     assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
     drop(endpoint);
@@ -779,11 +745,6 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
 /// does not change, stay what `info` read before. A handle's `number` is the number
 /// `info` reads, before and after, and the two blocks' numbers differ.
 pub(crate) fn a_changed_non_static_block_reads_back_what_was_written() {
-    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
-    if major < 15 {
-        crate::support::skip(BEFORE_15);
-        return;
-    }
     let (endpoint, blocks) = create_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&crate::support::unique_name("tutti-core-midi")),
@@ -849,11 +810,6 @@ pub(crate) fn a_changed_non_static_block_reads_back_what_was_written() {
 /// dropped, a call on the block it registered is `EndpointGone`, and the block's
 /// number still reads.
 pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
-    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
-    if major < 15 {
-        crate::support::skip(BEFORE_15);
-        return;
-    }
     let (endpoint, blocks) = create_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&crate::support::unique_name("tutti-core-midi")),
@@ -886,9 +842,7 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
 /// whether the sender was taken before the hide or while hidden, and after the endpoint is shown
 /// again the same senders publish.
 pub(crate) fn a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_when_shown() {
-    let Some((endpoint, _blocks, _id)) = endpoint(|_| {}) else {
-        return;
-    };
+    let (endpoint, _blocks, _id) = endpoint(|_| {});
     let before = endpoint.sender();
     assert_eq!(before.send_at(HostTime::now(), &jr()), Ok(()));
     not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
@@ -912,11 +866,6 @@ pub(crate) fn a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_whe
 
 /// A sender taken before the endpoint is first enabled is refused by name until it is.
 pub(crate) fn a_sender_of_an_endpoint_never_enabled_is_refused_by_name() {
-    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
-    if major < 15 {
-        crate::support::skip(BEFORE_15);
-        return;
-    }
     let endpoint = VirtualEndpoint::builder(
         main_thread(),
         client(),
@@ -940,9 +889,7 @@ pub(crate) fn a_sender_of_an_endpoint_never_enabled_is_refused_by_name() {
 /// by the ids of its source and destination once it is enabled, and of a removed endpoint once
 /// it is dropped.
 pub(crate) fn the_client_is_told_of_a_ump_endpoint_published_and_removed() {
-    let Some((endpoint, _blocks, _id)) = endpoint_unannounced(|_| {}) else {
-        return;
-    };
+    let (endpoint, _blocks, _id) = endpoint_unannounced(|_| {});
     let source = endpoint.source().expect("the endpoint has a source").id();
     let destination = endpoint
         .destination()
@@ -991,9 +938,7 @@ pub(crate) fn a_second_client_is_refused_by_name() {
 /// CoreMIDI lists for it, they are found as a source and a destination by those ids, and the source is
 /// the one the sender publishes on.
 pub(crate) fn the_endpoints_source_and_destination_are_the_listed_ones() {
-    let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
-        return;
-    };
+    let (endpoint, _blocks, id) = endpoint(|_| {});
     let listing = listed(&id);
     let source = endpoint.source().expect("the endpoint has a source");
     let destination = endpoint

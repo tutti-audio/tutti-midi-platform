@@ -1,0 +1,4 @@
+# macOS 15 is the minimum for tutti-core-midi: it links the UMP classes and notification
+# constants directly. The compiler reads this variable as the deployment target of every macOS build.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"

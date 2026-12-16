@@ -11,8 +11,7 @@
 //! manager's cache takes an endpoint a moment after it is enabled.
 //!
 //! Each case that reads CoreMIDI's own listing of UMP Endpoints (`endpoints`)
-//! reads it as another app would. The class exists from macOS 15: a case creates
-//! the endpoint on 15 or later and asserts the refusal by name before it.
+//! reads it as another app would.
 
 #[path = "../support/mod.rs"]
 mod support;

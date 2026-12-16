@@ -184,12 +184,12 @@ mod coremidi {
         /// calling thread's loop, and [`RunLoop::run`](crate::RunLoop::run) runs it. The closure must not wait on a call into CoreMIDI. A panic out of it is contained: the notification is lost and
         /// [`panic_count`](Self::panic_count) counts it.
         ///
-        /// From macOS 15 the closure also receives the four notifications of
+        /// The closure also receives the four notifications of
         /// `MIDIUMPEndpointManager` ([`UmpEndpointAdded`](Notification::UmpEndpointAdded),
         /// [`UmpEndpointRemoved`](Notification::UmpEndpointRemoved),
         /// [`UmpEndpointUpdated`](Notification::UmpEndpointUpdated) and
-        /// [`UmpFunctionBlockUpdated`](Notification::UmpFunctionBlockUpdated)); before it only
-        /// the client's own. `MIDIUMPEndpointManager.h` names no thread for them: each is
+        /// [`UmpFunctionBlockUpdated`](Notification::UmpFunctionBlockUpdated)).
+        /// `MIDIUMPEndpointManager.h` names no thread for them: each is
         /// delivered on the thread that posts it, and on macOS 26.6 that was the thread the
         /// client's notifications arrive on, with the client's own notification for the same
         /// change beside it (a UMP Endpoint's change also arrives as a

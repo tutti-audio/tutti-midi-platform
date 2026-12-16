@@ -1,4 +1,4 @@
-//! The UMP Endpoints and Function Blocks CoreMIDI reports (macOS 15).
+//! The UMP Endpoints and Function Blocks CoreMIDI reports.
 
 use crate::error::Error;
 use tutti_ump::function_block::{Count, Info, Midi1Bandwidth, UserInterfaceHint};
@@ -84,7 +84,6 @@ mod coremidi {
     use crate::error::{Error, catch};
     use coremidi_sys::{MIDIProtocolID, kMIDIProtocol_1_0, kMIDIProtocol_2_0};
     use objc2::rc::autoreleasepool;
-    use objc2::runtime::AnyClass;
     use objc2_core_midi::{
         MIDI2DeviceInfo, MIDIUMPEndpoint, MIDIUMPEndpointManager, MIDIUMPFunctionBlock,
         MIDIUMPProtocolOptions,
@@ -170,19 +169,13 @@ mod coremidi {
     ///
     /// # Errors
     ///
-    /// [`Error::UmpEndpointUnsupported`] before macOS 15,
     /// [`Error::Exception`] when CoreMIDI raises an Objective-C
     /// exception, and [`Error::OsValue`] for a number CoreMIDI reports that the spec's field
     /// cannot hold.
     pub fn endpoints() -> Result<Vec<EndpointInfo>, Error> {
-        // `ClassType::class` panics on a missing class; the lookup by name is the
-        // availability check.
-        if AnyClass::get(c"MIDIUMPEndpointManager").is_none() {
-            return Err(Error::UmpEndpointUnsupported);
-        }
         autoreleasepool(|_| {
             catch(|| {
-                // SAFETY: the class exists (checked above), `sharedInstance` and
+                // SAFETY: `sharedInstance` and
                 // `UMPEndpoints` take no arguments, and the arrays they return are
                 // owned (`Retained`), so they outlive the reads. The header names no
                 // thread the manager may be read on: this relies on what was observed

@@ -148,10 +148,6 @@ pub enum Error {
     /// `set_enabled(false)`): it has no source to publish on until it is enabled.
     #[error("the endpoint is disabled, so it has no source to send on")]
     EndpointHidden,
-    /// The OS has no UMP Endpoint classes (`MIDIUMPEndpointManager`,
-    /// `MIDIUMPMutableEndpoint`; before macOS 15).
-    #[error("this macOS has no UMP Endpoint classes (before macOS 15)")]
-    UmpEndpointUnsupported,
     /// A Function Block CoreMIDI cannot carry.
     #[error(transparent)]
     Block(#[from] BlockRefusal),

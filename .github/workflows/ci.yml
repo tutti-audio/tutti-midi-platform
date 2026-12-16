@@ -39,6 +39,12 @@ jobs:
         env:
           DOCS_RS: "1"
       - run: cargo clippy -p tutti-winmm -p tutti-midi-services --target x86_64-pc-windows-msvc --all-targets --all-features --locked
+      # tutti-alsa is empty off Linux and every crate is empty on the web: each still has to build there (the toolchain file names the target).
+      - run: cargo clippy -p tutti-alsa --target aarch64-apple-darwin --all-targets --all-features --locked
+        env:
+          DOCS_RS: "1"
+      - run: cargo clippy -p tutti-alsa --target x86_64-pc-windows-msvc --all-targets --all-features --locked
+      - run: cargo clippy --workspace --target wasm32-unknown-unknown --all-targets --all-features --locked
 
   # CoreMIDI: the unit and integration tests need the OS's MIDI server, which a macOS runner has.
   # The `ump_endpoint` target is `harness = false` and each of its cases relies on running in its

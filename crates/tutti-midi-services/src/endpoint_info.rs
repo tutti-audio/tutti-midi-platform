@@ -6,7 +6,9 @@
 
 use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
-use tutti_ump::function_block::{GroupsSpanned, Info, UserInterfaceHint};
+use tutti_ump::function_block::{
+    GroupsSpanned, Info, Midi1Bandwidth, UserInterfaceHint, ci_version,
+};
 use tutti_ump::midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_ump::midi1::sysex::ManufacturerId;
 use tutti_ump::midi1::{U7, U14};
@@ -240,11 +242,6 @@ fn byte(member: Member, value: i32) -> Result<u8, OutOfField> {
     u8::try_from(value).map_err(|_| OutOfField { member, value })
 }
 
-/// A field where `0` is none and any other byte is the field's value or its reserved raw.
-fn none_or_value<T: Copy + TryFrom<u8>>(raw: u8) -> Option<MaybeReserved<T>> {
-    (raw != 0).then(|| MaybeReserved::from_raw(raw))
-}
-
 /// The Function Block `block` reads as, its name `None` when empty. The UI hint is the two
 /// bits the wire carries, so a number above 3 is not a hint.
 ///
@@ -268,10 +265,10 @@ pub(crate) fn function_block(
             number: MaybeReserved::from_raw(block.number),
             direction: MaybeReserved::from_raw(byte(Member::Direction, block.direction)?),
             user_interface_hint,
-            midi1: none_or_value(byte(Member::RepresentsMidi10Connection, block.midi1)?),
+            midi1: Midi1Bandwidth::read(byte(Member::RepresentsMidi10Connection, block.midi1)?),
             first_group: MaybeReserved::from_raw(block.first_group),
             groups_spanned: MaybeReserved::from_raw(block.groups),
-            midi_ci_version: none_or_value(block.ci_version),
+            midi_ci_version: ci_version::read(block.ci_version),
             max_sysex8_streams: MaxStreams::new(block.max_sysex8_streams),
         },
         name: (!block.name.is_empty()).then(|| block.name.clone()),

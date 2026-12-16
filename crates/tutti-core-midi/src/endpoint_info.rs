@@ -1,7 +1,7 @@
 //! The UMP Endpoints and Function Blocks CoreMIDI reports (macOS 15).
 
 use crate::error::Error;
-use tutti_ump::function_block::{Count, Info, UserInterfaceHint};
+use tutti_ump::function_block::{Count, Info, Midi1Bandwidth, UserInterfaceHint};
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::sysex8::MaxStreams;
 
@@ -16,11 +16,6 @@ fn byte(what: &'static str, value: i32) -> Result<u8, Error> {
         what,
         value: i64::from(value),
     })
-}
-
-/// A field where `0` is none and any other byte is the field's value or its reserved raw.
-fn none_or_value<T: Copy + TryFrom<u8>>(raw: u8) -> Option<MaybeReserved<T>> {
-    (raw != 0).then(|| MaybeReserved::from_raw(raw))
 }
 
 /// How many Function Blocks an Endpoint has, as the count of the blocks CoreMIDI listed. An
@@ -73,7 +68,7 @@ impl BlockNumbers {
             number: MaybeReserved::from_raw(self.id),
             direction: MaybeReserved::from_raw(byte("direction", self.direction)?),
             user_interface_hint: ui_hint,
-            midi1: none_or_value(byte("MIDI 1.0 port status", self.midi1)?),
+            midi1: Midi1Bandwidth::read(byte("MIDI 1.0 port status", self.midi1)?),
             first_group: MaybeReserved::from_raw(self.first_group),
             groups_spanned: MaybeReserved::from_raw(self.groups),
             midi_ci_version: None,
@@ -353,7 +348,7 @@ pub use coremidi::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tutti_ump::function_block::{Direction, Midi1Bandwidth};
+    use tutti_ump::function_block::Direction;
 
     fn numbers() -> BlockNumbers {
         BlockNumbers {

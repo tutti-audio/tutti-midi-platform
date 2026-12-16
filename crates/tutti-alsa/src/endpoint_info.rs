@@ -18,7 +18,7 @@ use tutti_midi1::{U7, U14};
 use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::{
-    GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, Number, UserInterfaceHint,
+    GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, Number, UserInterfaceHint, ci_version,
 };
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{self, ProductInstanceId, Protocol, UmpVersion};
@@ -185,11 +185,6 @@ fn byte(what: &'static str, value: u32) -> Result<u8, Error> {
     u8::try_from(value).map_err(|_| Error::OsValue { what, value })
 }
 
-/// A field where `0` is none and any other byte is the field's value or its reserved raw.
-fn none_or_value<T: Copy + TryFrom<u8>>(raw: u8) -> Option<MaybeReserved<T>> {
-    (raw != 0).then(|| MaybeReserved::from_raw(raw))
-}
-
 /// The numbers of a `snd_ump_block_info_t`, as alsa-lib gets and sets them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BlockFields {
@@ -253,7 +248,7 @@ impl BlockFields {
             groups_spanned: MaybeReserved::from_raw(byte("Group span", self.num_groups)?),
             // The record's number as the kernel holds it, read as the wire does: `0` is
             // none and a byte above 0x1F is reserved.
-            midi_ci_version: none_or_value(byte("MIDI-CI version", self.midi_ci_version)?),
+            midi_ci_version: ci_version::read(byte("MIDI-CI version", self.midi_ci_version)?),
             max_sysex8_streams: MaxStreams::new(byte("SysEx 8 streams", self.sysex8_streams)?),
         })
     }

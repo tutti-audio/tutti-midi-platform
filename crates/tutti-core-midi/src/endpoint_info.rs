@@ -257,10 +257,6 @@ mod coremidi {
     /// The Device Identity `info` holds, or `None` when a byte is not 7 bits or the
     /// manufacturer bytes are no id.
     fn identity_of(info: &MIDI2DeviceInfo) -> Option<IdentityReply> {
-        let pair = |value: u16| {
-            let value = U14::new(value)?;
-            Some([value.lsb(), value.msb()])
-        };
         let bytes = |raw: [u8; 4]| -> Option<[U7; 4]> {
             Some([
                 U7::new(raw[0])?,
@@ -281,8 +277,8 @@ mod coremidi {
         let [a, b, c] = manufacturer;
         Some(IdentityReply {
             manufacturer: ManufacturerId::new([a, b, c])?,
-            family_code: pair(family)?,
-            family_member_code: pair(model)?,
+            family_code: U14::new(family)?,
+            family_member_code: U14::new(model)?,
             software_revision_level: SoftwareRevisionLevel::from(bytes(revision)?),
         })
     }

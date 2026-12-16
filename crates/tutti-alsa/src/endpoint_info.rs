@@ -11,10 +11,10 @@ use std::ffi::CStr;
 #[cfg(alsa_ump_create)]
 use std::ffi::CString;
 use std::os::raw::c_char;
-#[cfg(alsa_ump_create)]
-use tutti_midi1::U7;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_midi1::sysex::ManufacturerId;
+#[cfg(alsa_ump_create)]
+use tutti_midi1::{U7, U14};
 use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::{
@@ -143,7 +143,7 @@ impl IdentityNumbers {
     /// The record's numbers for `device`.
     pub(crate) fn from_device(device: &IdentityReply) -> Self {
         let [a, b, c] = device.manufacturer.to_bytes().map(U7::get);
-        let pair = |[lsb, msb]: [U7; 2]| u16::from(msb.get()) << 8 | u16::from(lsb.get());
+        let pair = |value: U14| u16::from(value.msb().get()) << 8 | u16::from(value.lsb().get());
         Self {
             manufacturer: u32::from(a) << 16 | u32::from(b) << 8 | u32::from(c),
             family: pair(device.family_code),
@@ -163,8 +163,8 @@ impl IdentityNumbers {
         let [model_msb, model_lsb] = self.model.to_be_bytes();
         Some(IdentityReply {
             manufacturer: ManufacturerId::new([a, b, c])?,
-            family_code: [U7::new(family_lsb)?, U7::new(family_msb)?],
-            family_member_code: [U7::new(model_lsb)?, U7::new(model_msb)?],
+            family_code: U14::from_msb_lsb(U7::new(family_msb)?, U7::new(family_lsb)?),
+            family_member_code: U14::from_msb_lsb(U7::new(model_msb)?, U7::new(model_lsb)?),
             software_revision_level: SoftwareRevisionLevel::from([
                 U7::new(self.revision[0])?,
                 U7::new(self.revision[1])?,
@@ -578,8 +578,8 @@ mod tests {
     fn identity() -> IdentityReply {
         IdentityReply {
             manufacturer: ManufacturerId::new([0x00, 0x21, 0x09]).unwrap(),
-            family_code: [u7(0x11), u7(0x22)],
-            family_member_code: [u7(0x33), u7(0x44)],
+            family_code: U14::from_msb_lsb(u7(0x22), u7(0x11)),
+            family_member_code: U14::from_msb_lsb(u7(0x44), u7(0x33)),
             software_revision_level: SoftwareRevisionLevel::from([0x55, 0x66, 0x77, 0x7F].map(u7)),
         }
     }

@@ -420,12 +420,6 @@ mod coremidi {
     use tutti_ump::{Group, Ump};
     use tutti_units::Losses;
 
-    /// A 14-bit value as the two 7-bit bytes the wire holds it in, LSB first (M2-104
-    /// §7.1.3): `MIDIUInteger14`.
-    fn uinteger14(bytes: [U7; 2]) -> u16 {
-        u16::from(bytes[0].get()) | (u16::from(bytes[1].get()) << 7)
-    }
-
     /// A CoreMIDI virtual UMP Endpoint (`MIDIUMPMutableEndpoint`).
     ///
     /// The type is the OS's object and its steps are the OS's, each one CoreMIDI call
@@ -985,8 +979,8 @@ mod coremidi {
                 MIDI2DeviceManufacturer {
                     sysExIDByte: device.manufacturer.to_bytes().map(U7::get),
                 },
-                uinteger14(device.family_code),
-                uinteger14(device.family_member_code),
+                device.family_code.get(),
+                device.family_member_code.get(),
                 MIDI2DeviceRevisionLevel {
                     revisionLevel: device.software_revision_level.get().map(U7::get),
                 },

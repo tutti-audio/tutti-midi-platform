@@ -8,7 +8,7 @@ use tutti_core_midi::{
     Output, VirtualDestination, VirtualEndpoint, VirtualSource, endpoints, find_destination,
     find_source, flush_all_output,
 };
-use tutti_midi1::U7;
+use tutti_midi1::{U7, U14};
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_midi1::sysex::ManufacturerId;
 use tutti_rt_main_thread::MainThreadMarker;
@@ -126,8 +126,8 @@ fn identity() -> IdentityReply {
     let u7 = |byte| U7::new(byte).unwrap();
     IdentityReply {
         manufacturer: ManufacturerId::NON_COMMERCIAL,
-        family_code: [u7(1), u7(2)],
-        family_member_code: [u7(3), u7(4)],
+        family_code: U14::from_msb_lsb(u7(2), u7(1)),
+        family_member_code: U14::from_msb_lsb(u7(4), u7(3)),
         software_revision_level: SoftwareRevisionLevel::from([1, 2, 3, 4].map(u7)),
     }
 }

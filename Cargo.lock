@@ -506,12 +506,12 @@ dependencies = [
 [[package]]
 name = "tutti-midi-set"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=69a8a7dc70c7207d2dfad652ada132b159b2729e#69a8a7dc70c7207d2dfad652ada132b159b2729e"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=ea1cdac310c0d09417139d999911ae3e69a68c64#ea1cdac310c0d09417139d999911ae3e69a68c64"
 
 [[package]]
 name = "tutti-midi1"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=69a8a7dc70c7207d2dfad652ada132b159b2729e#69a8a7dc70c7207d2dfad652ada132b159b2729e"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=ea1cdac310c0d09417139d999911ae3e69a68c64#ea1cdac310c0d09417139d999911ae3e69a68c64"
 dependencies = [
  "bytemuck",
  "thiserror",
@@ -556,15 +556,15 @@ source = "git+https://github.com/tutti-audio/tutti-rt?rev=107df38c922971f816c809
 dependencies = [
  "loom",
  "tutti-rt-atomic-cell",
- "tutti-rt-scope",
+ "tutti-rt-scope 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=107df38c922971f816c809a874fa36eec90ebfbe)",
 ]
 
 [[package]]
 name = "tutti-rt-lock"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=107df38c922971f816c809a874fa36eec90ebfbe#107df38c922971f816c809a874fa36eec90ebfbe"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=9bbe158f54e65a3e6c680288386d835326410e2d#9bbe158f54e65a3e6c680288386d835326410e2d"
 dependencies = [
- "tutti-rt-scope",
+ "tutti-rt-scope 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=9bbe158f54e65a3e6c680288386d835326410e2d)",
 ]
 
 [[package]]
@@ -591,9 +591,14 @@ version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-rt?rev=107df38c922971f816c809a874fa36eec90ebfbe#107df38c922971f816c809a874fa36eec90ebfbe"
 
 [[package]]
+name = "tutti-rt-scope"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=9bbe158f54e65a3e6c680288386d835326410e2d#9bbe158f54e65a3e6c680288386d835326410e2d"
+
+[[package]]
 name = "tutti-ump"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=69a8a7dc70c7207d2dfad652ada132b159b2729e#69a8a7dc70c7207d2dfad652ada132b159b2729e"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=ea1cdac310c0d09417139d999911ae3e69a68c64#ea1cdac310c0d09417139d999911ae3e69a68c64"
 dependencies = [
  "bytemuck",
  "libm",

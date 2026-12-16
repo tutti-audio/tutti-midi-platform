@@ -7,9 +7,9 @@
 use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::{GroupsSpanned, Info, UserInterfaceHint};
-use tutti_ump::midi1::U7;
 use tutti_ump::midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_ump::midi1::sysex::ManufacturerId;
+use tutti_ump::midi1::{U7, U14};
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{self, ProductInstanceId, Protocol, UmpVersion};
 use tutti_ump::sysex8::MaxStreams;
@@ -283,8 +283,7 @@ pub(crate) fn function_block(
 pub(crate) fn device_identity(identity: &PlatformDeviceIdentity) -> Option<IdentityReply> {
     let manufacturer =
         ManufacturerId::new(identity.system_exclusive_id.as_slice().try_into().ok()?)?;
-    let pair =
-        |bytes: [u8; 2]| -> Option<[U7; 2]> { Some([U7::new(bytes[0])?, U7::new(bytes[1])?]) };
+    let pair = U14::from_le_bytes;
     let revision: [u8; 4] = identity
         .software_revision_level
         .as_slice()
@@ -596,8 +595,8 @@ mod tests {
             read.manufacturer,
             ManufacturerId::new([0x00, 0x20, 0x29]).unwrap()
         );
-        assert_eq!(read.family_code, [u7(1), u7(2)]);
-        assert_eq!(read.family_member_code, [u7(3), u7(4)]);
+        assert_eq!(read.family_code, U14::from_msb_lsb(u7(2), u7(1)));
+        assert_eq!(read.family_member_code, U14::from_msb_lsb(u7(4), u7(3)));
         assert_eq!(
             read.software_revision_level,
             SoftwareRevisionLevel::from([1, 2, 3, 4].map(u7))

@@ -1,8 +1,8 @@
 use std::os::windows::io::AsRawHandle;
 
 use tutti_midi1::Message;
-use tutti_midi1::U7;
 use tutti_midi1::data_format::parse_exact;
+use tutti_ump::sysex7::Payload;
 use tutti_winmm::{Output, OutputPort, ports};
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
@@ -41,9 +41,8 @@ fn the_synth_takes_short_messages_and_a_sysex_and_opens_again_after_a_close() {
         out.send_channel_voice(channel, &note_on).expect("note on");
         out.send_channel_voice(channel, &note_off)
             .expect("note off");
-        let reset = GS_RESET.map(|byte| U7::new(byte).expect("a 7-bit byte"));
-        out.send_sysex(&reset)
-            .expect("the GS reset is queued whole");
+        let reset = Payload::try_from(&GS_RESET[..]).expect("a 7-bit payload");
+        out.send_sysex(reset).expect("the GS reset is queued whole");
         // The driver gives the message back once it has played it; the event
         // it sets as each buffer finishes ends each wait. The wait is a guard
         // against a hang, not a speed: it asserts completion only.
@@ -75,9 +74,8 @@ fn close_returns_ok_with_a_sysex_queued_and_the_port_opens_again() {
     for round in 0..2 {
         let mut out = Output::open(&port)
             .unwrap_or_else(|e| panic!("the synth opens in round {round}: {e:?}"));
-        let reset = GS_RESET.map(|byte| U7::new(byte).expect("a 7-bit byte"));
-        out.send_sysex(&reset)
-            .expect("the GS reset is queued whole");
+        let reset = Payload::try_from(&GS_RESET[..]).expect("a 7-bit payload");
+        out.send_sysex(reset).expect("the GS reset is queued whole");
         out.close()
             .unwrap_or_else(|e| panic!("close in round {round}: {e:?}"));
     }

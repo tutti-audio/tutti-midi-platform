@@ -11,7 +11,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use tutti_midi1::data_format::parse_exact;
-use tutti_midi1::{Message, U7, channel_voice, system};
+use tutti_midi1::{Message, channel_voice, system};
+use tutti_ump::sysex7::Payload;
 use tutti_units::Losses;
 use tutti_winmm::{Direction, Event, Input, Output, Port, ports};
 use windows_sys::Win32::Media::Audio::{
@@ -144,14 +145,11 @@ fn a_note_on_a_system_message_and_a_sysex_arrive_unchanged() {
         panic!("a Song Position Pointer");
     };
     let payload: Vec<u8> = vec![0x7D, 0x01, 0x02, 0x03, 0x04, 0x05];
-    let sysex = payload
-        .iter()
-        .map(|&b| U7::new(b).unwrap())
-        .collect::<Vec<_>>();
+    let sysex = Payload::try_from(&payload[..]).expect("a 7-bit payload");
 
     out.send_channel_voice(channel, &note_on).expect("note on");
     out.send_system(&song_position).expect("song position");
-    out.send_sysex(&sysex).expect("the sysex is queued whole");
+    out.send_sysex(sysex).expect("the sysex is queued whole");
 
     let (first, t0) = next(&rx);
     assert_eq!(first, Got::ChannelVoice(channel, note_on));

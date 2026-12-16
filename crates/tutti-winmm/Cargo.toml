@@ -28,6 +28,7 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Threading",
 ] }
 tutti-midi1 = { workspace = true }
+tutti-ump = { workspace = true }
 tutti-rt-lock = { workspace = true }
 tutti-rt-panic = { workspace = true }
 tutti-rt-gauge = { workspace = true }
@@ -54,6 +55,7 @@ loopback-tests = []
 # run on every target.
 [dev-dependencies]
 tutti-midi1 = { workspace = true }
+tutti-ump = { workspace = true }
 tutti-rt-lock = { workspace = true }
 
 [package.metadata.docs.rs]

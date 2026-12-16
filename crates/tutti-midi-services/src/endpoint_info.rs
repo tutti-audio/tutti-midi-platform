@@ -7,7 +7,7 @@
 use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::{
-    GroupsSpanned, Info, Midi1Bandwidth, UserInterfaceHint, ci_version,
+    GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
 };
 use tutti_ump::midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_ump::midi1::sysex::ManufacturerId;
@@ -268,7 +268,7 @@ pub(crate) fn function_block(
             midi1: Midi1Bandwidth::read(byte(Member::RepresentsMidi10Connection, block.midi1)?),
             first_group: MaybeReserved::from_raw(block.first_group),
             groups_spanned: MaybeReserved::from_raw(block.groups),
-            midi_ci_version: ci_version::read(block.ci_version),
+            midi_ci_version: MidiCiVersion::read(block.ci_version),
             max_sysex8_streams: MaxStreams::new(block.max_sysex8_streams),
         },
         name: (!block.name.is_empty()).then(|| block.name.clone()),

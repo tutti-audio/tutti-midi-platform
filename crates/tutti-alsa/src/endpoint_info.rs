@@ -18,7 +18,7 @@ use tutti_midi1::{U7, U14};
 use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::{
-    GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, Number, UserInterfaceHint, ci_version,
+    GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, Number, UserInterfaceHint,
 };
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{self, ProductInstanceId, Protocol, UmpVersion};
@@ -248,7 +248,7 @@ impl BlockFields {
             groups_spanned: MaybeReserved::from_raw(byte("Group span", self.num_groups)?),
             // The record's number as the kernel holds it, read as the wire does: `0` is
             // none and a byte above 0x1F is reserved.
-            midi_ci_version: ci_version::read(byte("MIDI-CI version", self.midi_ci_version)?),
+            midi_ci_version: MidiCiVersion::read(byte("MIDI-CI version", self.midi_ci_version)?),
             max_sysex8_streams: MaxStreams::new(byte("SysEx 8 streams", self.sysex8_streams)?),
         })
     }

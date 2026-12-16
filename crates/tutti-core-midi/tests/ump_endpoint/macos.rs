@@ -8,9 +8,9 @@ use tutti_core_midi::{
     Output, VirtualDestination, VirtualEndpoint, VirtualSource, endpoints, find_destination,
     find_source, flush_all_output,
 };
-use tutti_midi1::{U7, U14};
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_midi1::sysex::ManufacturerId;
+use tutti_midi1::{U7, U14};
 use tutti_rt_main_thread::MainThreadMarker;
 use tutti_ump::function_block::{
     Count, Direction, GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
@@ -120,8 +120,11 @@ fn port() -> Info {
     })
 }
 
-/// The non-commercial manufacturer id (M2-104 §7.10) with a family, model and
-/// revision whose bytes differ, so a swapped byte shows.
+/// The non-commercial manufacturer id, Special ID `7D`, "reserved for non-commercial use
+/// (e.g. schools, research, etc.)" (MIDI 1.0 Detailed Specification, Manufacturer IDs), which
+/// the Device Identity carries as three bytes, a one-byte id first and two zero bytes after
+/// it (M2-104 §7.1.3), with a family, model and revision whose bytes differ, so a swapped
+/// byte shows.
 fn identity() -> IdentityReply {
     let u7 = |byte| U7::new(byte).unwrap();
     IdentityReply {
@@ -132,7 +135,8 @@ fn identity() -> IdentityReply {
     }
 }
 
-/// A JR Timestamp of 0x1234 ticks (M2-104 §4.2).
+/// A JR Timestamp of 0x1234 ticks (M2-104 §7.2.2.2: "The JR Timestamp message defines the time
+/// of the following message(s)").
 fn jr() -> Ump {
     Ump::masked([0x0020_1234, 0, 0, 0])
 }
@@ -179,7 +183,8 @@ fn listed(id: &str) -> EndpointInfo {
 /// blocks are static and counted, and each block's Groups, direction, UI hint,
 /// MIDI 1.0 port field and SysEx 8 streams are the ones given. The endpoint
 /// carries the name, Device Identity and Product Instance Id it was created with
-/// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 characters.
+/// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 bytes ("shall not be any longer
+/// than 42 bytes", §7.1.5).
 pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     let Some((endpoint, _blocks, id)) = endpoint(|_| {}) else {
         // Before macOS 15 the listing is refused by name too.
@@ -276,8 +281,9 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
 }
 
 /// What an output port sends to the endpoint's destination reaches the callback
-/// it was created with, as it does for a bare virtual destination (M2-104 §3:
-/// a UMP Endpoint is a source and a destination). CoreMIDI sends the endpoint
+/// it was created with, as it does for a bare virtual destination (M2-104 §1.6.1: a
+/// UMP Endpoint is a MIDI Endpoint, "a Device which is an original source of MIDI messages or
+/// final consumer of MIDI messages"). CoreMIDI sends the endpoint
 /// messages of its own first (MIDI-CI Discovery), so the callback is read until
 /// the one sent arrives.
 pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {

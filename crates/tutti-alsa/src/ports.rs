@@ -10,53 +10,24 @@ use crate::client::{Client, ClientId, c_name};
 use crate::error::{Error, Operation, check};
 use crate::record::Record;
 use crate::sys;
+use tutti_units::Unit;
 
-/// A client holds 254 ports (the kernel's SNDRV_SEQ_MAX_PORTS): the numbers `0..=253`.
-/// 254 and 255 name "the subscribers" and "everyone".
-const PORTS: u8 = 254;
-
-// `PortId` and `Address` are range types written by hand; `Address` is a pair.
-
-/// A port's number within its client: `0..=253`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// A port's number within its client: `0..=253` (the kernel's `SNDRV_SEQ_MAX_PORTS` is 254).
+/// 254 and 255 name "the subscribers" and "everyone", which [`new`](Self::new) refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Unit)]
+#[unit(range(min = 0, max = 253))]
 pub struct PortId(u8);
 
 impl PortId {
-    /// The port `raw`; `None` for the broadcast numbers 254 and 255.
-    #[must_use]
-    pub const fn new(raw: u8) -> Option<Self> {
-        if raw < PORTS { Some(Self(raw)) } else { None }
-    }
-
     /// From alsa-lib's integer; `None` when it is no port.
     pub(crate) fn from_int(raw: i32) -> Option<Self> {
         Self::new(u8::try_from(raw).ok()?)
-    }
-
-    /// The number.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0
     }
 }
 
 impl std::fmt::Display for PortId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
-    }
-}
-
-impl From<PortId> for u8 {
-    fn from(id: PortId) -> Self {
-        id.0
-    }
-}
-
-impl TryFrom<u8> for PortId {
-    type Error = u8;
-
-    fn try_from(raw: u8) -> Result<Self, u8> {
-        Self::new(raw).ok_or(raw)
     }
 }
 
@@ -72,7 +43,7 @@ impl Address {
     /// The system client's announce port (`SND_SEQ_CLIENT_SYSTEM`,
     /// `SND_SEQ_PORT_SYSTEM_ANNOUNCE`), which sends an event whenever a client or
     /// port starts, exits or changes.
-    pub const ANNOUNCE: Self = Self::new(ClientId::new(0).unwrap(), PortId(1));
+    pub const ANNOUNCE: Self = Self::new(ClientId::new(0).unwrap(), PortId::new(1).unwrap());
 
     /// The port `port` of client `client`.
     #[must_use]
@@ -738,6 +709,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
     /// A client below 192 is a client; 192 and up is the broadcast range and is
     /// refused, as `TryFrom` and `From` agree.
@@ -747,7 +719,12 @@ mod tests {
         assert_eq!(ClientId::new(0).map(ClientId::get), Some(0));
         assert_eq!(ClientId::new(192), None);
         assert_eq!(ClientId::new(255), None);
-        assert_eq!(ClientId::try_from(192), Err(192));
+        check_range_contract(&RangeContract {
+            new: ClientId::new,
+            get: ClientId::get,
+            valid: &[0, 1, 130, 191],
+            invalid: &[192, 193, 255],
+        });
         assert_eq!(u8::from(ClientId::new(130).unwrap()), 130);
         assert_eq!(ClientId::from_int(-1), None);
         assert_eq!(ClientId::from_int(256), None);
@@ -760,7 +737,12 @@ mod tests {
         assert_eq!(PortId::new(253).map(PortId::get), Some(253));
         assert_eq!(PortId::new(254), None);
         assert_eq!(PortId::new(255), None);
-        assert_eq!(PortId::try_from(254), Err(254));
+        check_range_contract(&RangeContract {
+            new: PortId::new,
+            get: PortId::get,
+            valid: &[0, 1, 200, 253],
+            invalid: &[254, 255],
+        });
         assert_eq!(u8::from(PortId::new(9).unwrap()), 9);
         assert_eq!(PortId::from_int(-1), None);
     }

@@ -27,9 +27,11 @@ libc = "0.2"
 thiserror = { workspace = true, features = ["std"] }
 tutti-midi1 = { workspace = true }
 tutti-ump = { workspace = true }
+tutti-units = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1", features = ["event"] }
+tutti-test-support = { workspace = true }
 
 [build-dependencies]
 pkg-config = "0.3"

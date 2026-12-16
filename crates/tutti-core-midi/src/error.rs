@@ -1,7 +1,7 @@
 //! The failure of a CoreMIDI call: [`Error`], with the [`Operation`] that failed and
 //! the `OSStatus` it returned.
 
-use crate::ports::UniqueId;
+use crate::unique_id::UniqueId;
 use std::fmt;
 use tutti_ump::function_block::MidiCiVersion;
 use tutti_ump::reserved::MaybeReserved;

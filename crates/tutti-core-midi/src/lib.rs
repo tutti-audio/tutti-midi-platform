@@ -126,6 +126,9 @@ mod output;
 mod ports;
 #[cfg(target_os = "macos")]
 mod run_loop;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
+mod unique_id;
 #[cfg(target_os = "macos")]
 mod virtual_destination;
 #[cfg(any(target_os = "macos", test))]
@@ -150,11 +153,13 @@ pub use notification::{Notification, Object, ObjectAddRemove, ObjectPropertyChan
 pub use output::{Output, flush_all_output};
 #[cfg(target_os = "macos")]
 pub use ports::{
-    Destination, Endpoint, EndpointKind, Source, UniqueId, destinations, find_destination,
-    find_source, sources,
+    Destination, Endpoint, EndpointKind, Source, destinations, find_destination, find_source,
+    sources,
 };
 #[cfg(target_os = "macos")]
 pub use run_loop::RunLoop;
+#[cfg(target_os = "macos")]
+pub use unique_id::UniqueId;
 #[cfg(target_os = "macos")]
 pub use virtual_destination::VirtualDestination;
 #[cfg(target_os = "macos")]

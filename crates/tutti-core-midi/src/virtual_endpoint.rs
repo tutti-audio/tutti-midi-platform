@@ -461,6 +461,8 @@ mod coremidi {
         endpoint: ManuallyDrop<Retained<MIDIUMPMutableEndpoint>>,
         protocol: MIDIProtocolID,
         live: Arc<RwLock<bool>>,
+        // The source a sender publishes on: `Some` from an enable until the next disable.
+        source: Arc<RwLock<Option<MIDIEndpointRef>>>,
         counts: Counts,
         // Makes the type `!Send` and `!Sync` whatever its fields are.
         _main: MainThreadMarker,
@@ -484,14 +486,18 @@ mod coremidi {
     ///
     /// `Clone`, `Send` and `Sync` without an `unsafe impl`: the source is an opaque
     /// `u32` handle into CoreMIDI, whose objects are internally synchronised, and the
-    /// rest is a lock and atomics. A send holds a read lock on whether the endpoint is
-    /// live for the whole call, and dropping the endpoint takes the write lock before
-    /// it disposes anything, so no send is in flight when the endpoint goes and none
-    /// that follows reaches CoreMIDI: it is [`Error::EndpointGone`]. A send blocks for
-    /// that drop only while it runs, and a sender is not used on the audio thread.
+    /// rest is locks and atomics. A send holds a read lock on whether the endpoint is
+    /// live and another on its source for the whole call. Dropping the endpoint takes the
+    /// write lock on liveness before it disposes anything, so no send is in flight when
+    /// the endpoint goes and none that follows reaches CoreMIDI: it is
+    /// [`Error::EndpointGone`]. The source is the one CoreMIDI reports when the endpoint
+    /// was last enabled, and [`set_enabled`](VirtualEndpoint::set_enabled) `(false)` takes
+    /// it away, so a send while the endpoint is hidden is [`Error::EndpointHidden`] and
+    /// never reaches a source CoreMIDI may have invalidated. A send blocks for a drop or
+    /// a disable only while it runs, and a sender is not used on the audio thread.
     #[derive(Clone, Debug)]
     pub struct UmpSender {
-        source: MIDIEndpointRef,
+        source: Arc<RwLock<Option<MIDIEndpointRef>>>,
         protocol: MIDIProtocolID,
         live: Arc<RwLock<bool>>,
         counts: Counts,
@@ -505,14 +511,18 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped, and [`Error::Os`]
-        /// when `MIDIReceivedEventList` returns a non-zero status.
+        /// [`Error::EndpointGone`] once the endpoint is dropped, [`Error::EndpointHidden`]
+        /// while it is disabled (before its first enable, and after
+        /// [`set_enabled`](VirtualEndpoint::set_enabled) `(false)` until the next enable), and
+        /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status.
         pub fn send_at(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
             let live = self.live.read();
             if !*live {
                 return Err(Error::EndpointGone);
             }
-            publish(self.source, self.protocol, at, ump)
+            let source = self.source.read();
+            let source = (*source).ok_or(Error::EndpointHidden)?;
+            publish(source, self.protocol, at, ump)
         }
 
         /// The events lost: each packet that ended inside a message, whose tail was
@@ -600,6 +610,7 @@ mod coremidi {
                 endpoint: ManuallyDrop::new(endpoint),
                 protocol,
                 live: Arc::new(RwLock::new(true)),
+                source: Arc::new(RwLock::new(None)),
                 counts: receiver.counts().clone(),
                 _main: main,
                 _receiver: receiver,
@@ -648,12 +659,17 @@ mod coremidi {
         /// numbers the blocks itself, in registration order. `blocks` are given in
         /// number order with their numbers running from 0 without a gap, and each
         /// handle's [`number`](FunctionBlock::number) is the number CoreMIDI gave the
-        /// block object passed to it (the endpoint keeps those objects, as macOS 26.6
-        /// was seen to): that is the number other apps read.
+        /// block object passed to it: that is the number other apps read. On macOS 26.6
+        /// (25G70) the call returned `YES`, the endpoint's `mutableFunctionBlocks` held the
+        /// very objects passed (the same pointers), and each read its `functionBlockID`
+        /// after the call, so the handles are those objects and nothing is matched by name
+        /// or order.
         ///
         /// On macOS 15.8.2 the registration has been seen to report failure without an
-        /// error after registering the blocks; that is accepted when the endpoint holds
-        /// as many blocks as were registered.
+        /// error after registering the blocks (`NO` and no `NSError`); that is accepted
+        /// when the endpoint holds as many blocks as were registered. macOS 26.6 was not seen
+        /// to do it, and whether 15 keeps the passed objects on that path is what the macOS
+        /// 15 leg of CI runs.
         ///
         /// # Errors
         ///
@@ -705,9 +721,12 @@ mod coremidi {
         /// visible to other apps (it is in the system-wide UMP endpoint cache); a
         /// disabled one is not. Function Blocks are registered while it is disabled.
         ///
-        /// After `set_enabled(false)` then `set_enabled(true)` the source's unique id is
-        /// the same on macOS 26.6, and a [`sender`](Self::sender) taken before keeps
-        /// sending; the binding does not check either.
+        /// Enabling reads the endpoint's source (`MIDISource`) for its
+        /// [`sender`](Self::sender)s, and disabling takes it from them: the header does not
+        /// say the source survives a disable, so a sender never keeps one across it. The
+        /// call waits for the sends in flight. After `set_enabled(false)` then
+        /// `set_enabled(true)` the source's unique id is the same on macOS 26.6, which the
+        /// binding does not check. A failed call leaves the senders as they were.
         ///
         /// # Errors
         ///
@@ -716,10 +735,19 @@ mod coremidi {
         /// it gives while other processes create endpoints).
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
             let endpoint = &*self.endpoint;
+            // Held across the call, so no send is in flight while the source changes.
+            let mut source = self.source.write();
             catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setEnabled_error(enabled) }
-                    .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetEnabled, &e))
+                    .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetEnabled, &e))?;
+                *source = if enabled {
+                    // SAFETY: a plain getter on the live endpoint.
+                    Some(unsafe { endpoint.MIDISource() })
+                } else {
+                    None
+                };
+                Ok(())
             })
         }
 
@@ -738,26 +766,20 @@ mod coremidi {
             })
         }
 
-        /// A handle that sends on the endpoint's source from any thread. The source is
-        /// the one CoreMIDI reports now: take the handle once the endpoint is enabled.
-        /// `MIDIUMPMutableEndpoint.h` does not say the source survives
-        /// [`set_enabled`](Self::set_enabled) `(false)`; on macOS 26.6 the source keeps its
-        /// reference and unique id when the endpoint is hidden and shown again, and a
-        /// handle taken before still publishes on it.
-        ///
-        /// # Errors
-        ///
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception.
-        pub fn sender(&self) -> Result<UmpSender, Error> {
-            let endpoint = &*self.endpoint;
-            // SAFETY: a plain getter on the live endpoint.
-            let source = catch_in_pool(|| Ok(unsafe { endpoint.MIDISource() }))?;
-            Ok(UmpSender {
-                source,
+        /// A handle that sends on the endpoint's source from any thread. It publishes on the
+        /// source the endpoint had when [`set_enabled`](Self::set_enabled) last enabled it,
+        /// and while the endpoint is disabled (before the first enable, and after a disable)
+        /// its send is [`Error::EndpointHidden`]: the handle may be taken at any time and
+        /// follows the endpoint. `MIDIUMPMutableEndpoint.h` does not say the source survives
+        /// a disable; on macOS 26.6 it keeps its reference and unique id when the endpoint is
+        /// hidden and shown again.
+        pub fn sender(&self) -> UmpSender {
+            UmpSender {
+                source: Arc::clone(&self.source),
                 protocol: self.protocol,
                 live: Arc::clone(&self.live),
                 counts: self.counts.clone(),
-            })
+            }
         }
 
         /// The endpoint's source (`MIDIUMPMutableEndpoint`'s `MIDISource`), as the
@@ -1106,6 +1128,7 @@ mod coremidi {
             // Waits for a send in flight, then sends are refused by name: nothing
             // reaches CoreMIDI once this releases the lock.
             *self.live.write() = false;
+            *self.source.write() = None;
             // SAFETY: `endpoint` is taken here only, and the field is not read after
             // `drop` returns.
             disable_and_release(unsafe { ManuallyDrop::take(&mut self.endpoint) });

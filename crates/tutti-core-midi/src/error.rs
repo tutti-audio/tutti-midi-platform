@@ -144,6 +144,10 @@ pub enum Error {
     /// The endpoint a send was for has been dropped.
     #[error("the endpoint was dropped")]
     EndpointGone,
+    /// A send was for an endpoint that is disabled (never enabled, or hidden with
+    /// `set_enabled(false)`): it has no source to publish on until it is enabled.
+    #[error("the endpoint is disabled, so it has no source to send on")]
+    EndpointHidden,
     /// The OS has no UMP Endpoint classes (`MIDIUMPEndpointManager`,
     /// `MIDIUMPMutableEndpoint`; before macOS 15).
     #[error("this macOS has no UMP Endpoint classes (before macOS 15)")]
@@ -318,6 +322,7 @@ mod error_tests {
             Error::check(op, -10844).unwrap_err(),
             Error::EventListFull,
             Error::EndpointGone,
+            Error::EndpointHidden,
             Error::NoObject(op),
         ];
         for error in errors {

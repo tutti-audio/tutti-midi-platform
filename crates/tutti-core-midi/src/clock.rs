@@ -78,8 +78,8 @@ mod coremidi {
         }
 
         /// The machine's, read once (`mach_timebase_info`), the first result kept for the
-        /// life of the process. Read it before the first callback of a receiver if the
-        /// callback converts, since the first read is a system call.
+        /// life of the process. The first read is a system call, so [`Client::new`](crate::Client::new)
+        /// makes it once the client exists, before any callback of the client's ports can run.
         ///
         /// # Errors
         ///

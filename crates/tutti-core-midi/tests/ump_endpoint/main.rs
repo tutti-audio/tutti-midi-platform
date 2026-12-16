@@ -4,9 +4,11 @@
 //! `MIDIUMPMutableEndpoint` as main-thread only), so this target sets
 //! `harness = false` and owns `main`, which is the process's main thread; the
 //! default harness would run each case on a worker thread. nextest runs each case
-//! in its own process, which the cases rely on: with no run loop in the process
-//! the manager's list is the one it first took, so nothing reads it before the
-//! endpoint exists, and the process has one CoreMIDI client.
+//! in its own process, which the cases rely on: the process has one CoreMIDI client
+//! and the manager's list is read first after the endpoint exists. The client's
+//! notifications arrive on a thread of the test's own that runs its loop, and a case
+//! that reads the list first waits for the manager's `UmpEndpointAdded`, as the
+//! manager's cache takes an endpoint a moment after it is enabled.
 //!
 //! Each case that reads CoreMIDI's own listing of UMP Endpoints (`endpoints`)
 //! reads it as another app would. The class exists from macOS 15: a case creates

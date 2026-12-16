@@ -48,10 +48,19 @@ jobs:
 
   # CoreMIDI: the unit and integration tests need the OS's MIDI server, which a macOS runner has.
   # The `ump_endpoint` target is `harness = false` and each of its cases relies on running in its
-  # own process (the process's one CoreMIDI client, a run loop that has not yet read the endpoint
-  # list), which nextest gives it: `cargo test` would run every case in one process.
+  # own process (the process's one CoreMIDI client), which nextest gives it: `cargo test` would run
+  # every case in one process.
+  #
+  # It runs on macOS 15, where `MIDIUMPEndpointManager` first exists and a listing reports every
+  # Function Block's direction as 0, and on the latest runner image, where (macOS 26 and later) the listing
+  # carries the direction.
   macos:
-    runs-on: macos-latest
+    name: macos (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

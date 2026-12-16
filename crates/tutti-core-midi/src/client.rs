@@ -113,6 +113,7 @@ mod client_once_tests {
 mod coremidi {
     use crate::Notification;
     use crate::client::ClientOnce;
+    use crate::clock::Timebase;
     use crate::error::{Error, Operation};
     use core_foundation::base::TCFType;
     use core_foundation::string::CFString;
@@ -152,6 +153,17 @@ mod coremidi {
         context: &'static Context,
     }
 
+    impl Context {
+        /// Calls the closure with `notification`. A panic out of it is contained and counted,
+        /// whichever thread the notification arrives on.
+        fn deliver(&self, notification: Notification) {
+            // Each call is independent (`Fn`), so a panic loses only its notification and is
+            // counted; an unwind past an `extern "C"` function or an Objective-C block would
+            // abort the process.
+            PanicTally::new(self.panics.clone()).run((), || (self.callback)(notification));
+        }
+    }
+
     impl core::fmt::Debug for Context {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
             f.debug_struct("Context").finish_non_exhaustive()
@@ -171,6 +183,21 @@ mod coremidi {
         /// and not on this thread. [`RunLoop::current`](crate::RunLoop::current) names the
         /// calling thread's loop, and [`RunLoop::run`](crate::RunLoop::run) runs it. The closure must not wait on a call into CoreMIDI. A panic out of it is contained: the notification is lost and
         /// [`panic_count`](Self::panic_count) counts it.
+        ///
+        /// From macOS 15 the closure also receives the four notifications of
+        /// `MIDIUMPEndpointManager` ([`UmpEndpointAdded`](Notification::UmpEndpointAdded),
+        /// [`UmpEndpointRemoved`](Notification::UmpEndpointRemoved),
+        /// [`UmpEndpointUpdated`](Notification::UmpEndpointUpdated) and
+        /// [`UmpFunctionBlockUpdated`](Notification::UmpFunctionBlockUpdated)); before it only
+        /// the client's own. `MIDIUMPEndpointManager.h` names no thread for them: each is
+        /// delivered on the thread that posts it, and on macOS 26.6 that was the thread the
+        /// client's notifications arrive on, with the client's own notification for the same
+        /// change beside it (a UMP Endpoint's change also arrives as a
+        /// [`PropertyChanged`](Notification::PropertyChanged) of an object of type
+        /// [`Other`](crate::ObjectType::Other)). The same closure runs in both, so it is
+        /// called from more than one thread when another thread posts. Creating the client
+        /// reads the host clock's [`Timebase`](crate::Timebase), so a receive callback does
+        /// not make its first read.
         ///
         /// Keep the returned client (or a clone) for the process's life: this call is
         /// not repeatable once it has succeeded.
@@ -197,6 +224,10 @@ mod coremidi {
                         // was made, so CoreMIDI may call `notify` with it for the
                         // process's life: it is never freed.
                         let context = unsafe { &*context };
+                        // The host clock's ratio is read here, so no receive callback of
+                        // CoreMIDI's makes the first read, which is a system call.
+                        let _ = Timebase::get();
+                        crate::ump_observer::observe(|notification| context.deliver(notification));
                         Ok(Self { reference, context })
                     }
                     Err(error) => {
@@ -258,9 +289,7 @@ mod coremidi {
         let context = unsafe { &*context.cast::<Context>() };
         // SAFETY: `message` is valid for the call (`MIDINotifyProc`'s contract).
         let notification = unsafe { Notification::from_raw(message) };
-        // Each call is independent (`Fn`), so a panic loses only its notification and is
-        // counted; an unwind past this `extern "C"` function would abort the process.
-        PanicTally::new(context.panics.clone()).run((), || (context.callback)(notification));
+        context.deliver(notification);
     }
 
     /// The client of a test process: made once, whichever test needs it first.

@@ -1,5 +1,7 @@
 //! What a CoreMIDI client notification says, and whether it changes the device list.
 
+use crate::unique_id::UniqueId;
+
 /// A `MIDIObjectType` of `MIDIServices.h`: what kind of object a notification names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -78,8 +80,32 @@ pub struct ObjectPropertyChange {
     pub property_name: String,
 }
 
-/// A `MIDINotification` of a CoreMIDI client, by its `messageID`, with the payload that
-/// message carries.
+/// The `MIDIUMPEndpoint` a UMP notification names, by the ids of its source and destination.
+///
+/// The ids are read when the notification is delivered. A `MIDIEndpointRef` of an endpoint
+/// that is gone may no longer be valid (`MIDIUMPEndpointManager.h`, for
+/// `MIDIUMPEndpointWasRemovedNotification`), so a removed endpoint may have none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UmpEndpoint {
+    /// The unique id of the endpoint's `MIDISource`, when it has one that reads.
+    pub source: Option<UniqueId>,
+    /// The unique id of the endpoint's `MIDIDestination`, when it has one that reads.
+    pub destination: Option<UniqueId>,
+}
+
+/// A `MIDIUMPFunctionBlockWasUpdatedNotification`: the Function Block that changed and the
+/// endpoint it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UmpFunctionBlockUpdate {
+    /// The block's `UMPEndpoint`: `None` when the block names none.
+    pub endpoint: Option<UmpEndpoint>,
+    /// The block's `functionBlockID`.
+    pub function_block_id: u8,
+}
+
+/// A notification of a CoreMIDI client: a `MIDINotification` by its `messageID` with the
+/// payload that message carries, or, from macOS 15, one of the four notifications of
+/// `MIDIUMPEndpointManager`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Notification {
@@ -104,6 +130,17 @@ pub enum Notification {
         /// `errorCode`, an `OSStatus`.
         error_code: i32,
     },
+    /// `MIDIUMPEndpointWasAddedNotification` (macOS 15): a UMP Endpoint was discovered.
+    UmpEndpointAdded(UmpEndpoint),
+    /// `MIDIUMPEndpointWasRemovedNotification` (macOS 15): a UMP Endpoint is no longer
+    /// available.
+    UmpEndpointRemoved(UmpEndpoint),
+    /// `MIDIUMPEndpointWasUpdatedNotification` (macOS 15): a UMP Endpoint updated its stream
+    /// configuration or changed the state of one of its Function Blocks.
+    UmpEndpointUpdated(UmpEndpoint),
+    /// `MIDIUMPFunctionBlockWasUpdatedNotification` (macOS 15): a Function Block's enabled
+    /// state, Group configuration, UI hint or MIDI 1.0 status changed.
+    UmpFunctionBlockUpdated(UmpFunctionBlockUpdate),
     /// Any other `messageID`, or a message too short for the structure its `messageID`
     /// names (`messageSize`), which this crate does not read.
     Other {
@@ -113,20 +150,41 @@ pub enum Notification {
 }
 
 impl Notification {
-    /// Whether the list of sources and destinations, or what it reports of one, may
-    /// have changed by an object added or removed or a property changed: a caller lists
-    /// again on such a notification and reports the difference.
+    /// Whether the sources, the destinations or the UMP Endpoints, or what is reported of
+    /// one, may have changed: a caller lists again on such a notification and reports the
+    /// difference.
+    ///
+    /// That is an object added or removed where the object is a source or a destination
+    /// (`kMIDIObjectType_Source`, `kMIDIObjectType_Destination`), a property changed on a
+    /// source, a destination or an object of no type `MIDIServices.h` names, and each of the
+    /// four UMP notifications. On macOS 26.6 the UMP Endpoint and Function Block objects
+    /// are the objects of that last kind (`kMIDIObjectType_Other`, property "object
+    /// description"), and a Function Block's enabled state changed only that way, with no
+    /// UMP notification. An added or removed device or entity has its endpoints' own
+    /// notifications, and a property of a device or an entity is not one the listing reads
+    /// off it.
     ///
     /// `SetupChanged` is not counted: `MIDIServices.h` says to "ignore this message if
     /// messages 2-6 are handled", and a caller that handles the added, removed and
     /// changed notices would list again for it a second time. A caller that does not
     /// handle them reads [`SetupChanged`](Self::SetupChanged) itself.
     #[must_use]
-    pub const fn changes_devices(&self) -> bool {
-        matches!(
-            self,
-            Self::ObjectAdded(_) | Self::ObjectRemoved(_) | Self::PropertyChanged(_)
-        )
+    pub const fn changes_endpoints(&self) -> bool {
+        match self {
+            Self::ObjectAdded(change) | Self::ObjectRemoved(change) => matches!(
+                change.child.object_type,
+                ObjectType::Source | ObjectType::Destination
+            ),
+            Self::PropertyChanged(change) => matches!(
+                change.object.object_type,
+                ObjectType::Source | ObjectType::Destination | ObjectType::Other
+            ),
+            Self::UmpEndpointAdded(_)
+            | Self::UmpEndpointRemoved(_)
+            | Self::UmpEndpointUpdated(_)
+            | Self::UmpFunctionBlockUpdated(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -134,34 +192,48 @@ impl Notification {
 mod notification_tests {
     use super::*;
 
-    const ADDED: Notification = Notification::ObjectAdded(ObjectAddRemove {
-        parent: None,
-        child: Object {
+    fn object(object_type: ObjectType) -> Object {
+        Object {
             reference: 1,
-            object_type: ObjectType::Source,
-        },
-    });
-
-    /// An object added, removed or changed reaches the device list; the setup change
-    /// that accompanies them, a thru, serial port or I/O notification, and an unread
-    /// one do not.
-    #[test]
-    fn only_added_removed_and_changed_notifications_change_devices() {
-        let removed = match ADDED {
-            Notification::ObjectAdded(payload) => Notification::ObjectRemoved(payload),
-            _ => unreachable!(),
-        };
-        let changed = Notification::PropertyChanged(ObjectPropertyChange {
-            object: Object {
-                reference: 1,
-                object_type: ObjectType::Device,
-            },
-            property_name: "name".to_owned(),
-        });
-        for notification in [ADDED, removed, changed] {
-            assert!(notification.changes_devices(), "{notification:?}");
+            object_type,
         }
-        for notification in [
+    }
+
+    fn add_remove(object_type: ObjectType) -> ObjectAddRemove {
+        ObjectAddRemove {
+            parent: None,
+            child: object(object_type),
+        }
+    }
+
+    fn changed(object_type: ObjectType) -> Notification {
+        Notification::PropertyChanged(ObjectPropertyChange {
+            object: object(object_type),
+            property_name: "name".to_owned(),
+        })
+    }
+
+    const UMP: UmpEndpoint = UmpEndpoint {
+        source: None,
+        destination: None,
+    };
+
+    /// A source or a destination added, removed or changed reaches the listing, and so does
+    /// a change of an object of no named type and each UMP notification; a device or an
+    /// entity, the setup change that accompanies the others, a thru, serial port or I/O
+    /// notification, and an unread one do not.
+    #[test]
+    fn only_endpoint_notifications_change_endpoints() {
+        let mut yes = vec![
+            Notification::UmpEndpointAdded(UMP),
+            Notification::UmpEndpointRemoved(UMP),
+            Notification::UmpEndpointUpdated(UMP),
+            Notification::UmpFunctionBlockUpdated(UmpFunctionBlockUpdate {
+                endpoint: None,
+                function_block_id: 1,
+            }),
+        ];
+        let mut no = vec![
             Notification::SetupChanged,
             Notification::ThruConnectionsChanged,
             Notification::SerialPortOwnerChanged,
@@ -170,8 +242,29 @@ mod notification_tests {
                 error_code: -1,
             },
             Notification::Other { message_id: 0x1000 },
+        ];
+        for kind in [ObjectType::Source, ObjectType::Destination] {
+            yes.push(Notification::ObjectAdded(add_remove(kind)));
+            yes.push(Notification::ObjectRemoved(add_remove(kind)));
+            yes.push(changed(kind));
+        }
+        yes.push(changed(ObjectType::Other));
+        for kind in [
+            ObjectType::Device,
+            ObjectType::Entity,
+            ObjectType::ExternalSource,
         ] {
-            assert!(!notification.changes_devices(), "{notification:?}");
+            no.push(changed(kind));
+            no.push(Notification::ObjectAdded(add_remove(kind)));
+            no.push(Notification::ObjectRemoved(add_remove(kind)));
+        }
+        // An object of no named type is added with no endpoint.
+        no.push(Notification::ObjectAdded(add_remove(ObjectType::Other)));
+        for notification in yes {
+            assert!(notification.changes_endpoints(), "{notification:?}");
+        }
+        for notification in no {
+            assert!(!notification.changes_endpoints(), "{notification:?}");
         }
     }
 

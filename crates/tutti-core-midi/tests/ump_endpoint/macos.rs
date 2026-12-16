@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tutti_core_midi::{
-    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, HostTime, Input, Message, Operation,
-    Output, VirtualDestination, VirtualEndpoint, VirtualSource, endpoints, find_destination,
-    find_source, flush_all_output,
+    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, HostTime, Input, Message,
+    Notification, Operation, Output, RunLoop, UmpEndpoint, VirtualDestination, VirtualEndpoint,
+    VirtualSource, endpoints, find_destination, find_source, flush_all_output,
 };
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_midi1::sysex::ManufacturerId;
@@ -40,10 +40,35 @@ const HANG_GUARD: Duration = Duration::from_secs(10);
 
 use crate::support::attempts;
 
-/// The process's client, made once: an endpoint is created on it.
+/// What the process's client was told, in order: the receiving end of the channel its closure
+/// sends into.
+static NOTIFICATIONS: std::sync::OnceLock<std::sync::Mutex<mpsc::Receiver<Notification>>> =
+    std::sync::OnceLock::new();
+
+/// The process's client, made once: an endpoint is created on it. Its notifications arrive on a
+/// thread of its own that runs the client's loop for the life of the process, as an app's do, and
+/// reach [`NOTIFICATIONS`].
 fn client() -> Client {
     static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
-    *CLIENT.get_or_init(|| Client::new("tutti-core-midi-test", |_| {}).expect("CoreMIDI client"))
+    *CLIENT.get_or_init(|| {
+        let (notifications, received) = mpsc::channel();
+        NOTIFICATIONS
+            .set(std::sync::Mutex::new(received))
+            .expect("the client is made once");
+        let (made, client) = mpsc::channel();
+        std::thread::spawn(move || {
+            let client = Client::new("tutti-core-midi-test", move |notification| {
+                let _ = notifications.send(notification);
+            });
+            let run_loop = RunLoop::current();
+            made.send(client).expect("the process waits");
+            run_loop.run();
+        });
+        client
+            .recv_timeout(HANG_GUARD)
+            .expect("the client thread answers")
+            .expect("CoreMIDI client")
+    })
 }
 
 /// Repeats `call` for a bounded time while CoreMIDI refuses it with `kMIDINotPermitted`
@@ -141,12 +166,12 @@ fn jr() -> Ump {
     Ump::masked([0x0020_1234, 0, 0, 0])
 }
 
-/// Creates the endpoint of the cases with its Product Instance Id, the longest one (42
+/// Creates the endpoint of the cases, without waiting for the manager to announce it, with its Product Instance Id, the longest one (42
 /// characters, M2-104 §7.1.5): `Some` on
 /// macOS 15 or later, where it must be created, and `None` before it, where it
 /// must be refused by name. The name and the id are unique on the machine, so a
 /// case never meets an endpoint of another case or of another test run.
-fn endpoint(
+fn endpoint_unannounced(
     on_ump: impl FnMut(Message) + Send + 'static,
 ) -> Option<(VirtualEndpoint, Vec<FunctionBlock>, String)> {
     let major = crate::support::macos_major().expect("sw_vers names the macOS version");
@@ -165,6 +190,36 @@ fn endpoint(
         crate::support::skip(BEFORE_15);
         None
     }
+}
+
+/// Waits for the manager's `UmpEndpointAdded` for the endpoint whose source and destination are
+/// `endpoint`'s, and returns it. The manager's cache takes the endpoint a moment after it is
+/// enabled, and a listing read before the announcement may not hold it.
+fn announced(endpoint: &VirtualEndpoint) -> Notification {
+    let source = endpoint.source().expect("the endpoint has a source").id();
+    let notifications = NOTIFICATIONS
+        .get()
+        .expect("the client was made")
+        .lock()
+        .unwrap();
+    loop {
+        let notification = notifications
+            .recv_timeout(HANG_GUARD)
+            .expect("the manager announces the endpoint");
+        if matches!(&notification, Notification::UmpEndpointAdded(added) if added.source == Some(source))
+        {
+            return notification;
+        }
+    }
+}
+
+/// [`endpoint_unannounced`], once the manager has announced the endpoint, so a listing holds it.
+fn endpoint(
+    on_ump: impl FnMut(Message) + Send + 'static,
+) -> Option<(VirtualEndpoint, Vec<FunctionBlock>, String)> {
+    let created = endpoint_unannounced(on_ump)?;
+    announced(&created.0);
+    Some(created)
 }
 
 /// The listed endpoint whose Product Instance Id is `id`. Finding it is the
@@ -224,11 +279,18 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
             info.groups_spanned.value().map(GroupsSpanned::get),
         )
     };
+    // The listing carries a block's registered direction from macOS 26 and reads 0 before
+    // it (`endpoints`).
+    let direction = |info: Info, registered: Direction| {
+        let major = crate::support::macos_major().expect("sw_vers names the macOS version");
+        if major >= 26 {
+            assert_eq!(info.direction, MaybeReserved::Value(registered));
+        } else {
+            assert_eq!(info.direction, MaybeReserved::from_raw(0));
+        }
+    };
     let keys = named(KEYS);
-    assert_eq!(
-        keys.direction,
-        MaybeReserved::Value(Direction::Bidirectional)
-    );
+    direction(keys, Direction::Bidirectional);
     assert_eq!(groups(keys), (Some(0), Some(2)));
     assert_eq!(keys.midi1, None);
     assert_eq!(
@@ -240,7 +302,7 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
         (UserInterfaceHint::Both, MaxStreams::new(3), true)
     );
     let port = named(PORT);
-    assert_eq!(port.direction, MaybeReserved::Value(Direction::Input));
+    direction(port, Direction::Input);
     assert_eq!(groups(port), (Some(5), Some(1)));
     assert_eq!(
         port.midi1,
@@ -339,7 +401,6 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
     .expect("an input port connected to the source");
     endpoint
         .sender()
-        .expect("the endpoint reports its source")
         .send_at(HostTime::now(), &jr())
         .expect("the source accepts the send");
     while rx
@@ -660,7 +721,7 @@ pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
     let Some((endpoint, _, _)) = endpoint(|_| {}) else {
         return;
     };
-    let sender = endpoint.sender().expect("the endpoint reports its source");
+    let sender = endpoint.sender();
     let dropped = Arc::new(AtomicBool::new(false));
     let (started_tx, started_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
@@ -701,7 +762,7 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
     let Some((endpoint, _, _)) = endpoint(|_| {}) else {
         return;
     };
-    let sender = endpoint.sender().expect("the endpoint reports its source");
+    let sender = endpoint.sender();
     assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
     drop(endpoint);
     assert_eq!(
@@ -819,17 +880,93 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     assert_eq!(block.number(), number);
 }
 
-/// **A sender taken before the endpoint is hidden and shown again still sends**
-/// (`MIDIUMPMutableEndpoint.h`: `setEnabled:` adds the endpoint to or removes it from
-/// the system-wide cache): the old sender's send is accepted after.
-pub(crate) fn a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown() {
+/// **A sender follows the endpoint's visibility** (`MIDIUMPMutableEndpoint.h`: `setEnabled:`
+/// adds the endpoint to or removes it from the system-wide cache, and the header does not say the
+/// source survives): a send while the endpoint is hidden is `EndpointHidden` and reaches no source,
+/// whether the sender was taken before the hide or while hidden, and after the endpoint is shown
+/// again the same senders publish.
+pub(crate) fn a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_when_shown() {
     let Some((endpoint, _blocks, _id)) = endpoint(|_| {}) else {
         return;
     };
-    let sender = endpoint.sender().expect("the endpoint reports its source");
+    let before = endpoint.sender();
+    assert_eq!(before.send_at(HostTime::now(), &jr()), Ok(()));
     not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
+    let while_hidden = endpoint.sender();
+    for sender in [&before, &while_hidden] {
+        assert_eq!(
+            sender.send_at(HostTime::now(), &jr()),
+            Err(Error::EndpointHidden)
+        );
+    }
     not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published again");
+    for sender in [&before, &while_hidden] {
+        assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
+    }
+    drop(endpoint);
+    assert_eq!(
+        before.send_at(HostTime::now(), &jr()),
+        Err(Error::EndpointGone)
+    );
+}
+
+/// A sender taken before the endpoint is first enabled is refused by name until it is.
+pub(crate) fn a_sender_of_an_endpoint_never_enabled_is_refused_by_name() {
+    let major = crate::support::macos_major().expect("sw_vers names the macOS version");
+    if major < 15 {
+        crate::support::skip(BEFORE_15);
+        return;
+    }
+    let endpoint = VirtualEndpoint::builder(
+        main_thread(),
+        client(),
+        &crate::support::unique_name("tutti-core-midi-test-endpoint"),
+        &identity(),
+    )
+    .create(|_| {})
+    .expect("macOS 15 creates the endpoint");
+    let sender = endpoint.sender();
+    assert_eq!(
+        sender.send_at(HostTime::now(), &jr()),
+        Err(Error::EndpointHidden)
+    );
+    not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published");
     assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
+}
+
+/// **The UMP Endpoint manager announces an endpoint as it is published and as it goes**
+/// (`MIDIUMPEndpointManager.h`: `MIDIUMPEndpointWasAddedNotification` and
+/// `MIDIUMPEndpointWasRemovedNotification`): the closure of the client is told of the endpoint
+/// by the ids of its source and destination once it is enabled, and of a removed endpoint once
+/// it is dropped.
+pub(crate) fn the_client_is_told_of_a_ump_endpoint_published_and_removed() {
+    let Some((endpoint, _blocks, _id)) = endpoint_unannounced(|_| {}) else {
+        return;
+    };
+    let source = endpoint.source().expect("the endpoint has a source").id();
+    let destination = endpoint
+        .destination()
+        .expect("the endpoint has a destination")
+        .id();
+    assert_eq!(
+        announced(&endpoint),
+        Notification::UmpEndpointAdded(UmpEndpoint {
+            source: Some(source),
+            destination: Some(destination),
+        })
+    );
+    drop(endpoint);
+    let notifications = NOTIFICATIONS
+        .get()
+        .expect("the client was made")
+        .lock()
+        .unwrap();
+    while !matches!(
+        notifications
+            .recv_timeout(HANG_GUARD)
+            .expect("the manager announces the removal"),
+        Notification::UmpEndpointRemoved(_)
+    ) {}
 }
 
 /// A second client is refused by name, and the clones of the first name the one
@@ -888,7 +1025,6 @@ pub(crate) fn the_endpoints_source_and_destination_are_the_listed_ones() {
     .expect("an input port connected to the source");
     endpoint
         .sender()
-        .expect("the endpoint reports its source")
         .send_at(HostTime::now(), &jr())
         .expect("the source accepts the send");
     while rx
@@ -909,7 +1045,9 @@ pub(crate) fn cases() {
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
         a_second_client_is_refused_by_name,
-        a_sender_still_publishes_after_the_endpoint_is_hidden_and_shown,
+        the_client_is_told_of_a_ump_endpoint_published_and_removed,
+        a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_when_shown,
+        a_sender_of_an_endpoint_never_enabled_is_refused_by_name,
         a_block_outlives_its_endpoint_and_refuses_by_name,
         a_virtual_sources_stamp_reaches_a_port_as_given,
         a_dropped_virtual_source_or_destination_is_not_found_by_its_id,

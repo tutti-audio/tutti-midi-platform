@@ -20,6 +20,8 @@
 //! and the notification closure of the `Client`, which runs on the run loop where
 //! `MIDIClientCreate` was first called in the process (`MIDINotifyProc`: the thread of
 //! `Client::new`, unless another library in the process created a client before it).
+//! From macOS 15 the same closure receives the four notifications of `MIDIUMPEndpointManager`, delivered on
+//! the thread that posts them (macOS 26.6: the client's own notification thread); see `Client::new`.
 //! `RunLoop::current` names the calling thread's loop, `RunLoop::run` runs it and `RunLoop::stop` ends it.
 //!
 //! `Client`, `Output`, `VirtualSource` and `UmpSender` are `Send` and `Sync`, as are the value
@@ -126,6 +128,8 @@ mod output;
 mod ports;
 #[cfg(target_os = "macos")]
 mod run_loop;
+#[cfg(target_os = "macos")]
+mod ump_observer;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_pub))]
 mod unique_id;
@@ -148,7 +152,10 @@ pub use error::{BlockField, BlockRefusal, Error, Operation};
 #[cfg(target_os = "macos")]
 pub use input::{Input, Message};
 #[cfg(target_os = "macos")]
-pub use notification::{Notification, Object, ObjectAddRemove, ObjectPropertyChange, ObjectType};
+pub use notification::{
+    Notification, Object, ObjectAddRemove, ObjectPropertyChange, ObjectType, UmpEndpoint,
+    UmpFunctionBlockUpdate,
+};
 #[cfg(target_os = "macos")]
 pub use output::{Output, flush_all_output};
 #[cfg(target_os = "macos")]

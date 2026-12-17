@@ -23,7 +23,7 @@ windows-time = "0.101"
 tutti-ump = { workspace = true }
 tutti-rt-lock = { workspace = true }
 tutti-rt-panic = { workspace = true }
-tutti-rt-gauge = { workspace = true }
+tutti-rt-metrics = { workspace = true }
 tutti-units = { workspace = true }
 
 # The service-clock oracle reads `QueryPerformanceCounter` itself.

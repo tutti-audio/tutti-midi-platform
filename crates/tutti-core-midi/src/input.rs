@@ -18,8 +18,8 @@ mod coremidi {
     use std::ffi::c_void;
     use std::sync::Arc;
     use std::{fmt, ptr};
-    use tutti_rt_gauge::Tally;
     use tutti_rt_lock::Mutex;
+    use tutti_rt_metrics::SharedCounter;
     use tutti_rt_panic::{Fuse, Fused};
     use tutti_ump::stream::Protocol;
     use tutti_ump::{Ump, packets as split_stream};
@@ -222,7 +222,7 @@ mod coremidi {
     /// message), and the fuse the block's body runs in.
     struct Callback {
         on_event: Mutex<Option<OnEvent>>,
-        losses: Tally<Losses>,
+        losses: SharedCounter<Losses>,
         // The callback's captured state may be half-updated after a panic, so the
         // first panic ends the delivery: later lists are not handed to it.
         fuse: Fuse,
@@ -313,7 +313,7 @@ mod coremidi {
         {
             let callback = Arc::new(Callback {
                 on_event: Mutex::new(Some(Box::new(on_event))),
-                losses: Tally::new(),
+                losses: SharedCounter::new(),
                 fuse: Fuse::new(),
             });
             let shared = Arc::clone(&callback);
@@ -477,7 +477,7 @@ mod coremidi {
                         on_ump(time, ump);
                     }
                 }))),
-                losses: Tally::new(),
+                losses: SharedCounter::new(),
                 fuse: Fuse::new(),
             }
         }
@@ -593,7 +593,7 @@ mod coremidi {
                 on_event: Mutex::new(Some(Box::new(move |event| {
                     seen.lock().push(matches!(event, Event::List));
                 }))),
-                losses: Tally::new(),
+                losses: SharedCounter::new(),
                 fuse: Fuse::new(),
             };
             with_list(&[0x2090_3C64, 0x2080_3C00], |list| {
@@ -662,7 +662,7 @@ mod coremidi {
                         panic!("the callback failed");
                     }
                 }))),
-                losses: Tally::new(),
+                losses: SharedCounter::new(),
                 fuse: Fuse::new(),
             };
             with_list(&[0x2090_3C64, 0x2080_3C00], |list| {

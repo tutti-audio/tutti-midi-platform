@@ -161,8 +161,8 @@ mod call {
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
-    use tutti_rt_gauge::Tally;
     use tutti_rt_lock::Mutex;
+    use tutti_rt_metrics::SharedCounter;
     use tutti_rt_panic::{Fuse, Fused};
     use tutti_units::Losses;
 
@@ -309,7 +309,7 @@ mod call {
         fuse: Fuse,
         /// The events the handler did not receive: the one whose handler panicked, and
         /// each after it. Each counts one [`lost`](Losses::lost).
-        losses: Tally<Losses>,
+        losses: SharedCounter<Losses>,
         buffers: [Buffer; BUFFERS],
         /// The open port, set once `midiInOpen` has returned; the worker queues
         /// buffers on it.
@@ -413,7 +413,7 @@ mod call {
                     timestamps: Timestamps::default(),
                 }),
                 fuse: Fuse::new(),
-                losses: Tally::new(),
+                losses: SharedCounter::new(),
                 buffers: std::array::from_fn(|_| Buffer::new()),
                 handle: AtomicPtr::new(std::ptr::null_mut()),
                 dead: AtomicBool::new(false),

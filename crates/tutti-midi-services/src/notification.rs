@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use tutti_rt_gauge::Tally;
 use tutti_rt_lock::Mutex;
+use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::Fuse;
 use tutti_units::Losses;
 use windows_core::{IInspectable, Ref};
@@ -54,7 +54,7 @@ pub struct EndpointDeviceWatcher {
     fuse: Arc<Fuse>,
     /// The changes the handler did not receive: the one whose handler panicked, and each
     /// after it.
-    losses: Tally<Losses>,
+    losses: SharedCounter<Losses>,
 }
 
 /// The change handler and the fuse that contains its panics, shared by the five
@@ -62,7 +62,7 @@ pub struct EndpointDeviceWatcher {
 struct HandlerState<F> {
     handler: Mutex<F>,
     fuse: Arc<Fuse>,
-    losses: Tally<Losses>,
+    losses: SharedCounter<Losses>,
 }
 
 /// A registered handler, by the event it is for.
@@ -127,7 +127,7 @@ impl EndpointDeviceWatcher {
             operation: Operation::MidiEndpointDeviceWatcherCreate,
         })?;
         let fuse = Arc::new(Fuse::new());
-        let losses = Tally::new();
+        let losses = SharedCounter::new();
         let state = Arc::new(HandlerState {
             handler: Mutex::new(on_change),
             fuse: Arc::clone(&fuse),

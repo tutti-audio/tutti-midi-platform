@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use tutti_rt_gauge::Tally;
 use tutti_rt_lock::Mutex;
+use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::Fuse;
 use tutti_ump::Ump;
 use tutti_units::Losses;
@@ -95,7 +95,7 @@ pub struct Connection {
     /// Contains a panic of a handler: the first one ends the delivery.
     fuse: Arc<Fuse>,
     /// The events no handler received: the one whose handler panicked, and each after it.
-    losses: Tally<Losses>,
+    losses: SharedCounter<Losses>,
     /// Whether `close` already undid the connection, so the drop has nothing left to do.
     closed: bool,
 }
@@ -118,7 +118,7 @@ impl Connection {
     {
         let (connection, id) = create(session, endpoint_id, settings)?;
         let fuse = Arc::new(Fuse::new());
-        let losses = Tally::new();
+        let losses = SharedCounter::new();
         let tokens = match register(&connection, &fuse, &losses, on_message, on_device) {
             Ok(tokens) => tokens,
             Err(e) => {
@@ -406,7 +406,7 @@ fn create(
 fn register<F, G>(
     connection: &MidiEndpointConnection,
     fuse: &Arc<Fuse>,
-    losses: &Tally<Losses>,
+    losses: &SharedCounter<Losses>,
     on_message: Option<F>,
     on_device: Option<G>,
 ) -> Result<Vec<Token>, Error>
@@ -446,7 +446,7 @@ where
 /// ends the delivery on `fuse` and never unwinds into the service.
 fn device_handler<G: FnMut(EndpointDeviceEvent) + Send + 'static>(
     fuse: &Arc<Fuse>,
-    losses: &Tally<Losses>,
+    losses: &SharedCounter<Losses>,
     on_device: &Arc<Mutex<G>>,
     event: EndpointDeviceEvent,
 ) -> TypedEventHandler<IMidiEndpointConnectionSource, IInspectable> {
@@ -465,7 +465,7 @@ fn device_handler<G: FnMut(EndpointDeviceEvent) + Send + 'static>(
 fn register_message<F>(
     connection: &MidiEndpointConnection,
     fuse: &Arc<Fuse>,
-    losses: &Tally<Losses>,
+    losses: &SharedCounter<Losses>,
     on_message: F,
 ) -> Result<i64, Error>
 where

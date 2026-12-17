@@ -119,8 +119,8 @@ mod coremidi {
     use core_foundation::string::CFString;
     use coremidi_sys::{MIDIClientCreate, MIDIClientRef, MIDINotification};
     use std::ffi::c_void;
-    use tutti_rt_gauge::Tally;
-    use tutti_rt_panic::PanicTally;
+    use tutti_rt_metrics::SharedCounter;
+    use tutti_rt_panic::PanicCounter;
 
     /// What a client's notifications are delivered to.
     type Callback = Box<dyn Fn(Notification) + Send + Sync>;
@@ -129,7 +129,7 @@ mod coremidi {
     /// panics. Leaked, since the client it belongs to lives until the process ends.
     struct Context {
         callback: Callback,
-        panics: Tally<u64>,
+        panics: SharedCounter<u64>,
     }
 
     /// The creation state of the process's one client.
@@ -159,8 +159,8 @@ mod coremidi {
         fn deliver(&self, notification: Notification) {
             // Each call is independent (`Fn`), so a panic loses only its notification and is
             // counted; an unwind past an `extern "C"` function or an Objective-C block would
-            // abort the process.
-            PanicTally::new(self.panics.clone()).run((), || (self.callback)(notification));
+            // abort the process. The `Err` payload of a panic is dropped.
+            let _ = PanicCounter::new(self.panics.clone()).run(|| (self.callback)(notification));
         }
     }
 
@@ -216,7 +216,7 @@ mod coremidi {
             CLIENT_ONCE.create(|| {
                 let context: *mut Context = Box::into_raw(Box::new(Context {
                     callback: Box::new(on_notification),
-                    panics: Tally::new(),
+                    panics: SharedCounter::new(),
                 }));
                 match create(&CFString::new(name), context) {
                     Ok(reference) => {

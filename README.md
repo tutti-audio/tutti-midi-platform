@@ -6,6 +6,14 @@
 
 Safe Rust bindings to the operating systems' MIDI APIs: ALSA's sequencer on Linux, CoreMIDI on macOS, and WinMM and Windows MIDI Services on Windows. They are the layer `tutti-midi-os` is built on. Each crate wraps one API, names the OS call that failed in its errors, and hands back what the OS gives (its own clock ticks and stamps, its own reports) for the caller to interpret. Messages are the types of [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec).
 
+## Scope
+
+This repository holds one safe binding per operating system's MIDI API, in that system's own words: its names, its clock ticks and stamps, its reports. It makes no choices: it does not pick a port, route, merge, translate a stamp to the program clock or hide a difference between systems.
+
+That policy, and the one handle that works on every platform, are in [tutti-midi](https://github.com/tutti-audio/tutti-midi) (`tutti-midi-os`). The messages are the types of [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec).
+
+These crates depend on tutti-midi-spec (`tutti-ump`, `tutti-midi1`), on [tutti-rt](https://github.com/tutti-audio/tutti-rt) (panic guards, locks, readings and the main-thread marker) and on [tutti-units](https://github.com/tutti-audio/tutti-units); tutti-midi is built on them.
+
 ## Crates
 
 | Crate | The API | Platform |

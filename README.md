@@ -19,7 +19,7 @@ A crate is empty on the platforms it does not target, so the workspace builds ev
 
 ## Dependencies
 
-The crates use the specification crates of [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec) (`tutti-ump`, `tutti-midi1`) and the runtime crates of [tutti-rt](https://github.com/tutti-audio/tutti-rt) (`tutti-rt-panic`, `tutti-rt-lock`, `tutti-rt-main-thread`). Their types appear in these crates' signatures, so use the same versions. All are git dependencies pinned by revision until they are on crates.io.
+The crates use the specification crates of [tutti-midi-spec](https://github.com/tutti-audio/tutti-midi-spec) (`tutti-ump`, `tutti-midi1`) and the runtime crates of [tutti-rt](https://github.com/tutti-audio/tutti-rt) (`tutti-rt-panic`, `tutti-rt-lock`, `tutti-rt-metrics`, `tutti-rt-main-thread`) and the quantity types of [tutti-units](https://github.com/tutti-audio/tutti-units) (`tutti-units`). Their types appear in these crates' signatures, so use the same versions. All are git dependencies pinned by revision until they are on crates.io.
 
 ## Testing
 

@@ -651,7 +651,7 @@ mod coremidi {
         /// number order with their numbers running from 0 without a gap, and each
         /// handle's [`number`](FunctionBlock::number) is the number CoreMIDI gave the
         /// block object passed to it: that is the number other apps read. On macOS 26.6
-        /// (25G70) the call returned `YES`, the endpoint's `mutableFunctionBlocks` held the
+        /// (25G70) the call returned `YES`, the endpoint's `mutableFunctionBlocks` contained the
         /// very objects passed (the same pointers), and each read its `functionBlockID`
         /// after the call, so the handles are those objects and nothing is matched by name
         /// or order.
@@ -726,7 +726,7 @@ mod coremidi {
         /// it gives while other processes create endpoints).
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
             let endpoint = &*self.endpoint;
-            // Held across the call, so no send is in flight while the source changes.
+            // Kept across the call, so no send is in flight while the source changes.
             let mut source = self.source.write();
             catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.

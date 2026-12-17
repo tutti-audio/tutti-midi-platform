@@ -709,7 +709,7 @@ impl Announced {
 /// `connect_to`.
 #[test]
 fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
-    let watcher = Announced::new("watch");
+    let listener = Announced::new("listener");
     let tag = std::process::id();
     let a = Client::open(&format!("tutti-alsa-sub-a-{tag}"), UmpVersion::Midi2).expect("a");
     let b = Client::open(&format!("tutti-alsa-sub-b-{tag}"), UmpVersion::Midi2).expect("b");
@@ -721,14 +721,14 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
 
     // `b` reads `a`: the sender is `a`'s port, the destination `b`'s.
     b.connect_from(pb, from_a).expect("b reads a");
-    watcher.until(|n| {
+    listener.until(|n| {
         n == Notification::PortSubscribed {
             sender: from_a,
             dest: from_b,
         }
     });
     b.disconnect_from(pb, from_a).expect("b stops reading a");
-    watcher.until(|n| {
+    listener.until(|n| {
         n == Notification::PortUnsubscribed {
             sender: from_a,
             dest: from_b,
@@ -737,14 +737,14 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
 
     // `a` writes to `b`: the same subscription made from the sender's side.
     a.connect_to(pa, from_b).expect("a writes to b");
-    watcher.until(|n| {
+    listener.until(|n| {
         n == Notification::PortSubscribed {
             sender: from_a,
             dest: from_b,
         }
     });
     a.disconnect_to(pa, from_b).expect("a stops writing to b");
-    watcher.until(|n| {
+    listener.until(|n| {
         n == Notification::PortUnsubscribed {
             sender: from_a,
             dest: from_b,
@@ -759,7 +759,7 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
 /// A deleted port is announced as exited and is no longer listed.
 #[test]
 fn a_deleted_port_is_announced_and_unlisted() {
-    let watcher = Announced::new("watch-port");
+    let listener = Announced::new("listener-port");
     let tag = std::process::id();
     let client = Client::open(&format!("tutti-alsa-del-{tag}"), UmpVersion::Midi2).expect("client");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
@@ -771,7 +771,7 @@ fn a_deleted_port_is_announced_and_unlisted() {
         .expect("port");
     let address = Address::new(client.id(), gone);
     client.delete_simple_port(gone).expect("a deletion");
-    watcher.until(|n| n == Notification::PortExit(address));
+    listener.until(|n| n == Notification::PortExit(address));
     let listed: Vec<_> = ports_of(&client, client.id())
         .iter()
         .map(|port| port.address.port())
@@ -792,14 +792,14 @@ fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
         UmpVersion::Midi2,
     )
     .expect("a client");
-    let mut held: Vec<Queue> = Vec::new();
+    let mut kept: Vec<Queue> = Vec::new();
     while let Ok(queue) = client.start_queue() {
-        held.push(queue);
-        assert!(held.len() <= 32, "the sequencer has 32 queues");
+        kept.push(queue);
+        assert!(kept.len() <= 32, "the sequencer has 32 queues");
     }
     assert!(client.start_queue().is_err(), "every slot is taken");
     client
-        .free_queue(held.pop().expect("a queue held"))
+        .free_queue(kept.pop().expect("a queue kept"))
         .expect("a free");
     // The one free slot: a timestamping on a port nobody has fails and gives it back.
     assert!(
@@ -809,7 +809,7 @@ fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
     );
     let again = client.start_queue().expect("the freed slot is free again");
     client.free_queue(again).expect("a free");
-    for queue in held {
+    for queue in kept {
         client.free_queue(queue).expect("a free");
     }
 }

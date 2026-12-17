@@ -260,9 +260,9 @@ fn an_input_closes_confirmed_and_a_drop_frees_its_state() {
     let sentinel = Arc::new(());
     let (mut unconfirmed, mut leaked) = (0, 0);
     for _ in 0..CYCLES {
-        let held = Arc::clone(&sentinel);
+        let kept = Arc::clone(&sentinel);
         let input = Input::open(&port, move |_| {
-            let _ = &held;
+            let _ = &kept;
         })
         .expect("the input opens");
         if input.close(CLOSE_BOUND).is_err() {
@@ -272,9 +272,9 @@ fn an_input_closes_confirmed_and_a_drop_frees_its_state() {
     // Each state a close leaked keeps its handler's clone of the sentinel.
     let close_leaks = Arc::strong_count(&sentinel) - 1;
     for _ in 0..CYCLES {
-        let held = Arc::clone(&sentinel);
+        let kept = Arc::clone(&sentinel);
         let input = Input::open(&port, move |_| {
-            let _ = &held;
+            let _ = &kept;
         })
         .expect("the input opens");
         let before = Arc::strong_count(&sentinel);

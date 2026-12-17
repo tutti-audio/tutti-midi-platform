@@ -262,7 +262,7 @@ mod coremidi {
     // SAFETY: the block is never called from Rust: it is only retained by CoreMIDI and
     // released by the drop, both atomic on a block's reference count. `Callback` is
     // `Send + Sync`: its closure is `Send` (`new` requires it) and sits behind a mutex.
-    // A reference to the block is also leaked on drop once CoreMIDI held it, so the
+    // A reference to the block is also leaked on drop once CoreMIDI has kept it, so the
     // block outlives any call CoreMIDI still has in flight.
     unsafe impl Send for Receiver {}
 
@@ -357,7 +357,7 @@ mod coremidi {
         fn drop(&mut self) {
             let taken = self.counts.0.on_event.lock().take();
             drop(taken);
-            // One retained reference to the block is leaked once CoreMIDI held it, and
+            // One retained reference to the block is leaked once CoreMIDI has kept it, and
             // with it the block's clone of the callback: `MIDIServices.h` does not say
             // CoreMIDI holds the block through a call that is running when its endpoint
             // or port is disposed, so nothing can free the block under an in-flight
@@ -606,7 +606,7 @@ mod coremidi {
         }
 
         /// A receiver whose creating call failed is freed whole: no reference to its
-        /// block is leaked, so the callback's state is held by the counters handle alone.
+        /// block is leaked, so the callback's state lives in the counters handle alone.
         /// One handed over to CoreMIDI leaves a reference to the block, which holds the
         /// state, for a call still in flight when its owner is disposed.
         #[test]

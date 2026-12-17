@@ -19,9 +19,9 @@
 //!   `Leaked`, which keeps the state allocated (and the port open, if the callbacks
 //!   were never waited out);
 //! - the callback is not confined to what a `MIDIINPROC` may call. It takes two
-//!   user-mode locks, which are outside that list: the registry's, held only for
+//!   user-mode locks, which are outside that list: the registry's, taken only for
 //!   a scan of the open inputs' slots, and the handler's `Mutex` in `dispatch`,
-//!   held for the handler's call, inside a `Fuse` that contains a panic of the
+//!   taken for the handler's call, inside a `Fuse` that contains a panic of the
 //!   handler. It also calls `SetEvent` (through
 //!   `MarkDone::drop` and the worker's wake), which is on the list. It calls no
 //!   other function of the system's, and the buffers go back to winmm only from

@@ -146,7 +146,7 @@ fn main() -> ExitCode {
     bindgen.extend(["--out".to_owned(), out.clone(), "--filter".to_owned()]);
     bindgen.extend(FILTER.iter().map(|s| (*s).to_owned()));
     // The generator panics on an error. A method it leaves out for a type the filter lacks is
-    // held by `check` to the members the safe face needs.
+    // limited by `check` to the members the safe face needs.
     windows_bindgen::bindgen(bindgen);
     let written = std::fs::read_to_string(&out)
         .map_err(|e| e.to_string())

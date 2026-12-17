@@ -22,7 +22,7 @@ impl Client {
         self.send_ump_event(port, ump, None)
     }
 
-    /// Sends one UMP message to everything subscribed to `port`, held by
+    /// Sends one UMP message to everything subscribed to `port`, kept back by
     /// `queue` until the queue's real time reaches `at` (a time since the
     /// queue started: [`Queue::now`]); an `at` already past is delivered
     /// at once. The queue must be one this client uses, as the one it made with

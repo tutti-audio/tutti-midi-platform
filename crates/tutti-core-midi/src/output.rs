@@ -126,7 +126,7 @@ mod coremidi {
             )
         }
 
-        /// Sends `messages` to `destination` as one event list in `protocol`, each held
+        /// Sends `messages` to `destination` as one event list in `protocol`, each delayed
         /// until its own timestamp. As for [`send`](Self::send) otherwise.
         ///
         /// The timestamps of a list must be in ascending order (`MIDIServices.h`,

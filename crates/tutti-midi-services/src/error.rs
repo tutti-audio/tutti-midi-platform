@@ -70,7 +70,7 @@ pub enum Error {
     /// The endpoint watcher stopped on its own: the service went away or the watcher failed.
     #[error("the endpoint device watcher stopped")]
     WatcherStopped,
-    /// The call held more words than the service takes in one transmission
+    /// The call carried more words than the service takes in one transmission
     /// (`MidiSendMessageResults.TransmissionWordCountExceeded`): nothing was sent. A message
     /// longer than `Connection::max_words_per_transmission` can never be sent.
     #[error("the message is longer than the service takes in one transmission")]

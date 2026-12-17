@@ -1038,7 +1038,7 @@ mod loom_model {
     }
 
     /// A callback: reads the state if it finds it, once more for each of
-    /// `nested`, each a fresh entry made while the earlier one is held.
+    /// `nested`, each a fresh entry made while the earlier one is still open.
     fn callback(registry: Shared, id: usize, nested: usize) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             let mut entered = Vec::new();

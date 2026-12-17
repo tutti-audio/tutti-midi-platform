@@ -610,7 +610,7 @@ mod coremidi {
         /// One handed over to CoreMIDI leaves a reference to the block, which holds the
         /// state, for a call still in flight when its owner is disposed.
         #[test]
-        fn a_receiver_leaks_its_block_only_once_coremidi_held_it() {
+        fn a_receiver_leaks_its_block_only_once_coremidi_kept_it() {
             let failed = Receiver::new(|_| {});
             let counts = failed.counts().clone();
             drop(failed);

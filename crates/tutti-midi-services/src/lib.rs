@@ -18,10 +18,10 @@
 //!
 //! The crate starts no thread. The API calls back on a thread it owns: the message handler of a
 //! `Connection` ("a thread to process messages", in Microsoft's words, one per connection) and
-//! the change handler of an `EndpointDeviceWatcher` each run one call at a time, because the API
+//! the change handler of an `EndpointDeviceMonitor` each run one call at a time, because the API
 //! waits for a handler to finish before it calls it again. Which thread a call runs on is the
 //! API's to choose and may differ from one call to the next. A `Session`, a `Connection` and an
-//! `EndpointDeviceWatcher` are `Send` and `Sync`, as are the value types and the `Error`.
+//! `EndpointDeviceMonitor` are `Send` and `Sync`, as are the value types and the `Error`.
 //!
 //! The first call into the API on a thread that has not initialised COM joins the process's
 //! multithreaded apartment (`windows-core` calls `CoIncrementMTAUsage`).
@@ -35,7 +35,7 @@
 //!   `Endpoint`s with what each declares (`EndpointInfo` and `FunctionBlockInfo`).
 //! - `Session` is the app's session with the service. `Session::connect` opens a
 //!   `Connection` to an endpoint, which sends and receives UMP.
-//! - `EndpointDeviceWatcher` reports the endpoints added, removed and updated as
+//! - `EndpointDeviceMonitor` reports the endpoints added, removed and updated as
 //!   `Notification`s.
 //! - `Error` names the cause, and `Operation` the WinRT member that failed.
 //!
@@ -146,7 +146,7 @@ pub use error::{Error, Operation};
 #[cfg(windows)]
 pub use input::{Connection, ConnectionSettings, EndpointDeviceEvent, Message};
 #[cfg(windows)]
-pub use notification::{EndpointDeviceWatcher, Notification};
+pub use notification::{EndpointDeviceMonitor, Notification};
 #[cfg(windows)]
 pub use ports::{Endpoint, endpoint, endpoints};
 #[cfg(windows)]
@@ -164,7 +164,7 @@ mod tests {
     fn handles_and_values_are_send_and_sync() {
         send_sync::<Session>();
         send_sync::<Connection>();
-        send_sync::<EndpointDeviceWatcher>();
+        send_sync::<EndpointDeviceMonitor>();
         send_sync::<Endpoint>();
         send_sync::<EndpointInfo>();
         send_sync::<FunctionBlockInfo>();

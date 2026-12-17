@@ -293,7 +293,7 @@ impl MidiApi {
     /// **The output is refused when a member that discards its `HRESULT` is left, and when a
     /// needed vtable member is not there**; it passes with neither.
     #[test]
-    fn the_output_is_held_to_what_the_safe_face_needs() {
+    fn the_output_is_limited_to_what_the_safe_face_needs() {
         let all: String = super::NEEDED
             .iter()
             .map(|name| format!("pub {name}: unsafe extern \"system\" fn(),\n"))

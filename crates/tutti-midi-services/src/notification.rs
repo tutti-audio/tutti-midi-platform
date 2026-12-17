@@ -24,7 +24,7 @@ use crate::{Error, Operation};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Notification {
-    /// An endpoint appeared. The watcher also reports each endpoint present when it starts
+    /// An endpoint appeared. The monitor also reports each endpoint present when it starts
     /// this way.
     Added(Endpoint),
     /// The endpoint with this device id left.
@@ -32,21 +32,20 @@ pub enum Notification {
     /// An endpoint's properties changed, its name among them.
     Updated(Endpoint),
     /// The first pass of finding endpoints is done (`MidiEndpointDeviceWatcher.EnumerationCompleted`):
-    /// every endpoint present when the watcher started has been reported as `Added`. Endpoints
+    /// every endpoint present when the monitor started has been reported as `Added`. Endpoints
     /// can still be added or removed after it. Use it to decide when the list is enough to
     /// show a first list.
     EnumerationCompleted,
 }
 
-/// A running `MidiEndpointDeviceWatcher` over the service's endpoint list. The type has the
-/// service's own word because the service's watcher is one object with its handlers, not a
-/// stream of `Notification`s.
+/// A running `MidiEndpointDeviceWatcher` over the service's endpoint list. The type is one
+/// object with the service's handlers, not a stream of `Notification`s.
 ///
 /// Dropping it removes its handlers and stops it. A handler call already running finishes.
 #[derive(Debug)]
-#[must_use = "dropping a watcher stops it"]
-pub struct EndpointDeviceWatcher {
-    watcher: MidiEndpointDeviceWatcher,
+#[must_use = "dropping a monitor stops it"]
+pub struct EndpointDeviceMonitor {
+    device_watcher: MidiEndpointDeviceWatcher,
     /// The tokens of the registered handlers, in the order they were registered, so a drop
     /// removes exactly those that were.
     tokens: Vec<Token>,
@@ -75,7 +74,7 @@ enum Token {
     Stopped(i64),
 }
 
-impl EndpointDeviceWatcher {
+impl EndpointDeviceMonitor {
     /// The changes the handler did not receive: the one whose handler panicked and each after
     /// it, which count one [`lost`](Losses::lost) each.
     #[must_use]
@@ -85,7 +84,7 @@ impl EndpointDeviceWatcher {
 
     /// Starts reporting changes to the endpoints that match `filters`.
     /// `on_change` receives each change on a thread the API owns, not the caller's, one at a
-    /// time: the watcher raises its events and waits for the handler, which may be a different
+    /// time: the monitor raises its events and waits for the handler, which may be a different
     /// thread from one call to the next. Microsoft's rules for the handler:
     ///
     /// - Do not do slow work in it.
@@ -95,21 +94,21 @@ impl EndpointDeviceWatcher {
     ///
     /// A panic out of it is contained at the handler's `extern` boundary and ends the
     /// delivery ([`panicked`](Self::panicked)).
-    /// A change that cannot be read, and the watcher stopping on its own
-    /// (`Error::WatcherStopped`), is the `Err` it receives in its place: the list it is
+    /// A change that cannot be read, and the monitor stopping on its own
+    /// (`Error::MonitorStopped`), is the `Err` it receives in its place: the list it is
     /// keeping is then out of date.
     ///
     /// The service reports every endpoint already present as an `Added` first, then
     /// `Notification::EnumerationCompleted`.
     ///
     /// `on_change` is dropped when the service releases the last reference to its handlers,
-    /// which can be on a thread of the API after the watcher is dropped, so its `Drop`
+    /// which can be on a thread of the API after the monitor is dropped, so its `Drop`
     /// must not panic.
     ///
     /// # Errors
     ///
     /// `Error::ApiMissing` when the API is not present, `Error::Os` when a call fails and
-    /// `Error::Refused` when the service creates no watcher.
+    /// `Error::Refused` when the service creates no monitor.
     pub fn start<F>(
         filters: MidiEndpointDeviceInformationFilters,
         on_change: F,
@@ -118,7 +117,7 @@ impl EndpointDeviceWatcher {
         F: FnMut(Result<Notification, Error>) + Send + 'static,
     {
         let statics = statics::<MidiEndpointDeviceWatcher, IMidiEndpointDeviceWatcherStatics>()?;
-        let watcher = call!(
+        let device_watcher = call!(
             Operation::MidiEndpointDeviceWatcherCreate,
             statics,
             Create2(filters) -> Option<MidiEndpointDeviceWatcher>
@@ -135,13 +134,13 @@ impl EndpointDeviceWatcher {
         });
         // From here a drop undoes whatever is registered, so a failure returns with `this`.
         let mut this = Self {
-            watcher,
+            device_watcher,
             tokens: Vec::new(),
             fuse,
             losses,
         };
         this.register(&state)?;
-        call!(Operation::Start, this.watcher, Start())?;
+        call!(Operation::Start, this.device_watcher, Start())?;
         Ok(this)
     }
 
@@ -168,7 +167,7 @@ impl EndpointDeviceWatcher {
         };
         let token = call!(
             Operation::Added,
-            self.watcher,
+            self.device_watcher,
             Added(windows_core::Interface::as_raw(&added)) -> i64
         )?;
         self.tokens.push(Token::Added(token));
@@ -194,7 +193,7 @@ impl EndpointDeviceWatcher {
         };
         let token = call!(
             Operation::Removed,
-            self.watcher,
+            self.device_watcher,
             Removed(windows_core::Interface::as_raw(&removed)) -> i64
         )?;
         self.tokens.push(Token::Removed(token));
@@ -216,7 +215,7 @@ impl EndpointDeviceWatcher {
         };
         let token = call!(
             Operation::Updated,
-            self.watcher,
+            self.device_watcher,
             Updated(windows_core::Interface::as_raw(&updated)) -> i64
         )?;
         self.tokens.push(Token::Updated(token));
@@ -229,20 +228,20 @@ impl EndpointDeviceWatcher {
         };
         let token = call!(
             Operation::EnumerationCompleted,
-            self.watcher,
+            self.device_watcher,
             EnumerationCompleted(windows_core::Interface::as_raw(&completed)) -> i64
         )?;
         self.tokens.push(Token::EnumerationCompleted(token));
         let stopped = {
             let state = Arc::clone(state);
             TypedEventHandler::<MidiEndpointDeviceWatcher, IInspectable>::new(move |_, _| {
-                deliver(&state, Err(Error::WatcherStopped));
+                deliver(&state, Err(Error::MonitorStopped));
                 Ok(())
             })
         };
         let token = call!(
             Operation::Stopped,
-            self.watcher,
+            self.device_watcher,
             Stopped(windows_core::Interface::as_raw(&stopped)) -> i64
         )?;
         self.tokens.push(Token::Stopped(token));
@@ -255,7 +254,7 @@ fn deliver<F: FnMut(Result<Notification, Error>)>(
     state: &HandlerState<F>,
     change: Result<Notification, Error>,
 ) {
-    // A panic of the handler is read off the fuse (`EndpointDeviceWatcher::panicked`).
+    // A panic of the handler is read off the fuse (`EndpointDeviceMonitor::panicked`).
     let delivered = state.fuse.run(|| {
         let mut handler = state.handler.lock();
         (*handler)(change);
@@ -283,7 +282,7 @@ where
     Ok(())
 }
 
-impl EndpointDeviceWatcher {
+impl EndpointDeviceMonitor {
     /// Whether the change handler panicked. The panic was contained, and the handler is not
     /// called again.
     #[must_use]
@@ -292,30 +291,44 @@ impl EndpointDeviceWatcher {
     }
 }
 
-impl Drop for EndpointDeviceWatcher {
+impl Drop for EndpointDeviceMonitor {
     fn drop(&mut self) {
         // Failures are dropped on purpose, as in the drop of a `Connection`: a drop has nothing left
         // to undo and must neither panic nor report. The handlers go first, so the stop's own
         // `Stopped` event reaches nobody.
         for token in &self.tokens {
             let _ = match *token {
-                Token::Added(t) => call!(Operation::RemoveAdded, self.watcher, RemoveAdded(t)),
+                Token::Added(t) => {
+                    call!(Operation::RemoveAdded, self.device_watcher, RemoveAdded(t))
+                }
                 Token::Removed(t) => {
-                    call!(Operation::RemoveRemoved, self.watcher, RemoveRemoved(t))
+                    call!(
+                        Operation::RemoveRemoved,
+                        self.device_watcher,
+                        RemoveRemoved(t)
+                    )
                 }
                 Token::Updated(t) => {
-                    call!(Operation::RemoveUpdated, self.watcher, RemoveUpdated(t))
+                    call!(
+                        Operation::RemoveUpdated,
+                        self.device_watcher,
+                        RemoveUpdated(t)
+                    )
                 }
                 Token::EnumerationCompleted(t) => call!(
                     Operation::RemoveEnumerationCompleted,
-                    self.watcher,
+                    self.device_watcher,
                     RemoveEnumerationCompleted(t)
                 ),
                 Token::Stopped(t) => {
-                    call!(Operation::RemoveStopped, self.watcher, RemoveStopped(t))
+                    call!(
+                        Operation::RemoveStopped,
+                        self.device_watcher,
+                        RemoveStopped(t)
+                    )
                 }
             };
         }
-        let _ = call!(Operation::Stop, self.watcher, Stop());
+        let _ = call!(Operation::Stop, self.device_watcher, Stop());
     }
 }

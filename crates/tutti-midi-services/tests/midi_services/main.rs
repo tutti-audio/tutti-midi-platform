@@ -10,6 +10,6 @@ mod diagnostic;
 #[cfg(all(windows, feature = "services-tests"))]
 mod loopback;
 #[cfg(all(windows, feature = "services-tests"))]
-mod properties;
+mod monitor;
 #[cfg(all(windows, feature = "services-tests"))]
-mod watcher;
+mod properties;

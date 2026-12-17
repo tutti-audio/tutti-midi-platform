@@ -67,9 +67,9 @@ pub enum Error {
         /// How many words the service said the message had.
         words: u8,
     },
-    /// The endpoint watcher stopped on its own: the service went away or the watcher failed.
-    #[error("the endpoint device watcher stopped")]
-    WatcherStopped,
+    /// The endpoint device monitor stopped on its own: the service went away or its watcher failed.
+    #[error("the endpoint device monitor stopped")]
+    MonitorStopped,
     /// The call carried more words than the service takes in one transmission
     /// (`MidiSendMessageResults.TransmissionWordCountExceeded`): nothing was sent. A message
     /// longer than `Connection::max_words_per_transmission` can never be sent.
@@ -536,7 +536,7 @@ mod tests {
             Error::ZeroClockFrequency,
             Error::TimestampOutOfRange,
             Error::NotAMessage { words: 5 },
-            Error::WatcherStopped,
+            Error::MonitorStopped,
             Error::TransmissionWordCountExceeded,
             Error::MessageRefused { bits: 0x40 },
             Error::OsValue {

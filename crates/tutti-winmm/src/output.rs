@@ -39,8 +39,7 @@ mod call {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use tutti_midi1::data_format::system_exclusive;
-    use tutti_midi1::{MidiChannel, channel_voice, system};
-    use tutti_ump::sysex7::Payload;
+    use tutti_midi1::{MidiChannel, U7, channel_voice, system};
 
     use super::{pack_channel_voice, pack_system};
     use crate::error::{Error, Operation, check, last_os};
@@ -277,8 +276,8 @@ mod call {
         /// code but `MIDIERR_STILLPLAYING` or success) stays allocated for good,
         /// because the driver may still read it. The port is then never closed:
         /// dropping it only resets it.
-        pub fn send_sysex(&mut self, payload: Payload<'_>) -> Result<(), Error> {
-            let message: Vec<u8> = system_exclusive(payload.bytes()).collect();
+        pub fn send_sysex(&mut self, payload: &[U7]) -> Result<(), Error> {
+            let message: Vec<u8> = system_exclusive(payload).collect();
             let length = u32::try_from(message.len()).map_err(|source| Error::TooLong {
                 len: message.len(),
                 source,

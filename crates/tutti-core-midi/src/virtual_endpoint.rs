@@ -8,23 +8,6 @@ use tutti_ump::reserved::MaybeReserved;
 
 use crate::error::{BlockField, BlockRefusal};
 
-/// `MIDIUMPFunctionBlockDirection` of `MIDIMessages.h`: the spec's direction field
-/// (M2-104 §7.1.8) `0b01` input, `0b10` output, `0b11` bidirectional.
-pub(crate) const DIRECTION_INPUT: i32 = 1;
-pub(crate) const DIRECTION_OUTPUT: i32 = 2;
-pub(crate) const DIRECTION_BIDIRECTIONAL: i32 = 3;
-
-/// `MIDIUMPFunctionBlockMIDI1Info`: the spec's MIDI 1.0 port field.
-pub(crate) const MIDI1_NOT_A_PORT: i32 = 0;
-pub(crate) const MIDI1_UNRESTRICTED: i32 = 1;
-pub(crate) const MIDI1_RESTRICTED: i32 = 2;
-
-/// `MIDIUMPFunctionBlockUIHint`: the spec's UI hint field.
-pub(crate) const UI_HINT_UNKNOWN: i32 = 0;
-pub(crate) const UI_HINT_RECEIVER: i32 = 1;
-pub(crate) const UI_HINT_SENDER: i32 = 2;
-pub(crate) const UI_HINT_BOTH: i32 = 3;
-
 /// The largest value of a `MIDIUInteger7`, the type of the groups spanned and of
 /// the SysEx 8 streams.
 const MAX_UINTEGER7: u8 = 0x7F;
@@ -80,33 +63,20 @@ pub(crate) fn platform_blocks(
         .collect()
 }
 
-/// `MIDIUMPFunctionBlockDirection` of the spec's direction.
+/// `MIDIUMPFunctionBlockDirection` of `direction`. CoreMIDI's numbers of a block's direction, MIDI 1.0
+/// port and UI hint are the ones of the spec's own fields (M2-104 §7.1.8).
 pub(crate) fn direction_number(direction: Direction) -> i32 {
-    match direction {
-        Direction::Input => DIRECTION_INPUT,
-        Direction::Output => DIRECTION_OUTPUT,
-        Direction::Bidirectional => DIRECTION_BIDIRECTIONAL,
-    }
+    u8::from(direction).into()
 }
 
-/// `MIDIUMPFunctionBlockMIDI1Info` of the spec's MIDI 1.0 port field (`None`: not a
-/// MIDI 1.0 port).
+/// `MIDIUMPFunctionBlockMIDI1Info` of `midi1` (`None`: not a MIDI 1.0 port).
 pub(crate) fn midi1_number(midi1: Option<Midi1Bandwidth>) -> i32 {
-    match midi1 {
-        None => MIDI1_NOT_A_PORT,
-        Some(Midi1Bandwidth::Unrestricted) => MIDI1_UNRESTRICTED,
-        Some(Midi1Bandwidth::Restricted) => MIDI1_RESTRICTED,
-    }
+    Midi1Bandwidth::raw(midi1.map(MaybeReserved::Value)).into()
 }
 
-/// `MIDIUMPFunctionBlockUIHint` of the spec's UI hint.
+/// `MIDIUMPFunctionBlockUIHint` of `hint`.
 pub(crate) fn ui_hint_number(hint: UserInterfaceHint) -> i32 {
-    match hint {
-        UserInterfaceHint::Unknown => UI_HINT_UNKNOWN,
-        UserInterfaceHint::Receiver => UI_HINT_RECEIVER,
-        UserInterfaceHint::Sender => UI_HINT_SENDER,
-        UserInterfaceHint::Both => UI_HINT_BOTH,
-    }
+    u8::from(hint).into()
 }
 
 fn platform_block(id: u8, info: &Info, name: Option<&str>) -> Result<PlatformBlock, BlockRefusal> {
@@ -1124,35 +1094,50 @@ mod coremidi {
     #[cfg(test)]
     mod ump_endpoint_tests {
         use super::*;
-        use crate::virtual_endpoint::{
-            DIRECTION_BIDIRECTIONAL, DIRECTION_INPUT, DIRECTION_OUTPUT, MIDI1_NOT_A_PORT,
-            MIDI1_RESTRICTED, MIDI1_UNRESTRICTED, UI_HINT_BOTH, UI_HINT_RECEIVER, UI_HINT_SENDER,
-            UI_HINT_UNKNOWN,
-        };
-
         /// The numbers the spec's fields map to are the values of CoreMIDI's own
         /// enums, so a block created from them is the block the spec describes.
         #[test]
         fn the_mapped_numbers_are_the_platform_enum_values() {
-            assert_eq!(MIDIUMPFunctionBlockDirection::Input.0, DIRECTION_INPUT);
-            assert_eq!(MIDIUMPFunctionBlockDirection::Output.0, DIRECTION_OUTPUT);
+            assert_eq!(
+                MIDIUMPFunctionBlockDirection::Input.0,
+                direction_number(Direction::Input)
+            );
+            assert_eq!(
+                MIDIUMPFunctionBlockDirection::Output.0,
+                direction_number(Direction::Output)
+            );
             assert_eq!(
                 MIDIUMPFunctionBlockDirection::Bidirectional.0,
-                DIRECTION_BIDIRECTIONAL
+                direction_number(Direction::Bidirectional)
             );
-            assert_eq!(MIDIUMPFunctionBlockMIDI1Info::NotMIDI1.0, MIDI1_NOT_A_PORT);
+            assert_eq!(
+                MIDIUMPFunctionBlockMIDI1Info::NotMIDI1.0,
+                midi1_number(None)
+            );
             assert_eq!(
                 MIDIUMPFunctionBlockMIDI1Info::UnrestrictedBandwidth.0,
-                MIDI1_UNRESTRICTED
+                midi1_number(Some(Midi1Bandwidth::Unrestricted))
             );
             assert_eq!(
                 MIDIUMPFunctionBlockMIDI1Info::RestrictedBandwidth.0,
-                MIDI1_RESTRICTED
+                midi1_number(Some(Midi1Bandwidth::Restricted))
             );
-            assert_eq!(MIDIUMPFunctionBlockUIHint::Unknown.0, UI_HINT_UNKNOWN);
-            assert_eq!(MIDIUMPFunctionBlockUIHint::Receiver.0, UI_HINT_RECEIVER);
-            assert_eq!(MIDIUMPFunctionBlockUIHint::Sender.0, UI_HINT_SENDER);
-            assert_eq!(MIDIUMPFunctionBlockUIHint::SenderReceiver.0, UI_HINT_BOTH);
+            assert_eq!(
+                MIDIUMPFunctionBlockUIHint::Unknown.0,
+                ui_hint_number(UserInterfaceHint::Unknown)
+            );
+            assert_eq!(
+                MIDIUMPFunctionBlockUIHint::Receiver.0,
+                ui_hint_number(UserInterfaceHint::Receiver)
+            );
+            assert_eq!(
+                MIDIUMPFunctionBlockUIHint::Sender.0,
+                ui_hint_number(UserInterfaceHint::Sender)
+            );
+            assert_eq!(
+                MIDIUMPFunctionBlockUIHint::SenderReceiver.0,
+                ui_hint_number(UserInterfaceHint::Both)
+            );
         }
 
         const OP: Operation = Operation::MIDIUMPMutableEndpointRegisterFunctionBlocks;

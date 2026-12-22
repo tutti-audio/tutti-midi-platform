@@ -72,7 +72,7 @@ impl Event {
         }
     }
 
-    /// Copies what the backend needs out of `ev`.
+    /// Copies the event out of `ev`.
     ///
     /// # Errors
     ///

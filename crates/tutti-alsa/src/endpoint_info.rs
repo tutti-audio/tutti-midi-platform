@@ -225,9 +225,9 @@ impl BlockFields {
             direction: u32::from(u8::from(block.direction())),
             first_group: u32::from(block.groups().first().get()),
             num_groups: u32::from(block.groups().span().get()),
-            midi_ci_version: block
-                .midi_ci()
-                .map_or(0, |version| u32::from(version.get())),
+            midi_ci_version: u32::from(MidiCiVersion::raw(
+                block.midi_ci().map(MaybeReserved::Value),
+            )),
             sysex8_streams: u32::from(block.max_sysex8_streams().get()),
             ui_hint: u32::from(u8::from(block.user_interface_hint())),
         }

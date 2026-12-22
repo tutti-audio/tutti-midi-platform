@@ -4,7 +4,7 @@
 //!
 //! - **1.2.10** — `snd_seq_ump_event_*`, `snd_seq_set_client_midi_version`,
 //!   `snd_seq_set_client_ump_conversion`, the `snd_ump_block_info_*` getters.
-//!   Everything the backend actually needs. Emits `DEP_ASOUND_ALSA_UMP=1`.
+//!   Everything but publishing an endpoint. Emits `DEP_ASOUND_ALSA_UMP=1`.
 //! - **1.2.13** — `snd_seq_create_ump_endpoint` / `snd_seq_create_ump_block`,
 //!   for *publishing* our own UMP endpoint rather than connecting to someone
 //!   else's, and the `snd_ump_endpoint_info_set_*` / `snd_ump_block_info_set_*`
@@ -48,8 +48,8 @@ fn main() {
         Ok(library) => library,
         Err(err) => {
             println!(
-                "cargo::warning=alsa-lib not found via pkg-config ({err}); building without the \
-                 Linux MIDI backend. Install libasound2-dev >= 1.2.10 for native UMP."
+                "cargo::warning=alsa-lib not found via pkg-config ({err}); building an \
+                 empty tutti-alsa. Install libasound2-dev >= 1.2.10 for native UMP."
             );
             return;
         }
@@ -64,7 +64,7 @@ fn main() {
     if (major, minor, patch) < (1, 2, 10) {
         println!(
             "cargo::warning=alsa-lib {version} is older than 1.2.10, which is where the UMP \
-             sequencer API landed; building without the Linux MIDI backend."
+             sequencer API landed; building an empty tutti-alsa."
         );
         return;
     }

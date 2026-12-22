@@ -39,7 +39,7 @@
 //!
 //! The owner decides what a wait is: [`WaitForCallbacks::poll`] and [`WaitForMimClose::poll`]
 //! take the time as a `Duration` from any origin the caller keeps, and read no
-//! clock. An explicit close waits up to [`CLOSE_TIMEOUT`] for each; a drop gives
+//! clock. An explicit close waits up to its caller's timeout for each; a drop gives
 //! both a zero timeout, so each is looked at once and never waited on.
 //!
 //! The models in `loom_model` and the tests above run this code. They cover the
@@ -58,9 +58,7 @@ use std::time::Duration;
 
 use sync::{Arc, AtomicBool, AtomicUsize, Mutex, Ordering};
 
-/// How long an explicit close waits for the callbacks inside to leave, and then
-/// for the driver's `MIM_CLOSE`: two seconds each. A driver closes its port in
-/// milliseconds; the timeout only ends a wait on a driver that never answers.
+/// The timeout the tests close with.
 #[cfg_attr(loom, allow(dead_code))]
 #[cfg(test)]
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -844,11 +842,10 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
-    /// An explicit close waits exactly [`CLOSE_TIMEOUT`] for each of the callbacks
+    /// An explicit close waits exactly its timeout for each of the callbacks
     /// inside and the driver's `MIM_CLOSE`, measured by the `now` it is given.
     #[test]
     fn an_explicit_close_waits_the_close_timeout_for_each_wait() {
-        assert_eq!(CLOSE_TIMEOUT, Duration::from_secs(2));
         let registry = Registry::new();
         let t0 = Duration::from_secs(7);
 
@@ -883,7 +880,7 @@ mod tests {
         ));
     }
 
-    /// The wait for the worker is [`CLOSE_TIMEOUT`] from the first look, measured by
+    /// The wait for the worker is its timeout from the first look, measured by
     /// the `now` it is given, and a worker that has ended is never timed out.
     #[test]
     fn the_wait_for_the_worker_times_out_exactly_at_the_close_timeout() {

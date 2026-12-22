@@ -72,8 +72,6 @@ impl Address {
     }
 }
 
-/// The address as one number a caller can store: the client in the upper half,
-/// the port in the lower.
 /// The sequencer's own notation, `client:port` (as `aconnect -l` writes it).
 impl std::fmt::Display for Address {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -81,6 +79,8 @@ impl std::fmt::Display for Address {
     }
 }
 
+/// The address as one number a caller can store: the client in the upper half,
+/// the port in the lower.
 impl From<Address> for u64 {
     fn from(address: Address) -> Self {
         (u64::from(address.client.get()) << 32) | u64::from(address.port.get())

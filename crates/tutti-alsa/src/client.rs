@@ -7,6 +7,7 @@ use std::os::raw::c_uint;
 
 use crate::error::{Error, Operation, check};
 use crate::sys;
+use tutti_ump::stream::Protocol;
 use tutti_units::Unit;
 
 /// A client's number in the sequencer: `0..=191`, the clients of the sequencer's table (the
@@ -102,6 +103,26 @@ impl UmpVersion {
     }
 }
 
+/// The version a client that speaks `protocol` asks for.
+impl From<Protocol> for UmpVersion {
+    fn from(protocol: Protocol) -> Self {
+        match protocol {
+            Protocol::Midi1 => Self::Midi1,
+            Protocol::Midi2 => Self::Midi2,
+        }
+    }
+}
+
+/// The protocol a client of `version` speaks.
+impl From<UmpVersion> for Protocol {
+    fn from(version: UmpVersion) -> Self {
+        match version {
+            UmpVersion::Midi1 => Self::Midi1,
+            UmpVersion::Midi2 => Self::Midi2,
+        }
+    }
+}
+
 /// An open sequencer client that speaks UMP. Owns the `snd_seq_t` and closes it
 /// on drop.
 ///
@@ -109,8 +130,7 @@ impl UmpVersion {
 ///
 /// A client is non-blocking: [`read_event`](Client::read_event) answers
 /// `None` when nothing is queued, and a send into a full destination is
-/// refused with `-EAGAIN`. One client per connection, not one per backend, so one
-/// device going quiet stalls no other's reads.
+/// refused with `-EAGAIN`.
 #[derive(Debug)]
 pub struct Client {
     seq: *mut sys::snd_seq_t,
@@ -374,6 +394,15 @@ mod tests {
             UmpVersion::from_raw(3),
             Err(Error::OsValue { value: 3, .. })
         ));
+    }
+
+    /// Each protocol asks for the number `seq.h` gives it, and reads back.
+    #[test]
+    fn a_protocol_is_the_version_seq_h_numbers_for_it() {
+        for (protocol, raw) in [(Protocol::Midi1, 1), (Protocol::Midi2, 2)] {
+            assert_eq!(UmpVersion::from(protocol).raw(), raw);
+            assert_eq!(Protocol::from(UmpVersion::from(protocol)), protocol);
+        }
     }
 
     /// A name with a NUL is refused, not renamed.

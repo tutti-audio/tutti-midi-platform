@@ -151,8 +151,7 @@ pub enum Notification {
 
 impl Notification {
     /// Whether the sources, the destinations or the UMP Endpoints, or what is reported of
-    /// one, may have changed: a caller lists again on such a notification and reports the
-    /// difference.
+    /// one, may have changed, so that a list read before is out of date.
     ///
     /// That is an object added or removed where the object is a source or a destination
     /// (`kMIDIObjectType_Source`, `kMIDIObjectType_Destination`), a property changed on a

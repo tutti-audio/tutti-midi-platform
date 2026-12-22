@@ -78,7 +78,7 @@
 //! - `sequencer-tests`: the test suite that sends between a legacy client and a UMP client
 //!   through the kernel's sequencer. It needs `snd-seq` loaded (and `snd-ump`, for kernel 6.5
 //!   or newer) and `/dev/snd/seq` open to the user. Off by default.
-// The whole crate is the ALSA UMP backend's FFI: `build.rs` sets `alsa_ump` on
+// The whole crate binds ALSA's UMP API: `build.rs` sets `alsa_ump` on
 // Linux when alsa-lib is 1.2.10 or newer, and otherwise there is nothing to link.
 #![cfg(all(target_os = "linux", alsa_ump))]
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it

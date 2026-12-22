@@ -127,17 +127,15 @@ pub enum Error {
     /// for itself.
     #[error("winmm error: an input cannot be closed from inside its own handler")]
     CloseInHandler,
-    /// A callback of the input did not return within the close's timeout (two
-    /// seconds): the port stays open and the input's state stays allocated.
+    /// A callback of the input did not return within the close's timeout: the port stays open and the input's state stays allocated.
     #[error("winmm error: a callback of the input did not return before the close's timeout")]
     HandlerBusy,
-    /// The input's worker thread did not end within the close's timeout (two
-    /// seconds): the port stays open and the input's state stays allocated, because
+    /// The input's worker thread did not end within the close's timeout: the port stays open and the input's state stays allocated, because
     /// the worker may still queue buffers on the port.
     #[error("winmm error: the input's worker thread did not end before the close's timeout")]
     WorkerBusy,
     /// The port was closed, but the driver sent no `MIM_CLOSE` within the close's
-    /// timeout (two seconds): the driver may still hold the input's buffers, so the
+    /// timeout: the driver may still hold the input's buffers, so the
     /// state stays allocated for the life of the process.
     #[error(
         "winmm error: the driver did not confirm the close (MIM_CLOSE) before the close's timeout"

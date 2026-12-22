@@ -38,7 +38,7 @@ a hosted runner is not.
 The ALSA `sequencer` suite (`tutti-alsa`'s `tests/sequencer.rs`) sends through the kernel's sequencer, and a hosted Linux
 runner has no `snd-seq` module, so CI lints it and does not run it. Run it locally, on Linux with `snd-seq` loaded
 (`sudo modprobe snd-seq`), `/dev/snd/seq` open to your user, and kernel 6.5 or newer with `snd-ump` for the UMP client,
-before changing `tutti-alsa` or the sequencer backend; the feature `sequencer-tests` builds it, and a run of the whole
+before changing `tutti-alsa`; the feature `sequencer-tests` builds it, and a run of the whole
 workspace with every feature includes it:
 
 ```text

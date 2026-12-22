@@ -11,7 +11,7 @@
 //!
 //! - closing the input marks it closing first, so no callback that has not yet
 //!   looked it up finds anything. [`Input::close`] then waits (bounded by
-//!   `CLOSE_TIMEOUT`) for the callbacks already inside to leave; only a `NoCallbacks` it
+//!   its `timeout`) for the callbacks already inside to leave; only a `NoCallbacks` it
 //!   gets back from that lets it reset, unprepare and close the port, and it
 //!   then waits (bounded) for the driver's `MIM_CLOSE`, which says the driver
 //!   holds nothing of the state. Dropping the input is the same without a wait: it
@@ -39,7 +39,7 @@ use tutti_midi1::{Message, MidiChannel, channel_voice, system};
 /// message (a stray data byte, or a SysEx status, which winmm sends as a buffer).
 pub(crate) fn unpack(packed: u32) -> Option<Message> {
     let [status, d1, d2, _] = packed.to_le_bytes();
-    parse_exact(&[status, d1, d2]).filter(|message| !matches!(message, Message::SysEx(_)))
+    parse_exact(&[status, d1, d2])
 }
 
 /// What winmm delivered, with its timestamp.
@@ -326,7 +326,7 @@ mod call {
 
     /// An open MIDI input: winmm's `HMIDIIN`, from `midiInOpen`, receiving once
     /// [`start`](Self::start) has called `midiInStart`. [`close`](Self::close) stops it and
-    /// waits for the driver to record_mim_close; dropping it does the same without waiting.
+    /// waits for the driver's `MIM_CLOSE`; dropping it does the same without waiting.
     ///
     /// An `Input` exists only once its port is open, and the port is closed by
     /// `close` or `Drop` and nowhere else, so every path out of `open` after the
@@ -337,7 +337,7 @@ mod call {
     /// buffers and the handler) for the life of the process: the driver may still
     /// hold the headers. That costs one state per unplug of an open port.
     ///
-    /// WaitForCallbacks or dropping a `Input` on the handler's own thread (inside the
+    /// Closing or dropping an `Input` on the handler's own thread (inside the
     /// callback) cannot finish: the handler's own call is one of the callbacks the
     /// close waits for. [`close`](Self::close) returns [`Error::CloseInHandler`];
     /// a drop leaks the port, which stays open with its buffers allocated for the

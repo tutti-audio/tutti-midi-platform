@@ -147,7 +147,8 @@ fn guid_bits(guid: GUID) -> u128 {
 ///
 /// # Errors
 ///
-/// `BadDeviceId` when the position is past the list, or the driver's own refusal.
+/// The driver's refusal, [`is_bad_device_id`](Error::is_bad_device_id) when the position is past
+/// the list.
 pub(crate) fn input_caps(index: u32) -> Result<Caps, Error> {
     let mut caps = MIDIINCAPS2W::default();
     // SAFETY: `caps` is a live, writable `MIDIINCAPS2W` and the size passed is
@@ -182,7 +183,8 @@ pub(crate) fn input_caps(index: u32) -> Result<Caps, Error> {
 ///
 /// # Errors
 ///
-/// `BadDeviceId` when the position is past the list, or the driver's own refusal.
+/// The driver's refusal, [`is_bad_device_id`](Error::is_bad_device_id) when the position is past
+/// the list.
 pub(crate) fn output_caps(index: u32) -> Result<Caps, Error> {
     let mut caps = MIDIOUTCAPS2W::default();
     // SAFETY: `caps` is a live, writable `MIDIOUTCAPS2W` and the size passed is

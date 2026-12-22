@@ -62,6 +62,10 @@ pub enum Operation {
     PollDescriptors,
     /// `snd_seq_poll_descriptors_revents`.
     PollDescriptorsRevents,
+    /// `snd_seq_get_any_client_info`.
+    GetAnyClientInfo,
+    /// `snd_seq_get_any_port_info`.
+    GetAnyPortInfo,
     /// `snd_seq_query_next_client`.
     QueryNextClient,
     /// `snd_seq_query_next_port`.
@@ -119,6 +123,8 @@ impl Operation {
             Self::PollDescriptorsCount => "snd_seq_poll_descriptors_count",
             Self::PollDescriptors => "snd_seq_poll_descriptors",
             Self::PollDescriptorsRevents => "snd_seq_poll_descriptors_revents",
+            Self::GetAnyClientInfo => "snd_seq_get_any_client_info",
+            Self::GetAnyPortInfo => "snd_seq_get_any_port_info",
             Self::QueryNextClient => "snd_seq_query_next_client",
             Self::QueryNextPort => "snd_seq_query_next_port",
             Self::GetUmpEndpointInfo => "snd_seq_get_ump_endpoint_info",

@@ -17,6 +17,10 @@ use tutti_units::Unit;
 pub struct ClientId(u8);
 
 impl ClientId {
+    /// The sequencer's own client (`SND_SEQ_CLIENT_SYSTEM`), with its Timer and Announce
+    /// ports.
+    pub const SYSTEM: Self = Self::new(0).unwrap();
+
     /// From alsa-lib's integer; `None` when it is no client.
     pub(crate) fn from_int(raw: i32) -> Option<Self> {
         Self::new(u8::try_from(raw).ok()?)

@@ -26,7 +26,8 @@
 //! - `Client` is an open sequencer client, closed on drop. It is opened in UMP mode with
 //!   `Client::open`, or as a legacy (MIDI 1.0 byte event) client with `Client::open_legacy`.
 //! - `Client::clients` and `Client::ports` list what the sequencer has (`ClientInfo`,
-//!   `PortInfo`); `Client::open_port`, `Client::connect_from` and `Client::connect_to` make and
+//!   `PortInfo`), and `Client::client_info` and `Client::port_info` look one up;
+//!   `Client::open_port`, `Client::connect_from` and `Client::connect_to` make and
 //!   subscribe ports.
 //! - `Client::read_event` reads an `Event`: a UMP message, a `Notification` from the system
 //!   announce port, or another sequencer event. `Client::send_to_subscribers` and

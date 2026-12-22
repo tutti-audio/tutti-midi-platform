@@ -494,6 +494,12 @@ unsafe extern "C" {
     /// @@ALSA_1.2.10
     pub(crate) fn snd_seq_client_info_get_midi_version(info: *const snd_seq_client_info_t)
     -> c_int;
+    /// Fill `info` with the client `client`; `-ENOENT` when there is none.
+    pub(crate) fn snd_seq_get_any_client_info(
+        seq: *mut snd_seq_t,
+        client: c_int,
+        info: *mut snd_seq_client_info_t,
+    ) -> c_int;
     /// Advance `info` to the next client; negative when there is none.
     pub(crate) fn snd_seq_query_next_client(
         seq: *mut snd_seq_t,
@@ -524,6 +530,14 @@ unsafe extern "C" {
         info: *mut snd_seq_port_info_t,
     ) -> c_int;
     /// Change one of `seq`'s own ports to `info`; the sequencer announces it.
+    /// Fill `info` with port `port` of client `client`; `-ENXIO` when there is no such
+    /// client and `-ENOENT` when it has no such port.
+    pub(crate) fn snd_seq_get_any_port_info(
+        seq: *mut snd_seq_t,
+        client: c_int,
+        port: c_int,
+        info: *mut snd_seq_port_info_t,
+    ) -> c_int;
     pub(crate) fn snd_seq_set_port_info(
         seq: *mut snd_seq_t,
         port: c_int,

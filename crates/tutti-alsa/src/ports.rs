@@ -43,7 +43,7 @@ impl Address {
     /// The system client's announce port (`SND_SEQ_CLIENT_SYSTEM`,
     /// `SND_SEQ_PORT_SYSTEM_ANNOUNCE`), which sends an event whenever a client or
     /// port starts, exits or changes.
-    pub const ANNOUNCE: Self = Self::new(ClientId::new(0).unwrap(), PortId::new(1).unwrap());
+    pub const ANNOUNCE: Self = Self::new(ClientId::SYSTEM, PortId::new(1).unwrap());
 
     /// The port `port` of client `client`.
     #[must_use]
@@ -365,8 +365,12 @@ impl BitAnd for PortType {
     }
 }
 
-/// `-ENOENT`: no client or port after this one, the end of a query.
+/// `-ENOENT`: no client or port after this one, the end of a query; and, of a lookup, no
+/// such client, or no such port of a client.
 const ENOENT: i32 = -libc::ENOENT;
+
+/// `-ENXIO`: a port query of a client that does not exist.
+const ENXIO: i32 = -libc::ENXIO;
 
 /// One client the sequencer lists (`snd_seq_query_next_client`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -421,6 +425,29 @@ fn client_of(record: &Record<sys::snd_seq_client_info_t>) -> Result<ClientInfo, 
         id: ClientId::from_int(id).ok_or(Error::Number { what: "client", id })?,
         name,
         ump_version: UmpVersion::from_raw(version)?,
+    })
+}
+
+/// A filled port record of client `number`, copied out.
+fn port_of(record: &Record<sys::snd_seq_port_info_t>, number: i32) -> Result<PortInfo, Error> {
+    // SAFETY: `record` is a live record a query filled; the name is copied before the
+    // record changes.
+    let (port, name, caps, port_type) = unsafe {
+        (
+            sys::snd_seq_port_info_get_port(record.as_ptr()),
+            owned(sys::snd_seq_port_info_get_name(record.as_ptr())),
+            sys::snd_seq_port_info_get_capability(record.as_ptr()),
+            sys::snd_seq_port_info_get_type(record.as_ptr()),
+        )
+    };
+    Ok(PortInfo {
+        address: Address::from_ints(number, port).ok_or(Error::NotAddress {
+            client: number,
+            port,
+        })?,
+        name,
+        caps: PortCaps::from_bits(caps),
+        port_type: PortType::from_bits(port_type),
     })
 }
 
@@ -490,29 +517,7 @@ impl Iterator for Ports<'_> {
             self.ended = true;
             return Some(Err(error));
         }
-        // SAFETY: `record` is a live record the query just filled; the name is
-        // copied before the record changes.
-        let (port, name, caps, port_type) = unsafe {
-            (
-                sys::snd_seq_port_info_get_port(self.record.as_ptr()),
-                owned(sys::snd_seq_port_info_get_name(self.record.as_ptr())),
-                sys::snd_seq_port_info_get_capability(self.record.as_ptr()),
-                sys::snd_seq_port_info_get_type(self.record.as_ptr()),
-            )
-        };
-        Some(
-            Address::from_ints(self.number, port)
-                .map(|address| PortInfo {
-                    address,
-                    name,
-                    caps: PortCaps::from_bits(caps),
-                    port_type: PortType::from_bits(port_type),
-                })
-                .ok_or(Error::NotAddress {
-                    client: self.number,
-                    port,
-                }),
-        )
+        Some(port_of(&self.record, self.number))
     }
 }
 
@@ -561,6 +566,50 @@ impl Client {
             number,
             ended: false,
         })
+    }
+
+    /// The client numbered `client` as the sequencer has it now
+    /// (`snd_seq_get_any_client_info`); `None` when there is no such client.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NullPointer`] or the code of the call that failed.
+    pub fn client_info(&self, client: ClientId) -> Result<Option<ClientInfo>, Error> {
+        let record = Record::<sys::snd_seq_client_info_t>::new()?;
+        // SAFETY: `self.raw()` is open and `record` is a live record.
+        let rc = unsafe {
+            sys::snd_seq_get_any_client_info(self.raw(), i32::from(client.get()), record.as_ptr())
+        };
+        if rc == ENOENT {
+            return Ok(None);
+        }
+        check(rc, Operation::GetAnyClientInfo)?;
+        client_of(&record).map(Some)
+    }
+
+    /// The port at `address` as the sequencer has it now (`snd_seq_get_any_port_info`);
+    /// `None` when there is no such client or it has no such port.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NullPointer`] or the code of the call that failed.
+    pub fn port_info(&self, address: Address) -> Result<Option<PortInfo>, Error> {
+        let record = Record::<sys::snd_seq_port_info_t>::new()?;
+        let number = i32::from(address.client().get());
+        // SAFETY: `self.raw()` is open and `record` is a live record.
+        let rc = unsafe {
+            sys::snd_seq_get_any_port_info(
+                self.raw(),
+                number,
+                i32::from(address.port().get()),
+                record.as_ptr(),
+            )
+        };
+        if rc == ENXIO || rc == ENOENT {
+            return Ok(None);
+        }
+        check(rc, Operation::GetAnyPortInfo)?;
+        port_of(&record, number).map(Some)
     }
 
     /// Creates a port on this client with `caps` and `port_type`, and returns its number.

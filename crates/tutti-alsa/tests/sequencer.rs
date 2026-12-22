@@ -687,6 +687,64 @@ fn a_client_is_listed_with_the_ump_version_it_declared() {
     assert_eq!(version_of(legacy.id()), None);
 }
 
+/// One client or port asked for by number is the record the listing has, and a client or port
+/// that does not exist is `None`.
+#[test]
+fn a_client_and_a_port_are_looked_up_by_number() {
+    let tag = std::process::id();
+    let client =
+        Client::open(&format!("tutti-alsa-lookup-{tag}"), UmpVersion::Midi2).expect("a client");
+    let caps = PortCaps::WRITE | PortCaps::SUBS_WRITE;
+    let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
+    let port = client.open_port("looked up", caps, kind).expect("a port");
+    let address = Address::new(client.id(), port);
+
+    let found = client
+        .client_info(client.id())
+        .expect("a lookup")
+        .expect("this client");
+    assert_eq!(found.id, client.id());
+    assert_eq!(found.name, format!("tutti-alsa-lookup-{tag}"));
+    assert_eq!(found.ump_version, Some(UmpVersion::Midi2));
+    assert_eq!(
+        client.port_info(address).expect("a lookup"),
+        Some(PortInfo {
+            address,
+            name: "looked up".to_owned(),
+            caps,
+            port_type: kind,
+        })
+    );
+    assert_eq!(
+        client
+            .client_info(ClientId::SYSTEM)
+            .expect("a lookup")
+            .map(|system| system.name),
+        Some("System".to_owned())
+    );
+
+    // A client of this process that has no second port.
+    let no_port = Address::new(client.id(), PortId::new(200).unwrap());
+    assert_eq!(client.port_info(no_port).expect("a lookup"), None);
+
+    let listed: Vec<_> = client
+        .clients()
+        .expect("the client query")
+        .map(|found| found.expect("a client").id)
+        .collect();
+    let absent = (0..192u8)
+        .filter_map(ClientId::new)
+        .find(|id| !listed.contains(id))
+        .expect("a client number nobody holds");
+    assert_eq!(client.client_info(absent).expect("a lookup"), None);
+    assert_eq!(
+        client
+            .port_info(Address::new(absent, PortId::new(0).unwrap()))
+            .expect("a lookup"),
+        None
+    );
+}
+
 /// A client that reads the system announce port, and the notices it is told of until `wanted`
 /// has matched one. Other clients' notices pass and are skipped; the wait is guarded only
 /// against a hang.

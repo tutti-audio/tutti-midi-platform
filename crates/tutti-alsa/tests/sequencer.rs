@@ -7,6 +7,12 @@
 //! Messages, Table 17, and 7.7 for System Exclusive 7), and the expected messages from MIDI 1.0
 //! (Table I): neither is taken from what the crate computes.
 //!
+//! A machine has one sequencer, and its tables are small: 64 numbers for the clients of all
+//! processes, 32 queues, and a FIFO of 200 events for a client that reads the announce port.
+//! The suite cannot build a sequencer of its own, so each test keeps [`the_sequencer`] to
+//! itself, and depends on other processes' clients only for leaving it some of each. A test
+//! finds its clients and ports by the numbers it was given, never by name.
+//!
 //! The suite needs `snd-seq` loaded and `/dev/snd/seq` open to the user, and kernel 6.5 or
 //! newer for the UMP client (`snd-ump`): run it with `--features sequencer-tests`.
 #![cfg(all(target_os = "linux", feature = "sequencer-tests"))]
@@ -33,6 +39,22 @@ use tutti_ump::{Group, Ump};
 
 /// A bound that only guards a hang: the kernel delivers a direct event before the send returns.
 const HANG_GUARD: Duration = Duration::from_secs(10);
+
+/// The machine's sequencer, for one test at a time until the file drops: a lock on `/dev/snd`,
+/// the directory of its device node, so that it is one lock for every thread (`cargo test`),
+/// every process (nextest) and every checkout, and takes no file of its own. Tests running
+/// together would share the client numbers, the queues (one test takes them all) and, through the
+/// announce port, each other's notices.
+fn the_sequencer() -> File {
+    let file = File::open("/dev/snd").expect("/dev/snd");
+    file.lock().expect("the lock");
+    file
+}
+
+/// A client name no other test or process uses.
+fn unique(role: &str) -> String {
+    format!("tutti-alsa-{role}-{}", std::process::id())
+}
 
 /// Blocks until a descriptor of `client` is ready with `POLLIN` (`true`) or `HANG_GUARD` passes
 /// (`false`).
@@ -95,11 +117,10 @@ struct Pair {
 impl Pair {
     /// A legacy sender subscribed to by a UMP client that is delivered `version`, and a UMP
     /// sender subscribed to by the legacy client.
-    fn new(version: UmpVersion) -> Self {
-        let tag = std::process::id();
+    fn new(test: &str, version: UmpVersion) -> Self {
         let legacy =
-            Client::open_legacy(&format!("tutti-alsa-legacy-{tag}")).expect("legacy client");
-        let ump = Client::open(&format!("tutti-alsa-ump-{tag}"), version).expect("UMP client");
+            Client::open_legacy(&unique(&format!("{test}-legacy"))).expect("legacy client");
+        let ump = Client::open(&unique(&format!("{test}-ump")), version).expect("UMP client");
         let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
         let duplex = PortCaps::READ | PortCaps::WRITE | PortCaps::SUBS_READ | PortCaps::SUBS_WRITE;
         let legacy_port = legacy
@@ -249,7 +270,8 @@ fn system_rows() -> Vec<(system::Message, u32)> {
 /// that asks for MIDI 1.0.
 #[test]
 fn a_legacy_channel_voice_message_is_a_midi_1_ump_packet() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("voice", UmpVersion::Midi1);
     for (n, message, word) in voice_rows() {
         pair.legacy
             .send_channel_voice(pair.legacy_port, channel(n), &message)
@@ -262,7 +284,8 @@ fn a_legacy_channel_voice_message_is_a_midi_1_ump_packet() {
 /// descriptor shows nothing while the other is still to be read.
 #[test]
 fn an_input_descriptor_does_not_show_what_alsa_lib_already_holds() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("buffered", UmpVersion::Midi1);
     // The kernel's notices of the new subscriptions are read first.
     while pair.ump.read_event().expect("a read").is_some() {}
     for note in [60, 61] {
@@ -294,7 +317,8 @@ fn an_input_descriptor_does_not_show_what_alsa_lib_already_holds() {
 /// A descriptor of `input_descriptors` is readable once a peer has sent, and not before.
 #[test]
 fn an_input_descriptor_is_readable_when_a_peer_sends() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("readable", UmpVersion::Midi1);
     let ready = |client: &Client, timeout: Duration| {
         let descriptors = client.input_descriptors().expect("the descriptors");
         assert!(!descriptors.is_empty(), "no descriptor");
@@ -325,7 +349,8 @@ fn an_input_descriptor_is_readable_when_a_peer_sends() {
 /// A system message a legacy client sends is the type 1 packet of 7.6.
 #[test]
 fn a_legacy_system_message_is_a_system_ump_packet() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("system", UmpVersion::Midi1);
     for (message, word) in system_rows() {
         pair.legacy
             .send_system(pair.legacy_port, &message)
@@ -339,7 +364,8 @@ fn a_legacy_system_message_is_a_system_ump_packet() {
 /// bytes, the `0xF0` and `0xF7` not among them.
 #[test]
 fn a_legacy_sysex_message_is_a_sysex7_ump_packet() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("sysex", UmpVersion::Midi1);
     let payload = [0x7E, 0x7F, 0x09, 0x01].map(u7);
     pair.legacy
         .send_sysex(pair.legacy_port, &payload)
@@ -351,7 +377,8 @@ fn a_legacy_sysex_message_is_a_sysex7_ump_packet() {
 /// voice message of its bytes.
 #[test]
 fn a_midi_1_ump_packet_is_a_legacy_channel_voice_message() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("ump-voice", UmpVersion::Midi1);
     for (n, message, word) in voice_rows() {
         let ump = Ump::from_words(&[word]).expect("a one-word packet");
         pair.ump
@@ -374,7 +401,8 @@ fn a_midi_1_ump_packet_is_a_legacy_channel_voice_message() {
 /// bytes.
 #[test]
 fn a_system_ump_packet_is_a_legacy_system_message() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("ump-system", UmpVersion::Midi1);
     for (message, word) in system_rows() {
         let ump = Ump::from_words(&[word]).expect("a one-word packet");
         pair.ump
@@ -396,7 +424,8 @@ fn a_system_ump_packet_is_a_legacy_system_message() {
 /// `0xF0` and `0xF7`.
 #[test]
 fn a_sysex7_ump_packet_is_the_legacy_sysex_bytes() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("ump-sysex", UmpVersion::Midi1);
     let ump = Ump::from_words(&[0x3004_7E7F, 0x0901_0000]).expect("a two-word packet");
     pair.ump
         .send_to_subscribers(pair.ump_port, &ump)
@@ -416,11 +445,9 @@ fn a_sysex7_ump_packet_is_the_legacy_sysex_bytes() {
 /// of type 5 (Data 128, System Exclusive 8) four words, and all four arrive.
 #[test]
 fn a_ump_packet_of_four_words_arrives_whole() {
-    let tag = std::process::id();
-    let sender =
-        Client::open(&format!("tutti-alsa-sender-{tag}"), UmpVersion::Midi2).expect("sender");
-    let receiver =
-        Client::open(&format!("tutti-alsa-receiver-{tag}"), UmpVersion::Midi2).expect("receiver");
+    let _sequencer = the_sequencer();
+    let sender = Client::open(&unique("words-sender"), UmpVersion::Midi2).expect("sender");
+    let receiver = Client::open(&unique("words-receiver"), UmpVersion::Midi2).expect("receiver");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let out = sender
         .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
@@ -451,7 +478,8 @@ fn a_ump_packet_of_four_words_arrives_whole() {
 /// is (read as `Other`, never as words); with it on, as the type 2 packet of M2-104 7.3.
 #[test]
 fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("unconverted", UmpVersion::Midi1);
     let note = Voice::NoteOn {
         note: key(60),
         velocity: u7(100),
@@ -508,10 +536,9 @@ fn endpoint(name: &str) -> Endpoint {
 /// refused with `-EBUSY`.
 #[test]
 fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
-    let tag = std::process::id();
-    let device =
-        Client::open(&format!("tutti-alsa-device-{tag}"), UmpVersion::Midi2).expect("device");
-    let name = format!("tutti-alsa-endpoint-{tag}");
+    let _sequencer = the_sequencer();
+    let device = Client::open(&unique("device"), UmpVersion::Midi2).expect("device");
+    let name = unique("endpoint");
     let description = endpoint(&name);
     let port = device
         .create_ump_endpoint(&description)
@@ -522,7 +549,7 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     assert!(busy.busy(), "{busy}");
     assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
 
-    let sender = Client::open(&format!("tutti-alsa-peer-{tag}"), UmpVersion::Midi2).expect("peer");
+    let sender = Client::open(&unique("device-peer"), UmpVersion::Midi2).expect("peer");
     let ports = ports_of(&sender, device.id());
     assert_eq!(
         ports
@@ -584,7 +611,7 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
 /// overlap; an Endpoint with no block has the one Group port.
 #[test]
 fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
-    let tag = std::process::id();
+    let _sequencer = the_sequencer();
     // Each block as its first Group (0-based) and its span.
     let cases: [(&str, &[(u8, u8)], u8); 4] = [
         ("apart", &[(3, 2), (0, 1)], 5),
@@ -592,14 +619,12 @@ fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
         ("offset", &[(2, 2)], 4),
         ("none", &[], 1),
     ];
-    let looker =
-        Client::open(&format!("tutti-alsa-looker-{tag}"), UmpVersion::Midi2).expect("a looker");
+    let looker = Client::open(&unique("groups-looker"), UmpVersion::Midi2).expect("a looker");
     for (case, blocks, last) in cases {
-        let device =
-            Client::open(&format!("tutti-alsa-{case}-{tag}"), UmpVersion::Midi2).expect("a device");
+        let device = Client::open(&unique(case), UmpVersion::Midi2).expect("a device");
         let mut description =
             Endpoint::builder(Capabilities::new(Protocols::Both), Protocol::Midi2)
-                .name(EndpointName::new(&format!("tutti-alsa-{case}-{tag}")).unwrap())
+                .name(EndpointName::new(&unique(case)).unwrap())
                 .static_function_blocks();
         for &(first, span) in blocks {
             let groups = GroupRange::new(
@@ -630,8 +655,8 @@ fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
 /// refused by name instead of being cut.
 #[test]
 fn a_client_name_is_kept_and_a_longer_one_is_refused() {
-    let tag = std::process::id();
-    let name = format!("tutti-alsa-name-{tag}");
+    let _sequencer = the_sequencer();
+    let name = unique("name");
     let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
     let long = "n".repeat(64);
     assert!(matches!(
@@ -642,9 +667,9 @@ fn a_client_name_is_kept_and_a_longer_one_is_refused() {
         Client::open(&long, UmpVersion::Midi2),
         Err(tutti_alsa::Error::NameTooLong { .. })
     ));
-    let renamed = format!("tutti-alsa-renamed-{tag}");
+    let renamed = unique("renamed");
     client.rename(&renamed).expect("a rename");
-    let peer = Client::open(&format!("tutti-alsa-looker-{tag}"), UmpVersion::Midi2).expect("peer");
+    let peer = Client::open(&unique("name-peer"), UmpVersion::Midi2).expect("peer");
     let port = client
         .open_port(
             "p",
@@ -666,8 +691,8 @@ fn a_client_name_is_kept_and_a_longer_one_is_refused() {
 /// type they were created with, and no port for a client that does not exist.
 #[test]
 fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
-    let tag = std::process::id();
-    let name = format!("tutti-alsa-listed-{tag}");
+    let _sequencer = the_sequencer();
+    let name = unique("listed");
     let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let caps = PortCaps::WRITE | PortCaps::SUBS_WRITE;
@@ -757,10 +782,10 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
 /// client with none.
 #[test]
 fn a_client_is_listed_with_the_ump_version_it_declared() {
-    let tag = std::process::id();
-    let midi1 = Client::open(&format!("tutti-alsa-v1-{tag}"), UmpVersion::Midi1).expect("MIDI 1");
-    let midi2 = Client::open(&format!("tutti-alsa-v2-{tag}"), UmpVersion::Midi2).expect("MIDI 2");
-    let legacy = Client::open_legacy(&format!("tutti-alsa-v0-{tag}")).expect("legacy");
+    let _sequencer = the_sequencer();
+    let midi1 = Client::open(&unique("v1"), UmpVersion::Midi1).expect("MIDI 1");
+    let midi2 = Client::open(&unique("v2"), UmpVersion::Midi2).expect("MIDI 2");
+    let legacy = Client::open_legacy(&unique("v0")).expect("legacy");
     let listed: Vec<_> = midi2
         .clients()
         .expect("the client query")
@@ -782,9 +807,9 @@ fn a_client_is_listed_with_the_ump_version_it_declared() {
 /// that does not exist is `None`.
 #[test]
 fn a_client_and_a_port_are_looked_up_by_number() {
-    let tag = std::process::id();
-    let client =
-        Client::open(&format!("tutti-alsa-lookup-{tag}"), UmpVersion::Midi2).expect("a client");
+    let _sequencer = the_sequencer();
+    let name = unique("lookup");
+    let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
     let caps = PortCaps::WRITE | PortCaps::SUBS_WRITE;
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let port = client.open_port("looked up", caps, kind).expect("a port");
@@ -795,7 +820,7 @@ fn a_client_and_a_port_are_looked_up_by_number() {
         .expect("a lookup")
         .expect("this client");
     assert_eq!(found.id, client.id());
-    assert_eq!(found.name, format!("tutti-alsa-lookup-{tag}"));
+    assert_eq!(found.name, name);
     assert_eq!(found.ump_version, Some(UmpVersion::Midi2));
     assert_eq!(
         client.port_info(address).expect("a lookup"),
@@ -838,18 +863,16 @@ fn a_client_and_a_port_are_looked_up_by_number() {
 
 /// A client that reads the system announce port, and the notices it is told of until `wanted`
 /// has matched one. Other clients' notices pass and are skipped; the wait is guarded only
-/// against a hang.
+/// against a hang. Its FIFO fills with every client's notices, and an overflow (`-ENOSPC`)
+/// discards them, so a test [`drain`](Self::drain)s it just before the call it expects a notice
+/// of: the kernel queues that notice before the call returns.
 struct Announced {
     client: Client,
 }
 
 impl Announced {
     fn new(tag: &str) -> Self {
-        let client = Client::open(
-            &format!("tutti-alsa-{tag}-{}", std::process::id()),
-            UmpVersion::Midi2,
-        )
-        .expect("an announce client");
+        let client = Client::open(&unique(tag), UmpVersion::Midi2).expect("an announce client");
         let port = client
             .open_port(
                 "announce",
@@ -861,6 +884,18 @@ impl Announced {
             .connect_from(port, Address::ANNOUNCE)
             .expect("a subscription to the announce port");
         Self { client }
+    }
+
+    /// Reads away the notices of what has happened so far, and the report that some of them
+    /// overflowed the FIFO.
+    fn drain(&self) {
+        loop {
+            match self.client.read_event() {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => assert!(error.overrun(), "{error}"),
+            }
+        }
     }
 
     /// Reads until a notice satisfies `wanted`.
@@ -883,10 +918,10 @@ impl Announced {
 /// `connect_to`.
 #[test]
 fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
+    let _sequencer = the_sequencer();
     let listener = Announced::new("listener");
-    let tag = std::process::id();
-    let a = Client::open(&format!("tutti-alsa-sub-a-{tag}"), UmpVersion::Midi2).expect("a");
-    let b = Client::open(&format!("tutti-alsa-sub-b-{tag}"), UmpVersion::Midi2).expect("b");
+    let a = Client::open(&unique("sub-a"), UmpVersion::Midi2).expect("a");
+    let b = Client::open(&unique("sub-b"), UmpVersion::Midi2).expect("b");
     let caps = PortCaps::READ | PortCaps::WRITE | PortCaps::SUBS_READ | PortCaps::SUBS_WRITE;
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let pa = a.open_port("a", caps, kind).expect("a's port");
@@ -894,6 +929,7 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
     let (from_a, from_b) = (Address::new(a.id(), pa), Address::new(b.id(), pb));
 
     // `b` reads `a`: the sender is `a`'s port, the destination `b`'s.
+    listener.drain();
     b.connect_from(pb, from_a).expect("b reads a");
     listener.until(|n| {
         n == Notification::PortSubscribed {
@@ -901,6 +937,7 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
             dest: from_b,
         }
     });
+    listener.drain();
     b.disconnect_from(pb, from_a).expect("b stops reading a");
     listener.until(|n| {
         n == Notification::PortUnsubscribed {
@@ -910,6 +947,7 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
     });
 
     // `a` writes to `b`: the same subscription made from the sender's side.
+    listener.drain();
     a.connect_to(pa, from_b).expect("a writes to b");
     listener.until(|n| {
         n == Notification::PortSubscribed {
@@ -917,6 +955,7 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
             dest: from_b,
         }
     });
+    listener.drain();
     a.disconnect_to(pa, from_b).expect("a stops writing to b");
     listener.until(|n| {
         n == Notification::PortUnsubscribed {
@@ -933,9 +972,9 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
 /// A deleted port is announced as exited and is no longer listed.
 #[test]
 fn a_deleted_port_is_announced_and_unlisted() {
+    let _sequencer = the_sequencer();
     let listener = Announced::new("listener-port");
-    let tag = std::process::id();
-    let client = Client::open(&format!("tutti-alsa-del-{tag}"), UmpVersion::Midi2).expect("client");
+    let client = Client::open(&unique("del"), UmpVersion::Midi2).expect("client");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let keep = client
         .open_port("keep", PortCaps::READ, kind)
@@ -944,6 +983,7 @@ fn a_deleted_port_is_announced_and_unlisted() {
         .open_port("gone", PortCaps::READ, kind)
         .expect("port");
     let address = Address::new(client.id(), gone);
+    listener.drain();
     client.delete_simple_port(gone).expect("a deletion");
     listener.until(|n| n == Notification::PortExit(address));
     let listed: Vec<_> = ports_of(&client, client.id())
@@ -957,41 +997,12 @@ fn a_deleted_port_is_announced_and_unlisted() {
     );
 }
 
-/// The file whose lock keeps the tests that allocate queues apart. The sequencer's 32 queues are
-/// the machine's, and one test takes them all, so the lock is between processes (nextest runs
-/// each test in its own) as well as threads.
-fn queues() -> File {
-    File::create(concat!(
-        env!("CARGO_TARGET_TMPDIR"),
-        "/sequencer-queues.lock"
-    ))
-    .expect("the lock file")
-}
-
-/// Kept while a test uses a queue: no other test has taken them all.
-fn some_queues() -> File {
-    let file = queues();
-    file.lock_shared().expect("the lock");
-    file
-}
-
-/// Kept while a test takes every queue: no other test has one or asks for one.
-fn all_queues() -> File {
-    let file = queues();
-    file.lock().expect("the lock");
-    file
-}
-
 /// The sequencer has 32 queues in all: a freed queue's slot is free again, and a
 /// timestamping that fails (on a port that does not exist) leaves no queue behind.
 #[test]
 fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
-    let _queues = all_queues();
-    let client = Client::open(
-        &format!("tutti-alsa-queue-{}", std::process::id()),
-        UmpVersion::Midi2,
-    )
-    .expect("a client");
+    let _sequencer = the_sequencer();
+    let client = Client::open(&unique("queue"), UmpVersion::Midi2).expect("a client");
     let mut kept: Vec<Queue> = Vec::new();
     while let Ok(queue) = client.start_queue() {
         kept.push(queue);
@@ -1018,15 +1029,9 @@ fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
 /// it, so `output_free` reads one less.
 #[test]
 fn a_scheduled_send_holds_one_pool_cell_until_the_queue_delivers_it() {
-    let _queues = some_queues();
-    let tag = std::process::id();
-    let sender =
-        Client::open(&format!("tutti-alsa-pool-sender-{tag}"), UmpVersion::Midi2).expect("sender");
-    let receiver = Client::open(
-        &format!("tutti-alsa-pool-receiver-{tag}"),
-        UmpVersion::Midi2,
-    )
-    .expect("receiver");
+    let _sequencer = the_sequencer();
+    let sender = Client::open(&unique("pool-sender"), UmpVersion::Midi2).expect("sender");
+    let receiver = Client::open(&unique("pool-receiver"), UmpVersion::Midi2).expect("receiver");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let out = sender
         .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
@@ -1057,18 +1062,9 @@ fn a_scheduled_send_holds_one_pool_cell_until_the_queue_delivers_it() {
 /// reads none for a queue with nothing scheduled.
 #[test]
 fn a_queue_counts_the_events_scheduled_on_it() {
-    let _queues = some_queues();
-    let tag = std::process::id();
-    let sender = Client::open(
-        &format!("tutti-alsa-events-sender-{tag}"),
-        UmpVersion::Midi2,
-    )
-    .expect("sender");
-    let receiver = Client::open(
-        &format!("tutti-alsa-events-receiver-{tag}"),
-        UmpVersion::Midi2,
-    )
-    .expect("receiver");
+    let _sequencer = the_sequencer();
+    let sender = Client::open(&unique("events-sender"), UmpVersion::Midi2).expect("sender");
+    let receiver = Client::open(&unique("events-receiver"), UmpVersion::Midi2).expect("receiver");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let out = sender
         .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
@@ -1096,7 +1092,8 @@ fn a_queue_counts_the_events_scheduled_on_it() {
 /// UMP packet and for the system's own announcement.
 #[test]
 fn a_received_event_names_its_source_and_dest() {
-    let pair = Pair::new(UmpVersion::Midi1);
+    let _sequencer = the_sequencer();
+    let pair = Pair::new("route", UmpVersion::Midi1);
     let note = Voice::NoteOn {
         note: key(60),
         velocity: u7(100),
@@ -1115,12 +1112,9 @@ fn a_received_event_names_its_source_and_dest() {
     assert_eq!(event.dest(), pair.ump_address());
 
     // The announcement comes from the system client's Announce port, to the subscriber.
-    let watcher = Announced::new("route");
-    let late = Client::open(
-        &format!("tutti-alsa-late-{}", std::process::id()),
-        UmpVersion::Midi2,
-    )
-    .expect("a client");
+    let watcher = Announced::new("route-announce");
+    watcher.drain();
+    let late = Client::open(&unique("late"), UmpVersion::Midi2).expect("a client");
     let id = late.id();
     loop {
         match watcher.client.read_event().expect("a read") {

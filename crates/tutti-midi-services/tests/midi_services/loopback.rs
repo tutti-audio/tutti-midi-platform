@@ -60,11 +60,10 @@ fn pair(send_to: Loopback) -> Pair {
 /// The service's clock `by` from now, in ticks.
 fn ahead(pair: &Pair, by: Duration) -> u64 {
     let now = pair.session.now().expect("the service's clock");
-    let nanos = i64::try_from(by.as_nanos()).expect("a short time");
     now + pair
         .session
         .timestamp_frequency()
-        .to_ticks(nanos)
+        .ticks_of(by)
         .expect("a time on the service's clock")
 }
 

@@ -11,8 +11,8 @@
 //!
 //! A message is a `tutti_ump::Ump`: the service carries UMP words as they are. A time is the
 //! service's own tick, `QueryPerformanceCounter`'s, whose rate is
-//! `Session::timestamp_frequency` and which `TimestampFrequency` converts to and from
-//! nanoseconds. Pairing them with another clock is the caller's.
+//! `Session::timestamp_frequency` and which `TimestampFrequency` converts to and from a
+//! `Duration`. Pairing them with another clock is the caller's.
 //!
 //! # Threads
 //!

@@ -85,6 +85,18 @@ pub enum Error {
 }
 
 impl Error {
+    /// The WinRT member that failed or was refused, or that reported a number the spec cannot
+    /// hold (`Os`, `Refused`, `OsValue`); `None` for the others.
+    #[must_use]
+    pub fn operation(&self) -> Option<Operation> {
+        match *self {
+            Self::Os { operation, .. }
+            | Self::Refused { operation }
+            | Self::OsValue { operation, .. } => Some(operation),
+            _ => None,
+        }
+    }
+
     /// The `HRESULT` the service or the runtime returned, for an error that carries one
     /// (`ApiMissing`, `Os`); `None` for the checks the binding makes itself.
     #[must_use]
@@ -512,6 +524,23 @@ mod tests {
 
     /// Only the errors that carry an `HRESULT` answer `raw_os_error`; the checks the binding
     /// makes itself (every other variant) have none.
+    #[test]
+    fn operation_is_the_member_an_error_names() {
+        let operation = Operation::MidiSessionCreate;
+        for error in [
+            Error::Os { operation, code: 1 },
+            Error::Refused { operation },
+            Error::OsValue {
+                operation,
+                value: 300,
+            },
+        ] {
+            assert_eq!(error.operation(), Some(operation), "{error}");
+        }
+        assert_eq!(Error::ApiMissing { code: 1 }.operation(), None);
+        assert_eq!(Error::Closed.operation(), None);
+    }
+
     #[test]
     fn only_an_error_with_an_hresult_has_a_raw_os_error() {
         assert_eq!(

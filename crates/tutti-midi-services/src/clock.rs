@@ -1,5 +1,5 @@
 //! The service's clock and its timestamps: ticks of the clock, `MidiClock.TimestampFrequency` per
-//! second, in nanoseconds and back.
+//! second, as `Duration`s and back.
 //!
 //! The ticks are `QueryPerformanceCounter`'s, so a tick count is a point on the OS
 //! monotonic clock, and the two conversions are the whole mapping from a tick count to
@@ -12,6 +12,7 @@ use crate::sys::Windows::Devices::Midi2::{IMidiClockStatics, MidiClock};
 #[cfg(windows)]
 use crate::{Error, Operation};
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
@@ -32,21 +33,22 @@ impl TimestampFrequency {
         self.0.get()
     }
 
-    /// The nanoseconds `ticks` ticks last, rounded down; `None` past an `i64`.
+    /// How long `ticks` ticks last, rounded down to a nanosecond.
     #[must_use]
-    pub fn to_nanos(self, ticks: u64) -> Option<i64> {
-        let nanos = u128::from(ticks) * NANOS_PER_SECOND / u128::from(self.0.get());
-        i64::try_from(nanos).ok()
+    pub fn to_duration(self, ticks: u64) -> Duration {
+        let hz = self.0.get();
+        // The remainder is under `hz`, so its nanoseconds are under a second.
+        let nanos = u128::from(ticks % hz) * NANOS_PER_SECOND / u128::from(hz);
+        Duration::new(ticks / hz, nanos as u32)
     }
 
-    /// The fewest ticks that last at least `nanos` nanoseconds, so that
-    /// `to_nanos(to_ticks(n)) >= n`: a message timestamped with them is never timestamped before `n`.
-    /// `None` for a negative time and past a `u64`.
+    /// The fewest ticks that last at least `time`, so that `to_duration(ticks_of(t)) >= t`:
+    /// a message timestamped with them is never timestamped before `t`. `None` past a `u64`.
     #[must_use]
-    pub fn to_ticks(self, nanos: i64) -> Option<u64> {
-        let nanos = u128::try_from(nanos).ok()?;
-        let ticks = (nanos * u128::from(self.0.get())).div_ceil(NANOS_PER_SECOND);
-        u64::try_from(ticks).ok()
+    pub fn ticks_of(self, time: Duration) -> Option<u64> {
+        // A product past a `u128` is past a `u64` of ticks too.
+        let scaled = time.as_nanos().checked_mul(u128::from(self.0.get()))?;
+        u64::try_from(scaled.div_ceil(NANOS_PER_SECOND)).ok()
     }
 }
 
@@ -151,21 +153,22 @@ mod tests {
     #[test]
     fn a_tick_lasts_one_over_the_frequency() {
         let f = frequency(TEN_MHZ);
-        assert_eq!(f.to_nanos(TEN_MHZ), Some(1_000_000_000));
-        assert_eq!(f.to_nanos(1), Some(100));
-        assert_eq!(f.to_ticks(1_000_000_000), Some(TEN_MHZ));
-        assert_eq!(f.to_ticks(100), Some(1));
+        assert_eq!(f.to_duration(TEN_MHZ), Duration::from_secs(1));
+        assert_eq!(f.to_duration(1), Duration::from_nanos(100));
+        assert_eq!(f.ticks_of(Duration::from_secs(1)), Some(TEN_MHZ));
+        assert_eq!(f.ticks_of(Duration::from_nanos(100)), Some(1));
     }
 
-    /// **Nanoseconds to ticks rounds up and ticks to nanoseconds rounds down**: at 3 Hz a
-    /// tick is 333,333,333.33 ns.
+    /// **A time to ticks rounds up and ticks to a time rounds down**: at 3 Hz a tick is
+    /// 333,333,333.33 ns.
     #[test]
     fn the_roundings_never_timestamp_a_message_early() {
         let f = frequency(3);
-        assert_eq!(f.to_nanos(1), Some(333_333_333));
-        assert_eq!(f.to_ticks(1), Some(1));
-        assert_eq!(f.to_ticks(333_333_333), Some(1));
-        assert_eq!(f.to_ticks(333_333_334), Some(2));
+        let ns = Duration::from_nanos;
+        assert_eq!(f.to_duration(1), ns(333_333_333));
+        assert_eq!(f.ticks_of(ns(1)), Some(1));
+        assert_eq!(f.ticks_of(ns(333_333_333)), Some(1));
+        assert_eq!(f.ticks_of(ns(333_333_334)), Some(2));
     }
 
     /// **A time survives the round trip no earlier than it was**, and a tick count survives
@@ -184,35 +187,34 @@ mod tests {
                 1_000_000_001,
                 86_400_000_000_000,
             ] {
-                let back = f
-                    .to_nanos(f.to_ticks(nanos).expect("in range"))
-                    .expect("in range");
-                assert!(back >= nanos, "{hz} Hz: {nanos} ns came back as {back} ns");
+                let time = Duration::from_nanos(nanos);
+                let back = f.to_duration(f.ticks_of(time).expect("in range"));
+                assert!(back >= time, "{hz} Hz: {time:?} came back as {back:?}");
             }
         }
         for hz in [1_000, TEN_MHZ, 1_000_000_000] {
             let f = frequency(hz);
             for ticks in [0, 1, 2, 1_000_001, 123_456_789_012] {
-                assert_eq!(
-                    f.to_ticks(f.to_nanos(ticks).expect("in range")),
-                    Some(ticks)
-                );
+                assert_eq!(f.ticks_of(f.to_duration(ticks)), Some(ticks));
             }
         }
     }
 
-    /// **What no clock has is refused**: a zero frequency, a time before the clock's origin,
-    /// and a count past an `i64` of nanoseconds or a `u64` of ticks.
+    /// **What no clock has is refused**: a zero frequency and a count past a `u64` of ticks.
+    /// Every `u64` of ticks is a `Duration`.
     #[test]
     fn what_is_out_of_range_is_none() {
         assert_eq!(TimestampFrequency::new(0), None);
-        assert_eq!(frequency(TEN_MHZ).to_ticks(-1), None);
-        assert_eq!(frequency(1).to_nanos(u64::MAX), None);
         assert_eq!(
-            frequency(1_000_000_000).to_ticks(i64::MAX),
-            Some(i64::MAX as u64)
+            frequency(1).to_duration(u64::MAX),
+            Duration::from_secs(u64::MAX)
         );
-        assert_eq!(frequency(u64::MAX).to_ticks(i64::MAX), None);
+        assert_eq!(
+            frequency(1).ticks_of(Duration::from_secs(u64::MAX)),
+            Some(u64::MAX)
+        );
+        assert_eq!(frequency(2).ticks_of(Duration::from_secs(u64::MAX)), None);
+        assert_eq!(frequency(u64::MAX).ticks_of(Duration::MAX), None);
     }
 }
 
@@ -239,8 +241,8 @@ mod service_tests {
 
     /// **The service's clock is `QueryPerformanceCounter`**: its frequency is
     /// `QueryPerformanceFrequency`, and two readings of `Now` taken between two
-    /// `QueryPerformanceCounter` reads lie between them and do not decrease, compared in
-    /// nanoseconds through the clock's frequency.
+    /// `QueryPerformanceCounter` reads lie between them and do not decrease, compared as
+    /// times through the clock's frequency.
     #[test]
     fn the_services_clock_is_the_performance_counter() {
         let clock = Clock::new().expect("the API's clock");
@@ -250,17 +252,11 @@ mod service_tests {
         let first = call!(Operation::Now, service, Now() -> u64).expect("a reading");
         let second = call!(Operation::Now, service, Now() -> u64).expect("a reading");
         let after = qpc();
-        let nanos = |ticks| {
-            clock
-                .frequency
-                .to_nanos(ticks)
-                .expect("a reading is in range")
-        };
-        let (before, first, second, after) =
-            (nanos(before), nanos(first), nanos(second), nanos(after));
+        let time = |ticks| clock.frequency.to_duration(ticks);
+        let (before, first, second, after) = (time(before), time(first), time(second), time(after));
         assert!(
             before <= first && first <= second && second <= after,
-            "{before} {first} {second} {after}"
+            "{before:?} {first:?} {second:?} {after:?}"
         );
     }
 }

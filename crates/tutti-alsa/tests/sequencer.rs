@@ -579,6 +579,53 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     }
 }
 
+/// The ports of an Endpoint are the Endpoint port and one per Group up to the last one any
+/// block spans (Group `n` is port `n`), whatever the order of the blocks and however they
+/// overlap; an Endpoint with no block has the one Group port.
+#[test]
+fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
+    let tag = std::process::id();
+    // Each block as its first Group (0-based) and its span.
+    let cases: [(&str, &[(u8, u8)], u8); 4] = [
+        ("apart", &[(3, 2), (0, 1)], 5),
+        ("overlapping", &[(0, 2), (1, 1)], 2),
+        ("offset", &[(2, 2)], 4),
+        ("none", &[], 1),
+    ];
+    let looker =
+        Client::open(&format!("tutti-alsa-looker-{tag}"), UmpVersion::Midi2).expect("a looker");
+    for (case, blocks, last) in cases {
+        let device =
+            Client::open(&format!("tutti-alsa-{case}-{tag}"), UmpVersion::Midi2).expect("a device");
+        let mut description =
+            Endpoint::builder(Capabilities::new(Protocols::Both), Protocol::Midi2)
+                .name(EndpointName::new(&format!("tutti-alsa-{case}-{tag}")).unwrap())
+                .static_function_blocks();
+        for &(first, span) in blocks {
+            let groups = GroupRange::new(
+                Group::new(first).unwrap(),
+                GroupsSpanned::new(span).unwrap(),
+            )
+            .unwrap();
+            description = description.block(
+                Builder::new(Direction::Bidirectional, groups)
+                    .name(FunctionBlockName::new("block").unwrap()),
+            );
+        }
+        device
+            .create_ump_endpoint(&description.build().expect("an Endpoint"))
+            .expect("an Endpoint");
+        assert_eq!(
+            ports_of(&looker, device.id())
+                .iter()
+                .map(|entry| entry.address.port().get())
+                .collect::<Vec<_>>(),
+            (0..=last).collect::<Vec<_>>(),
+            "{case}"
+        );
+    }
+}
+
 /// A client's name is the one it was opened or renamed with, and a name past 63 bytes is
 /// refused by name instead of being cut.
 #[test]

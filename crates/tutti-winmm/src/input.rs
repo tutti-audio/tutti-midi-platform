@@ -499,8 +499,10 @@ mod call {
         ///
         /// # Errors
         ///
-        /// [`Error::PortClosed`] when the driver has closed the port (`Event::Closed`), whose
-        /// handle winmm may have reused; otherwise `midiInStart`'s.
+        /// [`Error::PortClosed`] when the port is not yet started and the driver has closed it
+        /// (`Event::Closed`), so that winmm may have reused its handle; otherwise
+        /// `midiInStart`'s. A call on a started input is `Ok`, whether or not the port has
+        /// been closed since.
         pub fn start(&mut self) -> Result<(), Error> {
             if self.started {
                 return Ok(());

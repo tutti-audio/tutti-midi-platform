@@ -103,8 +103,15 @@ enum Got {
 
 /// An input on `name` and the receiver of what it delivers, with its time since the input began.
 fn listen(name: &str) -> (Input, Receiver<(Got, Duration)>) {
+    let (mut input, rx) = open_unstarted(name);
+    input.start().expect("the input starts");
+    (input, rx)
+}
+
+/// As [`listen`], with the input opened and not started.
+fn open_unstarted(name: &str) -> (Input, Receiver<(Got, Duration)>) {
     let (tx, rx) = channel();
-    let mut input = Input::open(&port::<Input>(name), move |event| {
+    let input = Input::open(&port::<Input>(name), move |event| {
         let got = match event {
             Event::ChannelVoice {
                 channel,
@@ -120,7 +127,6 @@ fn listen(name: &str) -> (Input, Receiver<(Got, Duration)>) {
         let _ = tx.send(got);
     })
     .expect("the input opens");
-    input.start().expect("the input starts");
     (input, rx)
 }
 
@@ -212,6 +218,34 @@ fn an_input_never_started_closes_cleanly() {
     .expect("the input opens again");
     drop(input);
     assert_eq!(Arc::strong_count(&sentinel), 1, "the drop leaked its state");
+}
+
+/// **An input receives nothing until it is started, and a second start does nothing**: a Note
+/// On sent before `start` is not delivered, so the first message of the input is the one sent
+/// after it. A second input, started (the service's ports take several clients), says when the
+/// first Note On has reached the port.
+#[test]
+fn an_input_receives_nothing_before_it_is_started() {
+    let pair = Pair::create("s");
+    let (mut input, rx) = open_unstarted(&pair.b);
+    let (witness, witnessed) = listen(&pair.b);
+    let mut out = Output::open(&port::<Output>(&pair.a)).expect("the output opens");
+    let note_on = |note: u8| match parse_exact(&[0x90, note, 0x64]) {
+        Some(Message::ChannelVoice(channel, message)) => (channel, message),
+        other => panic!("a Note On: {other:?}"),
+    };
+    let ((channel, before), (_, after)) = (note_on(0x3C), note_on(0x3E));
+
+    out.send_channel_voice(channel, &before).expect("note on");
+    assert_eq!(next(&witnessed).0, Got::ChannelVoice(channel, before));
+    input.start().expect("the input starts");
+    input.start().expect("a second start does nothing");
+    out.send_channel_voice(channel, &after).expect("note on");
+
+    assert_eq!(next(&rx).0, Got::ChannelVoice(channel, after));
+    drop(out);
+    witness.close(CLOSE_BOUND).expect("the witness closes");
+    input.close(CLOSE_BOUND).expect("the input closes");
 }
 
 /// How many cycles the close measurements run.

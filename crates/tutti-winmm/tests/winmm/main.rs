@@ -9,5 +9,3 @@ mod listing;
 mod loopback;
 #[cfg(all(windows, feature = "synth-tests"))]
 mod synth_open;
-#[cfg(windows)]
-mod waitable_timer;

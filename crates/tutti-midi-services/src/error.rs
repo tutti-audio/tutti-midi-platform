@@ -522,8 +522,7 @@ mod tests {
         );
     }
 
-    /// Only the errors that carry an `HRESULT` answer `raw_os_error`; the checks the binding
-    /// makes itself (every other variant) have none.
+    /// An error of a call names the member; the others name none.
     #[test]
     fn operation_is_the_member_an_error_names() {
         let operation = Operation::MidiSessionCreate;
@@ -541,6 +540,8 @@ mod tests {
         assert_eq!(Error::Closed.operation(), None);
     }
 
+    /// Only the errors that carry an `HRESULT` answer `raw_os_error`; the checks the binding
+    /// makes itself (every other variant) have none.
     #[test]
     fn only_an_error_with_an_hresult_has_a_raw_os_error() {
         assert_eq!(

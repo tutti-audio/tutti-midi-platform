@@ -529,7 +529,6 @@ unsafe extern "C" {
         port: c_int,
         info: *mut snd_seq_port_info_t,
     ) -> c_int;
-    /// Change one of `seq`'s own ports to `info`; the sequencer announces it.
     /// Fill `info` with port `port` of client `client`; `-ENXIO` when there is no such
     /// client and `-ENOENT` when it has no such port.
     pub(crate) fn snd_seq_get_any_port_info(
@@ -538,6 +537,7 @@ unsafe extern "C" {
         port: c_int,
         info: *mut snd_seq_port_info_t,
     ) -> c_int;
+    /// Change one of `seq`'s own ports to `info`; the sequencer announces it.
     pub(crate) fn snd_seq_set_port_info(
         seq: *mut snd_seq_t,
         port: c_int,

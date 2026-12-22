@@ -135,7 +135,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-semver-checks
+      # As in `check`: the helper objc2 compiles needs Apple's compiler, and `DOCS_RS` leaves it out.
       - run: cargo semver-checks -p tutti-core-midi --target aarch64-apple-darwin --baseline-rev origin/main
+        env:
+          DOCS_RS: 1
       - run: cargo semver-checks -p tutti-winmm -p tutti-midi-services --target x86_64-pc-windows-msvc --baseline-rev origin/main
 
   # Licences, advisories, bans and sources of the dependency tree, from deny.toml.

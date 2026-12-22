@@ -72,7 +72,7 @@ pub(crate) use call;
 /// Counts one [`lost`](Losses::lost) event when `delivered` says the handler
 /// did not run to the end: it panicked on this event, or an earlier panic ended the delivery.
 pub(crate) fn count_undelivered(losses: &SharedCounter<Losses>, delivered: &Fused<()>) {
-    if !matches!(delivered, Fused::Ran(())) {
+    if !delivered.is_ran() {
         losses.add(Losses::lost(1));
     }
 }

@@ -35,6 +35,7 @@ objc2-core-midi = { workspace = true, features = ["block2", "MIDIUMPMutableEndpo
 # The OS-free checks derive their errors on every target the tests run on.
 [dev-dependencies]
 thiserror = { workspace = true, features = ["std"] }
+tutti-rt-panic = { workspace = true }
 tutti-ump = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

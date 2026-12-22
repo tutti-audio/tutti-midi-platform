@@ -20,7 +20,7 @@ mod coremidi {
     use std::{fmt, ptr};
     use tutti_rt_lock::Mutex;
     use tutti_rt_metrics::SharedCounter;
-    use tutti_rt_panic::{Fuse, Fused};
+    use tutti_rt_panic::Fuse;
     use tutti_ump::stream::Protocol;
     use tutti_ump::{Ump, packets as split_stream};
     use tutti_units::Losses;
@@ -382,10 +382,11 @@ mod coremidi {
         let _ = callback.fuse.run(|| on_event(Event::List));
         // The message whose call panicked and each one the blown fuse skips is lost.
         let mut on_ump = |time, ump| {
-            if !matches!(
-                callback.fuse.run(|| on_event(Event::Ump(time, ump))),
-                Fused::Ran(())
-            ) {
+            if !callback
+                .fuse
+                .run(|| on_event(Event::Ump(time, ump)))
+                .is_ran()
+            {
                 callback.losses.add(Losses::lost(1));
             }
         };

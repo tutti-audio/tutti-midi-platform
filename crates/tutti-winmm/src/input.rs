@@ -163,7 +163,7 @@ mod call {
     use std::time::{Duration, Instant};
     use tutti_rt_lock::Mutex;
     use tutti_rt_metrics::SharedCounter;
-    use tutti_rt_panic::{Fuse, Fused};
+    use tutti_rt_panic::Fuse;
     use tutti_units::Losses;
 
     use windows_sys::Win32::Media::Audio::{
@@ -849,10 +849,7 @@ mod call {
         // A panic of the handler is read off the fuse (`Input::panicked`); the buffer
         // still goes back to the worker. The event a blown fuse does not hand over is
         // counted (`Input::losses`).
-        if !matches!(
-            shared.fuse.run(|| (state.handler)(event(at))),
-            Fused::Ran(())
-        ) {
+        if !shared.fuse.run(|| (state.handler)(event(at))).is_ran() {
             shared.losses.add(Losses::lost(1));
         }
     }

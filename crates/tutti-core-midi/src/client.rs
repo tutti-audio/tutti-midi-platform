@@ -101,9 +101,9 @@ mod client_once_tests {
     #[test]
     fn a_creation_that_panics_resets_to_not_created() {
         let once = ClientOnce::new();
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let panicked = tutti_rt_panic::catch(|| {
             let _ = once.create::<()>(|| panic!("creation"));
-        }));
+        });
         assert!(panicked.is_err());
         assert_eq!(once.create(|| Ok(())), Ok(()));
     }

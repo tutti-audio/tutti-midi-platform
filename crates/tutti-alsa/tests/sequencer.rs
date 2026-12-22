@@ -11,6 +11,7 @@
 //! newer for the UMP client (`snd-ump`): run it with `--features sequencer-tests`.
 #![cfg(all(target_os = "linux", feature = "sequencer-tests"))]
 
+use std::fs::File;
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -909,10 +910,36 @@ fn a_deleted_port_is_announced_and_unlisted() {
     );
 }
 
+/// The file whose lock keeps the tests that allocate queues apart. The sequencer's 32 queues are
+/// the machine's, and one test takes them all, so the lock is between processes (nextest runs
+/// each test in its own) as well as threads.
+fn queues() -> File {
+    File::create(concat!(
+        env!("CARGO_TARGET_TMPDIR"),
+        "/sequencer-queues.lock"
+    ))
+    .expect("the lock file")
+}
+
+/// Kept while a test uses a queue: no other test has taken them all.
+fn some_queues() -> File {
+    let file = queues();
+    file.lock_shared().expect("the lock");
+    file
+}
+
+/// Kept while a test takes every queue: no other test has one or asks for one.
+fn all_queues() -> File {
+    let file = queues();
+    file.lock().expect("the lock");
+    file
+}
+
 /// The sequencer has 32 queues in all: a freed queue's slot is free again, and a
 /// timestamping that fails (on a port that does not exist) leaves no queue behind.
 #[test]
 fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
+    let _queues = all_queues();
     let client = Client::open(
         &format!("tutti-alsa-queue-{}", std::process::id()),
         UmpVersion::Midi2,
@@ -944,6 +971,7 @@ fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
 /// it, so `output_free` reads one less.
 #[test]
 fn a_scheduled_send_holds_one_pool_cell_until_the_queue_delivers_it() {
+    let _queues = some_queues();
     let tag = std::process::id();
     let sender =
         Client::open(&format!("tutti-alsa-pool-sender-{tag}"), UmpVersion::Midi2).expect("sender");
@@ -982,6 +1010,7 @@ fn a_scheduled_send_holds_one_pool_cell_until_the_queue_delivers_it() {
 /// reads none for a queue with nothing scheduled.
 #[test]
 fn a_queue_counts_the_events_scheduled_on_it() {
+    let _queues = some_queues();
     let tag = std::process::id();
     let sender = Client::open(
         &format!("tutti-alsa-events-sender-{tag}"),

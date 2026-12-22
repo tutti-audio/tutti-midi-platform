@@ -1,7 +1,7 @@
 //! The error every call here returns.
 
 use windows_sys::Win32::Media::Audio::midiOutGetErrorTextW;
-use windows_sys::Win32::Media::MMSYSERR_NOERROR;
+use windows_sys::Win32::Media::{MMSYSERR_ALLOCATED, MMSYSERR_BADDEVICEID, MMSYSERR_NOERROR};
 
 /// The winmm or Win32 function that failed, named as the OS names it.
 ///
@@ -58,7 +58,8 @@ pub enum Operation {
 
 impl Operation {
     /// The function's name.
-    const fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::MidiInOpen => "midiInOpen",
             Self::MidiInPrepareHeader => "midiInPrepareHeader",
@@ -181,6 +182,28 @@ impl Error {
         }
     }
 
+    /// Whether a `midi*` function answered `MMSYSERR_ALLOCATED`: the device is already open.
+    #[must_use]
+    pub fn is_allocated(&self) -> bool {
+        self.is_mmresult(MMSYSERR_ALLOCATED)
+    }
+
+    /// Whether a `midi*` function answered `MMSYSERR_BADDEVICEID`: there is no device at that
+    /// position.
+    #[must_use]
+    pub fn is_bad_device_id(&self) -> bool {
+        self.is_mmresult(MMSYSERR_BADDEVICEID)
+    }
+
+    /// Whether the failure is `code` as an `MMRESULT`; a Win32 code of the same number is not.
+    fn is_mmresult(&self, code: u32) -> bool {
+        matches!(
+            self,
+            Self::Os { operation, code: got }
+                if operation.returns_mmresult() && *got == code as i32
+        )
+    }
+
     /// The function that failed: for [`Error::Os`] the one that returned the code, and for
     /// [`Error::PortMoved`] the open that found the port moved. `None` for the others.
     #[must_use]
@@ -290,9 +313,26 @@ mod tests {
         }
     }
 
+    /// `mmsyscom.h`: `MMSYSERR_BADDEVICEID` is 2 and `MMSYSERR_ALLOCATED` 4. A Win32 code of
+    /// the same number is another failure.
+    #[test]
+    fn allocated_and_bad_device_id_are_mmresults_only() {
+        let os = |operation, code| Error::Os { operation, code };
+        assert!(os(Operation::MidiInOpen, 4).is_allocated());
+        assert!(!os(Operation::MidiInOpen, 4).is_bad_device_id());
+        assert!(os(Operation::MidiOutOpen, 2).is_bad_device_id());
+        assert!(!os(Operation::MidiOutOpen, 2).is_allocated());
+        for code in [2, 4] {
+            let win32 = os(Operation::CreateEvent, code);
+            assert!(!win32.is_allocated() && !win32.is_bad_device_id());
+        }
+        assert!(!Error::CloseInHandler.is_allocated());
+    }
+
     #[test]
     fn an_operation_prints_the_winmm_function() {
         assert_eq!(Operation::MidiInOpen.to_string(), "midiInOpen");
         assert_eq!(Operation::CreateEvent.to_string(), "CreateEventW");
+        assert_eq!(Operation::CreateEvent.name(), "CreateEventW");
     }
 }

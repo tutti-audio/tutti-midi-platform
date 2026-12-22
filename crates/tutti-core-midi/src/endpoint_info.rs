@@ -3,6 +3,7 @@
 use crate::error::Error;
 use tutti_ump::function_block::{Count, Info, Midi1Bandwidth, UserInterfaceHint};
 use tutti_ump::reserved::MaybeReserved;
+use tutti_ump::stream::ProductInstanceId;
 use tutti_ump::sysex8::MaxStreams;
 
 /// A number CoreMIDI reports as the byte the spec's field `what` holds.
@@ -31,6 +32,14 @@ fn block_count(len: usize) -> Result<MaybeReserved<Count>, Error> {
         value: i64::try_from(len).unwrap_or(i64::MAX),
     })?;
     Ok(MaybeReserved::from_raw(raw))
+}
+
+/// The Product Instance Id `text` reads as: `None` when it is empty, which is CoreMIDI's
+/// none, or is not one.
+fn product_instance_id(text: &str) -> Option<ProductInstanceId> {
+    ProductInstanceId::new(text)
+        .ok()
+        .filter(|id| !id.is_empty())
 }
 
 /// The numbers of a `MIDIUMPFunctionBlock`, as CoreMIDI gives them.
@@ -79,7 +88,7 @@ impl BlockNumbers {
 
 #[cfg(target_os = "macos")]
 mod coremidi {
-    use super::{BlockNumbers, block_count, byte};
+    use super::{BlockNumbers, block_count, byte, product_instance_id};
     use crate::UniqueId;
     use crate::error::{Error, catch};
     use coremidi_sys::{MIDIProtocolID, kMIDIProtocol_1_0, kMIDIProtocol_2_0};
@@ -94,7 +103,7 @@ mod coremidi {
     use tutti_ump::discovery::Protocols;
     use tutti_ump::function_block::{Count, Info};
     use tutti_ump::reserved::MaybeReserved;
-    use tutti_ump::stream::Protocol;
+    use tutti_ump::stream::{ProductInstanceId, Protocol};
 
     /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`): what a
     /// Function Block Info Notification (M2-104 §7.1.8) and a Function Block Name
@@ -143,8 +152,9 @@ mod coremidi {
         pub destination_unique_id: Option<UniqueId>,
         /// Its Device Identity (`deviceInfo`), when its bytes form one.
         pub identity: Option<IdentityReply>,
-        /// Its Product Instance Id (`productInstanceID`), when it is not empty.
-        pub instance: Option<String>,
+        /// Its Product Instance Id (`productInstanceID`), when it is one: not empty, and as
+        /// M2-104 §7.1.5 has it.
+        pub instance: Option<ProductInstanceId>,
         /// Its Function Blocks.
         pub blocks: Vec<FunctionBlockInfo>,
     }
@@ -237,7 +247,7 @@ mod coremidi {
             source_unique_id: UniqueId::of(source),
             destination_unique_id: UniqueId::of(destination),
             identity: identity_of(&device),
-            instance: (!instance.is_empty()).then_some(instance),
+            instance: product_instance_id(&instance),
             blocks,
         })
     }
@@ -430,6 +440,21 @@ mod tests {
         for value in [4, 6, 0x102] {
             assert_eq!(hint(value), Err(os_value("UI hint", i64::from(value))));
         }
+    }
+
+    /// A Product Instance Id is the spec's: an empty string and one past its 42 ASCII
+    /// characters are none.
+    #[test]
+    fn a_product_instance_id_is_read_only_when_it_is_one() {
+        assert_eq!(
+            product_instance_id("abc-1")
+                .as_ref()
+                .map(ProductInstanceId::as_str),
+            Some("abc-1")
+        );
+        assert_eq!(product_instance_id(""), None);
+        assert_eq!(product_instance_id(&"x".repeat(43)), None);
+        assert_eq!(product_instance_id("é"), None);
     }
 
     /// M2-104 §7.1.2 reserves a count of Function Blocks above 32: it is the field's reserved

@@ -215,7 +215,7 @@ fn listed(id: &str) -> EndpointInfo {
     endpoints()
         .expect("CoreMIDI lists the endpoints")
         .into_iter()
-        .find(|e| e.instance.as_deref() == Some(id))
+        .find(|e| e.instance.as_ref().map(ProductInstanceId::as_str) == Some(id))
         .expect("the created endpoint is listed")
 }
 

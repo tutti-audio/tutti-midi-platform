@@ -7,7 +7,7 @@ use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::os::raw::c_char;
 
 use crate::client::{Client, ClientId, UmpVersion, c_name};
-use crate::error::{Error, Operation, check};
+use crate::error::{ENOENT, ENXIO, Error, Operation, check};
 use crate::record::Record;
 use crate::sys;
 use tutti_units::Unit;
@@ -364,13 +364,6 @@ impl BitAnd for PortType {
         Self(self.0 & other.0)
     }
 }
-
-/// `-ENOENT`: no client or port after this one, the end of a query; and, of a lookup, no
-/// such client, or no such port of a client.
-const ENOENT: i32 = -libc::ENOENT;
-
-/// `-ENXIO`: a port query of a client that does not exist.
-const ENXIO: i32 = -libc::ENXIO;
 
 /// One client the sequencer lists (`snd_seq_query_next_client`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

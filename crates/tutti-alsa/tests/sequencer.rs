@@ -257,6 +257,39 @@ fn a_legacy_channel_voice_message_is_a_midi_1_ump_packet() {
     }
 }
 
+/// A read takes every event the kernel holds into alsa-lib's buffer, so with one of two read the
+/// descriptor shows nothing while the other is still to be read.
+#[test]
+fn an_input_descriptor_does_not_show_what_alsa_lib_already_holds() {
+    let pair = Pair::new(UmpVersion::Midi1);
+    // The kernel's notices of the new subscriptions are read first.
+    while pair.ump.read_event().expect("a read").is_some() {}
+    for note in [60, 61] {
+        pair.legacy
+            .send_channel_voice(
+                pair.legacy_port,
+                channel(0),
+                &Voice::NoteOn {
+                    note: key(note),
+                    velocity: u7(100),
+                },
+            )
+            .expect("a send");
+    }
+    pair.next_ump();
+    let descriptors = pair.ump.input_descriptors().expect("the descriptors");
+    let mut polls: Vec<_> = descriptors
+        .iter()
+        .map(|fd| PollFd::new(fd, PollFlags::IN))
+        .collect();
+    let now = Timespec::try_from(Duration::ZERO).expect("a timeout");
+    assert_eq!(poll(&mut polls, Some(&now)).expect("poll"), 0);
+    assert!(
+        pair.ump.read_event().expect("a read").is_some(),
+        "the second event is buffered"
+    );
+}
+
 /// A descriptor of `input_descriptors` is readable once a peer has sent, and not before.
 #[test]
 fn an_input_descriptor_is_readable_when_a_peer_sends() {
@@ -501,6 +534,7 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     let busy = device
         .create_ump_endpoint(&description, GroupsSpanned::new(2).unwrap())
         .expect_err("a second Endpoint");
+    assert!(busy.busy(), "{busy}");
     assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
 
     let sender = Client::open(&format!("tutti-alsa-peer-{tag}"), UmpVersion::Midi2).expect("peer");
@@ -659,6 +693,21 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
         .expect("the query's answer")
         .expect_err("no such client");
     assert_eq!(refused.raw_os_error(), Some(-libc::ENXIO));
+    assert!(refused.no_such_address());
+    for missing in [
+        Address::new(absent, PortId::new(0).unwrap()),
+        Address::new(client.id(), PortId::new(200).unwrap()),
+    ] {
+        let refused = client
+            .disconnect_to(first, missing)
+            .expect_err("a disconnection from nothing");
+        assert!(refused.no_such_address(), "{refused}");
+        // A subscription to nothing is -EINVAL, which says less.
+        let refused = client
+            .connect_to(first, missing)
+            .expect_err("a subscription to nothing");
+        assert_eq!(refused.raw_os_error(), Some(-libc::EINVAL));
+    }
     assert!(none.next().is_none(), "the walk ends after its error");
 }
 

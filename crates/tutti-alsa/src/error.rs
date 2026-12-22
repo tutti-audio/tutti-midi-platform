@@ -6,6 +6,15 @@ pub(crate) const EAGAIN: i32 = -libc::EAGAIN;
 /// `-ENOSPC`: the input FIFO of the sequencer overran and events were lost.
 pub(crate) const ENOSPC: i32 = -libc::ENOSPC;
 
+/// `-EBUSY`: already there, or in use.
+pub(crate) const EBUSY: i32 = -libc::EBUSY;
+
+/// `-ENOENT`: no such client or port; and the end of a query.
+pub(crate) const ENOENT: i32 = -libc::ENOENT;
+
+/// `-ENXIO`: a client that does not exist.
+pub(crate) const ENXIO: i32 = -libc::ENXIO;
+
 /// An alsa-lib function this crate calls, named in the errors it raises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -276,6 +285,21 @@ impl Error {
     pub fn would_block(&self) -> bool {
         self.raw_os_error() == Some(EAGAIN)
     }
+
+    /// Whether the call was refused with `-EBUSY`: what it would make or take is already
+    /// there, as with a client's second UMP Endpoint.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.raw_os_error() == Some(EBUSY)
+    }
+
+    /// Whether the call named a client or port that does not exist: `-ENOENT` or `-ENXIO`,
+    /// which a send to it, a query of it and a disconnection from it answer. Subscribing to
+    /// one is refused with `-EINVAL`, which other faults share and this does not count.
+    #[must_use]
+    pub fn no_such_address(&self) -> bool {
+        matches!(self.raw_os_error(), Some(ENOENT | ENXIO))
+    }
 }
 
 /// alsa-lib's own codes start here, negated (`SND_ERROR_BEGIN`); below it a code is a
@@ -350,6 +374,31 @@ mod tests {
         assert!(check(-11, Operation::Open).unwrap_err().would_block());
         assert!(!check(-9, Operation::Open).unwrap_err().would_block());
         assert!(!address_byte("port", 256).unwrap_err().would_block());
+    }
+
+    #[test]
+    fn only_ebusy_is_busy() {
+        assert!(check(-16, Operation::CreateUmpEndpoint).unwrap_err().busy());
+        assert!(!check(-11, Operation::CreateUmpEndpoint).unwrap_err().busy());
+        assert!(!address_byte("port", 256).unwrap_err().busy());
+    }
+
+    /// `errno.h`: `ENOENT` 2, `ENXIO` 6.
+    #[test]
+    fn enoent_and_enxio_are_no_such_address() {
+        for code in [-2, -6] {
+            assert!(
+                check(code, Operation::ConnectTo)
+                    .unwrap_err()
+                    .no_such_address()
+            );
+        }
+        assert!(
+            !check(-22, Operation::ConnectTo)
+                .unwrap_err()
+                .no_such_address()
+        );
+        assert!(!address_byte("port", 256).unwrap_err().no_such_address());
     }
 
     #[test]

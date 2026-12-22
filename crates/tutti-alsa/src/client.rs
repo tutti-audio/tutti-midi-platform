@@ -265,8 +265,10 @@ impl Client {
     /// The client's input descriptors (`snd_seq_poll_descriptors` for `POLLIN`), borrowed
     /// from the client.
     ///
-    /// A descriptor is readable when [`read_event`](Self::read_event) has something to
-    /// read. The borrow ends before the client drops, which closes them, so a safe
+    /// A descriptor is readable when the kernel has events for the client. alsa-lib reads
+    /// them in blocks and buffers them itself, so after a read the descriptor does not show
+    /// the events alsa-lib already holds: [`read_event`](Self::read_event) until it answers
+    /// `None` before waiting again. The borrow ends before the client drops, which closes them, so a safe
     /// `poll(2)` wrapper can take them. [`poll_descriptors`](Self::poll_descriptors)
     /// answers the same descriptors as `pollfd`s, which
     /// [`poll_descriptors_revents`](Self::poll_descriptors_revents) needs after a poll.

@@ -27,7 +27,7 @@
 //! - `ports` lists the ports winmm reports now, as `InputPort`s or `OutputPort`s, each
 //!   with the driver's `Caps`, its device interface path, which names the device across a
 //!   replug, and its friendly name.
-//! - `Input` is an open input (`HMIDIIN`). It delivers short messages, System Exclusive
+//! - `Input` is an open input (`HMIDIIN`). Once `Input::start` is called it delivers short messages, System Exclusive
 //!   buffers and the driver's notices of invalid messages to a closure, each as an `Event`.
 //! - `Output` is an open output (`HMIDIOUT`). It sends short messages and whole System
 //!   Exclusive messages.
@@ -47,7 +47,8 @@
 //!     return Ok(());
 //! };
 //! println!("opening {}", port.name());
-//! let input = Input::open(port, |event: Event<'_>| println!("{event:?}"))?;
+//! let mut input = Input::open(port, |event: Event<'_>| println!("{event:?}"))?;
+//! input.start()?;
 //! std::thread::sleep(std::time::Duration::from_secs(10));
 //! input.close(std::time::Duration::from_secs(2))?;
 //! # Ok(())

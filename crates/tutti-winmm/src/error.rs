@@ -130,6 +130,10 @@ pub enum Error {
         /// The open that found it: `midiInOpen` or `midiOutOpen`.
         operation: Operation,
     },
+    /// [`Input::start`](crate::Input::start) after the driver had closed the port
+    /// (`Event::Closed`): no call is made on the handle, which may be reused.
+    #[error("winmm error: the driver has closed the port")]
+    PortClosed,
     /// The input's worker thread did not start.
     #[error("winmm error: the input's worker thread did not start")]
     Thread(#[source] std::io::Error),
@@ -174,6 +178,7 @@ impl Error {
             Self::Os { code, .. } => Some(*code),
             Self::Thread(source) => source.raw_os_error(),
             Self::PortMoved { .. }
+            | Self::PortClosed
             | Self::CloseInHandler
             | Self::HandlerBusy
             | Self::WorkerBusy
@@ -211,6 +216,7 @@ impl Error {
         match self {
             Self::Os { operation, .. } | Self::PortMoved { operation } => Some(*operation),
             Self::Thread(_)
+            | Self::PortClosed
             | Self::CloseInHandler
             | Self::HandlerBusy
             | Self::WorkerBusy

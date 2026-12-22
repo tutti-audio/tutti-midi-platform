@@ -67,7 +67,7 @@ pub enum Event<'a> {
         channel: MidiChannel,
         /// The message.
         message: channel_voice::Message,
-        /// The time since the input started.
+        /// The time since the input started ([`Input::start`]).
         at: Duration,
     },
     /// A system common or real time short message (`MIM_DATA`). A status that is
@@ -324,9 +324,9 @@ mod call {
     /// The inputs that are open, by the id their callback is given.
     static REGISTRY: Registry<Shared> = Registry::new();
 
-    /// An open MIDI input, started: winmm's `HMIDIIN`, from `midiInOpen` and
-    /// `midiInStart`. [`close`](Self::close) stops it and waits for the driver to
-    /// record_mim_close; dropping it does the same without waiting.
+    /// An open MIDI input: winmm's `HMIDIIN`, from `midiInOpen`, receiving once
+    /// [`start`](Self::start) has called `midiInStart`. [`close`](Self::close) stops it and
+    /// waits for the driver to record_mim_close; dropping it does the same without waiting.
     ///
     /// An `Input` exists only once its port is open, and the port is closed by
     /// `close` or `Drop` and nowhere else, so every path out of `open` after the
@@ -351,6 +351,8 @@ mod call {
         owner: Option<Owner<'static, Shared>>,
         handle: HMIDIIN,
         worker: Option<JoinHandle<()>>,
+        /// Whether `midiInStart` has succeeded.
+        started: bool,
     }
 
     impl std::fmt::Debug for Input {
@@ -369,8 +371,9 @@ mod call {
     }
 
     impl Input {
-        /// Opens `port` and starts it: `handler` runs on winmm's
-        /// thread for each message from then on.
+        /// Opens `port` with `handler` and its buffers, without starting it: no message is
+        /// received until [`start`](Self::start). `handler` runs on winmm's thread, for each
+        /// message from then on. An input that is never started closes like any other.
         ///
         /// The handler is called from a thread winmm owns, one call at a time, and
         /// must return quickly and call no winmm function. Buffers are handed back
@@ -399,8 +402,7 @@ mod call {
         /// (`MMSYSERR_ALLOCATED` when another
         /// application holds the port exclusively,
         /// `MMSYSERR_BADDEVICEID` when it is
-        /// gone), a buffer's preparation, `midiInStart`, or the worker's or its
-        /// wake event's creation.
+        /// gone), a buffer's preparation, or the worker's or its wake event's creation.
         pub fn open(
             port: &InputPort,
             handler: impl FnMut(Event<'_>) + Send + 'static,
@@ -465,6 +467,7 @@ mod call {
                 owner: Some(owner),
                 handle,
                 worker: None,
+                started: false,
             };
             let worker = {
                 let shared = Arc::clone(&shared);
@@ -487,10 +490,33 @@ mod call {
                 let code = unsafe { midiInAddBuffer(input.handle, buffer.header(), header_size()) };
                 check(Operation::MidiInAddBuffer, code)?;
             }
-            // SAFETY: `handle` is the open input.
-            let code = unsafe { midiInStart(input.handle) };
-            check(Operation::MidiInStart, code)?;
             Ok(input)
+        }
+
+        /// Starts receiving (`midiInStart`). The time of each [`Event`] counts from this call,
+        /// so a caller that places those times on its own clock reads that clock right before
+        /// it. A call after one that succeeded does nothing.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::PortClosed`] when the driver has closed the port (`Event::Closed`), whose
+        /// handle winmm may have reused; otherwise `midiInStart`'s.
+        pub fn start(&mut self) -> Result<(), Error> {
+            if self.started {
+                return Ok(());
+            }
+            if self
+                .owner
+                .as_ref()
+                .is_none_or(|owner| owner.slot().driver_closed())
+            {
+                return Err(Error::PortClosed);
+            }
+            // SAFETY: `handle` is the open input.
+            let code = unsafe { midiInStart(self.handle) };
+            check(Operation::MidiInStart, code)?;
+            self.started = true;
+            Ok(())
         }
 
         /// Whether the input still delivers: `false` once its worker could not

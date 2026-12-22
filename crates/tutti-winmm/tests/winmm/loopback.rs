@@ -104,7 +104,7 @@ enum Got {
 /// An input on `name` and the receiver of what it delivers, with its time since the input began.
 fn listen(name: &str) -> (Input, Receiver<(Got, Duration)>) {
     let (tx, rx) = channel();
-    let input = Input::open(&port::<Input>(name), move |event| {
+    let mut input = Input::open(&port::<Input>(name), move |event| {
         let got = match event {
             Event::ChannelVoice {
                 channel,
@@ -120,6 +120,7 @@ fn listen(name: &str) -> (Input, Receiver<(Got, Duration)>) {
         let _ = tx.send(got);
     })
     .expect("the input opens");
+    input.start().expect("the input starts");
     (input, rx)
 }
 
@@ -193,6 +194,26 @@ fn an_input_close_takes_its_bound_from_the_caller() {
     input.close(CLOSE_BOUND).expect("a close with room to wait");
 }
 
+/// **An input that was opened and never started closes cleanly**: the close is confirmed, and
+/// a drop frees the input's state.
+#[test]
+fn an_input_never_started_closes_cleanly() {
+    let pair = Pair::create("n");
+    let port = port::<Input>(&pair.b);
+    Input::open(&port, |_| {})
+        .expect("the input opens")
+        .close(CLOSE_BOUND)
+        .expect("an input never started closes");
+    let sentinel = Arc::new(());
+    let kept = Arc::clone(&sentinel);
+    let input = Input::open(&port, move |_| {
+        let _ = &kept;
+    })
+    .expect("the input opens again");
+    drop(input);
+    assert_eq!(Arc::strong_count(&sentinel), 1, "the drop leaked its state");
+}
+
 /// How many cycles the close measurements run.
 const CYCLES: usize = 200;
 
@@ -263,10 +284,11 @@ fn an_input_closes_confirmed_and_a_drop_frees_its_state() {
     let (mut unconfirmed, mut leaked) = (0, 0);
     for _ in 0..CYCLES {
         let kept = Arc::clone(&sentinel);
-        let input = Input::open(&port, move |_| {
+        let mut input = Input::open(&port, move |_| {
             let _ = &kept;
         })
         .expect("the input opens");
+        input.start().expect("the input starts");
         if input.close(CLOSE_BOUND).is_err() {
             unconfirmed += 1;
         }
@@ -275,10 +297,11 @@ fn an_input_closes_confirmed_and_a_drop_frees_its_state() {
     let close_leaks = Arc::strong_count(&sentinel) - 1;
     for _ in 0..CYCLES {
         let kept = Arc::clone(&sentinel);
-        let input = Input::open(&port, move |_| {
+        let mut input = Input::open(&port, move |_| {
             let _ = &kept;
         })
         .expect("the input opens");
+        input.start().expect("the input starts");
         let before = Arc::strong_count(&sentinel);
         drop(input);
         if Arc::strong_count(&sentinel) >= before {
@@ -303,12 +326,13 @@ fn an_input_closes_confirmed_and_a_drop_frees_its_state() {
 fn a_panicking_handler_loses_its_event_and_every_later_one() {
     let pair = Pair::create("p");
     let (tx, called) = channel();
-    let input = Input::open(&port::<Input>(&pair.b), move |_| {
+    let mut input = Input::open(&port::<Input>(&pair.b), move |_| {
         // The test may have ended: a send to a dropped receiver is the end.
         let _ = tx.send(());
         panic!("the handler of a test panics on its first event");
     })
     .expect("the input opens");
+    input.start().expect("the input starts");
     let mut out = Output::open(&port::<Output>(&pair.a)).expect("the output opens");
     let Some(Message::ChannelVoice(channel, note_on)) = parse_exact(&[0x90, 0x3C, 0x64]) else {
         panic!("a Note On");

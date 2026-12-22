@@ -151,9 +151,9 @@ pub struct EndpointInfo {
     /// diagnostic loopback endpoint) or one that is not a valid Identity Reply: a manufacturer
     /// id that is none (`00 00 00`) or a byte above 7 bits.
     pub identity: Option<IdentityReply>,
-    /// The Product Instance Id the endpoint declared (M2-104 §7.1.5). `None` when the
-    /// service's text is not one: it holds a byte outside printable ASCII or is longer than 42
-    /// bytes. It is empty when the endpoint declares none.
+    /// The Product Instance Id the endpoint declared (M2-104 §7.1.5). `None` when it declares
+    /// none, which the service gives as an empty text, or when the text is not one: it holds a
+    /// byte outside printable ASCII or is longer than 42 bytes.
     pub product_instance_id: Option<ProductInstanceId>,
     /// The Group Terminal Blocks a USB device declares, in the service's order; none for any
     /// other endpoint.
@@ -285,9 +285,12 @@ pub(crate) fn device_identity(identity: &PlatformDeviceIdentity) -> Option<Ident
     })
 }
 
-/// The Product Instance Id `text` reads as, or `None` when it is not one.
+/// The Product Instance Id `text` reads as: `None` when it is empty, which is the service's
+/// none, or is not one.
 pub(crate) fn product_instance_id(text: &str) -> Option<ProductInstanceId> {
-    ProductInstanceId::new(text).ok()
+    ProductInstanceId::new(text)
+        .ok()
+        .filter(|id| !id.is_empty())
 }
 
 /// The Group Terminal Block `block` reads as, its name `None` when empty.
@@ -617,11 +620,12 @@ mod tests {
         }
     }
 
-    /// M2-104 §7.1.5: an Id is printable ASCII of at most 42 bytes, and may be empty.
+    /// M2-104 §7.1.5: an Id is printable ASCII of at most 42 bytes. An empty text is no Id.
     #[test]
-    fn a_product_instance_id_is_printable_ascii_of_at_most_42_bytes() {
+    fn a_product_instance_id_is_printable_ascii_of_1_to_42_bytes() {
         assert_eq!(product_instance_id("SN-0001").unwrap().as_str(), "SN-0001");
-        assert!(product_instance_id("").unwrap().is_empty());
+        assert_eq!(product_instance_id(""), None);
+        assert!(product_instance_id(&"x".repeat(42)).is_some());
         assert_eq!(product_instance_id("caf\u{e9}"), None);
         assert_eq!(product_instance_id(&"x".repeat(43)), None);
     }

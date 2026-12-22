@@ -4,7 +4,7 @@ use crate::client::Client;
 use crate::clock::HostTime;
 use crate::endpoint_info::protocol_id;
 use crate::error::{Error, Operation};
-use crate::output::{EventList, capacity};
+use crate::output::{EventList, event_list_words};
 use crate::ports::{Endpoint, Source};
 use core_foundation::base::TCFType;
 use core_foundation::string::CFString;
@@ -110,7 +110,7 @@ pub(crate) fn publish(
     ump: &Ump,
 ) -> Result<(), Error> {
     // A single message is at most 4 words, one packet.
-    let mut buffer = [0u32; capacity(1, 4)];
+    let mut buffer = [0u32; event_list_words(1, 4)];
     let list = EventList::new(&mut buffer, protocol, [(at.get(), ump.words())])?;
     // SAFETY: `endpoint` is a live source (the caller's contract), and `list`
     // points to an initialised event list that outlives the call, which CoreMIDI

@@ -1,7 +1,54 @@
 //! An output port, and the event lists it sends.
 
+/// Words of a list's header: its protocol and packet count.
+const HEADER_WORDS: usize = 2;
+/// Words of a packet's header: its 64-bit time timestamp and its word count.
+const PACKET_HEADER_WORDS: usize = 3;
+/// The most bytes of an event list CoreMIDI takes (`MIDIEventListAdd`: "The maximum
+/// size of a event list is 65536 bytes").
+const EVENT_LIST_MAX_BYTES: usize = 65_536;
+/// The most words of one event list, headers included: its 65 536 bytes
+/// (`MIDIEventListAdd`). See [`event_list_words`].
+pub const EVENT_LIST_MAX_WORDS: usize = EVENT_LIST_MAX_BYTES / size_of::<u32>();
+/// Words kept past what the packets need, so a packet's end alignment never decides
+/// whether it fits.
+const SLACK_WORDS: usize = 3;
+
+/// The words an event list of `packets` messages holding `words` UMP words in all takes,
+/// its header, the header of each packet and a few words of slack included.
+///
+/// When this is at most [`EVENT_LIST_MAX_WORDS`], `Output::send`, `send_at` and
+/// `send_messages` take that many messages as one list: none answers
+/// `Error::EventListFull`. `packets` is the number of messages and `words` the sum of
+/// their `Ump::words` lengths, so a caller can cut a longer batch before a send.
+#[must_use]
+pub const fn event_list_words(packets: usize, words: usize) -> usize {
+    packets
+        .saturating_mul(PACKET_HEADER_WORDS)
+        .saturating_add(words)
+        .saturating_add(HEADER_WORDS + SLACK_WORDS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list's two header words, three per packet and the three of slack; counts past
+    /// `usize` saturate, so they never read as fitting.
+    #[test]
+    fn a_list_takes_its_headers_its_words_and_the_slack() {
+        assert_eq!(EVENT_LIST_MAX_WORDS, 16_384);
+        assert_eq!(event_list_words(0, 0), 5);
+        assert_eq!(event_list_words(1, 4), 12);
+        assert_eq!(event_list_words(3275, 6554), EVENT_LIST_MAX_WORDS);
+        assert_eq!(event_list_words(usize::MAX, 1), usize::MAX);
+        assert_eq!(event_list_words(1, usize::MAX), usize::MAX);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod coremidi {
+    use super::*;
     use crate::client::Client;
     use crate::clock::HostTime;
     use crate::endpoint_info::protocol_id;
@@ -78,7 +125,8 @@ mod coremidi {
         /// # Errors
         ///
         /// [`Error::EventListFull`] when the messages, with the headers CoreMIDI adds,
-        /// do not fit in 65 536 bytes, and [`Error::Os`] when CoreMIDI refuses the
+        /// do not fit in 65 536 bytes (never when [`event_list_words`] of them is at most
+        /// [`EVENT_LIST_MAX_WORDS`]), and [`Error::Os`] when CoreMIDI refuses the
         /// send (the destination went away).
         ///
         /// Only a destination receives; a source is another type:
@@ -160,7 +208,7 @@ mod coremidi {
         ) -> Result<(), Error> {
             let protocol = protocol_id(protocol);
             let words: usize = messages.clone().map(|(_, ump)| ump.words().len()).sum();
-            let used = capacity(count, words).min(self.buffer.len());
+            let used = event_list_words(count, words).min(self.buffer.len());
             let list = EventList::new(
                 &mut self.buffer[..used],
                 protocol,
@@ -222,26 +270,8 @@ mod coremidi {
         }
     }
 
-    /// Words of a list's header: its protocol and packet count.
-    const HEADER_WORDS: usize = 2;
-    /// Words of a packet's header: its 64-bit time timestamp and its word count.
-    const PACKET_HEADER_WORDS: usize = 3;
     /// Words `MIDIEventListInit` writes: the header and the first packet's header.
     const INIT_WORDS: usize = HEADER_WORDS + PACKET_HEADER_WORDS;
-    /// The most bytes of an event list CoreMIDI takes (`MIDIEventListAdd`: "The maximum
-    /// size of a event list is 65536 bytes").
-    pub(crate) const EVENT_LIST_MAX_BYTES: usize = 65_536;
-    /// [`EVENT_LIST_MAX_BYTES`] in words.
-    pub(crate) const EVENT_LIST_MAX_WORDS: usize = EVENT_LIST_MAX_BYTES / size_of::<u32>();
-    /// Words kept past what the packets need, so a packet's end alignment never decides
-    /// whether it fits.
-    const SLACK_WORDS: usize = 3;
-
-    /// The words of buffer a list of `packets` packets holding `words` words in all
-    /// needs.
-    pub(crate) const fn capacity(packets: usize, words: usize) -> usize {
-        HEADER_WORDS + packets * PACKET_HEADER_WORDS + words + SLACK_WORDS
-    }
 
     /// An event list built in a buffer, valid while the buffer is borrowed.
     #[derive(Debug)]
@@ -258,7 +288,7 @@ mod coremidi {
         /// # Errors
         ///
         /// [`Error::EventListFull`] when a packet does not fit the buffer, which is
-        /// [`capacity`] words for what it holds, or the 65 536 bytes of a list.
+        /// [`event_list_words`] for what it holds, or the 65 536 bytes of a list.
         pub(crate) fn new<'w>(
             buffer: &'a mut [u32],
             protocol: MIDIProtocolID,
@@ -328,7 +358,7 @@ mod coremidi {
                 EventList::new(&mut small, midi2(), [(0, &words[..])]).map(|_| ()),
                 Err(Error::EventListFull)
             );
-            let mut one = vec![0u32; capacity(1, 4) - SLACK_WORDS];
+            let mut one = vec![0u32; event_list_words(1, 4) - SLACK_WORDS];
             assert_eq!(
                 EventList::new(&mut one, midi2(), [(0, &words[..]), (0, &words[..])]).map(|_| ()),
                 Err(Error::EventListFull)
@@ -349,7 +379,7 @@ mod coremidi {
             // Distinct times, since `MIDIEventListAdd` joins packets of one time.
             let at = |count: u64| (1..=count).map(|time| (time, &words[..]));
             let packets: Vec<_> = at(4_000).collect();
-            let mut big = vec![0u32; capacity(packets.len(), packets.len() * 2)];
+            let mut big = vec![0u32; event_list_words(packets.len(), packets.len() * 2)];
             assert!(big.len() * 4 > EVENT_LIST_MAX_BYTES);
             assert_eq!(
                 EventList::new(&mut big, midi2(), packets).map(|_| ()),
@@ -357,16 +387,34 @@ mod coremidi {
             );
             // 3 000 packets are 3 000 * 5 words = 60 000 bytes plus the header.
             let fits: Vec<_> = at(3_000).collect();
-            let mut buffer = vec![0u32; capacity(fits.len(), fits.len() * 2)];
+            let mut buffer = vec![0u32; event_list_words(fits.len(), fits.len() * 2)];
             assert!(EventList::new(&mut buffer, midi2(), fits).is_ok());
         }
 
-        /// A buffer of `capacity` words holds every packet it was sized for.
+        /// What `event_list_words` says fits, `EventList::new` takes from the port's buffer of
+        /// `EVENT_LIST_MAX_WORDS`: 3 275 packets of 6 554 words are exactly that many, at
+        /// one time (as `send` stamps them) and at distinct times.
         #[test]
-        fn a_buffer_of_its_capacity_holds_its_packets() {
+        fn a_list_of_exactly_the_most_words_is_built() {
+            const WORDS: [u32; 4] = [0x5001_0000, 1, 2, 3];
+            // 3 273 two-word and 2 four-word packets.
+            let packets = |time: fn(u64) -> u64| {
+                (0..3275u64).map(move |at| (time(at), &WORDS[..if at < 2 { 4 } else { 2 }]))
+            };
+            assert_eq!(event_list_words(3275, 6554), EVENT_LIST_MAX_WORDS);
+            assert_eq!(packets(|_| 0).map(|(_, w)| w.len()).sum::<usize>(), 6554);
+            let mut buffer = vec![0u32; EVENT_LIST_MAX_WORDS];
+            for time in [(|_| 0) as fn(u64) -> u64, |at| at + 1] {
+                assert!(EventList::new(&mut buffer, midi2(), packets(time)).is_ok());
+            }
+        }
+
+        /// A buffer of `event_list_words` words holds every packet it was sized for.
+        #[test]
+        fn a_buffer_of_its_words_holds_its_packets() {
             let words = [0x5001_0000, 1, 2, 3];
             let packets = [(0, &words[..]), (7, &words[..]), (9, &words[..1])];
-            let mut buffer = vec![0u32; capacity(3, 9)];
+            let mut buffer = vec![0u32; event_list_words(3, 9)];
             assert!(EventList::new(&mut buffer, midi2(), packets).is_ok());
         }
     }

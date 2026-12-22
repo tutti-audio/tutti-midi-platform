@@ -458,13 +458,13 @@ mod coremidi {
     mod receive_tests {
         use super::*;
         use crate::endpoint_info::protocol_id;
-        use crate::output::{EventList, capacity};
+        use crate::output::{EventList, event_list_words};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tutti_ump::stream::Protocol;
 
         /// Runs `f` on an event list holding one packet of `words`.
         fn with_list(words: &[u32], f: impl FnOnce(*const MIDIEventList)) {
-            let mut buffer = vec![0u32; capacity(1, words.len())];
+            let mut buffer = vec![0u32; event_list_words(1, words.len())];
             let list = EventList::new(&mut buffer, protocol_id(Protocol::Midi2), [(0, words)])
                 .expect("one packet fits its capacity");
             f(list.as_ptr());

@@ -163,7 +163,7 @@ pub use notification::{
     UmpFunctionBlockUpdate,
 };
 #[cfg(target_os = "macos")]
-pub use output::{Output, flush_all_output};
+pub use output::{EVENT_LIST_MAX_WORDS, Output, event_list_words, flush_all_output};
 #[cfg(target_os = "macos")]
 pub use ports::{
     Destination, Endpoint, EndpointKind, Source, destinations, find_destination, find_source,

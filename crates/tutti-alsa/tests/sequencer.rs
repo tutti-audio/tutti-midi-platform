@@ -662,6 +662,31 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
     assert!(none.next().is_none(), "the walk ends after its error");
 }
 
+/// A client is listed with the protocol it declared, no Endpoint record needed, and a legacy
+/// client with none.
+#[test]
+fn a_client_is_listed_with_the_ump_version_it_declared() {
+    let tag = std::process::id();
+    let midi1 = Client::open(&format!("tutti-alsa-v1-{tag}"), UmpVersion::Midi1).expect("MIDI 1");
+    let midi2 = Client::open(&format!("tutti-alsa-v2-{tag}"), UmpVersion::Midi2).expect("MIDI 2");
+    let legacy = Client::open_legacy(&format!("tutti-alsa-v0-{tag}")).expect("legacy");
+    let listed: Vec<_> = midi2
+        .clients()
+        .expect("the client query")
+        .map(|found| found.expect("a client"))
+        .collect();
+    let version_of = |id: ClientId| {
+        listed
+            .iter()
+            .find(|found| found.id == id)
+            .expect("the client is listed")
+            .ump_version
+    };
+    assert_eq!(version_of(midi1.id()), Some(UmpVersion::Midi1));
+    assert_eq!(version_of(midi2.id()), Some(UmpVersion::Midi2));
+    assert_eq!(version_of(legacy.id()), None);
+}
+
 /// A client that reads the system announce port, and the notices it is told of until `wanted`
 /// has matched one. Other clients' notices pass and are skipped; the wait is guarded only
 /// against a hang.

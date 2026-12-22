@@ -73,6 +73,23 @@ pub enum UmpVersion {
 }
 
 impl UmpVersion {
+    /// What a client record's MIDI version says: `None` for a legacy client.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OsValue`] for a version that is neither.
+    pub(crate) fn from_raw(raw: i32) -> Result<Option<Self>, Error> {
+        match raw {
+            sys::SND_SEQ_CLIENT_LEGACY_MIDI => Ok(None),
+            sys::SND_SEQ_CLIENT_UMP_MIDI_1_0 => Ok(Some(Self::Midi1)),
+            sys::SND_SEQ_CLIENT_UMP_MIDI_2_0 => Ok(Some(Self::Midi2)),
+            other => Err(Error::OsValue {
+                what: "MIDI version",
+                value: other.cast_unsigned(),
+            }),
+        }
+    }
+
     fn raw(self) -> i32 {
         match self {
             Self::Midi1 => sys::SND_SEQ_CLIENT_UMP_MIDI_1_0,
@@ -339,6 +356,19 @@ impl Drop for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `seq.h`'s client MIDI versions: 0 legacy, 1 and 2 the UMP protocols; no other is read
+    /// as one of them.
+    #[test]
+    fn a_client_midi_version_reads_as_seq_h_numbers_it() {
+        assert_eq!(UmpVersion::from_raw(0).unwrap(), None);
+        assert_eq!(UmpVersion::from_raw(1).unwrap(), Some(UmpVersion::Midi1));
+        assert_eq!(UmpVersion::from_raw(2).unwrap(), Some(UmpVersion::Midi2));
+        assert!(matches!(
+            UmpVersion::from_raw(3),
+            Err(Error::OsValue { value: 3, .. })
+        ));
+    }
 
     /// A name with a NUL is refused, not renamed.
     #[test]

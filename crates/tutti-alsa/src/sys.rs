@@ -244,6 +244,8 @@ pub(crate) const SND_SEQ_OPEN_DUPLEX: c_int = 3;
 /// Non-blocking open.
 pub(crate) const SND_SEQ_NONBLOCK: c_int = 1;
 
+/// `SND_SEQ_CLIENT_LEGACY_MIDI` — the client speaks legacy byte events, not UMP.
+pub(crate) const SND_SEQ_CLIENT_LEGACY_MIDI: c_int = 0;
 /// `SND_SEQ_CLIENT_UMP_MIDI_1_0` — the client speaks UMP with MIDI 1.0 protocol.
 pub(crate) const SND_SEQ_CLIENT_UMP_MIDI_1_0: c_int = 1;
 /// `SND_SEQ_CLIENT_UMP_MIDI_2_0` — the client speaks UMP with MIDI 2.0 protocol.
@@ -487,6 +489,11 @@ unsafe extern "C" {
     pub(crate) fn snd_seq_client_info_get_client(info: *const snd_seq_client_info_t) -> c_int;
     /// The client name in the record; valid while the record lives.
     pub(crate) fn snd_seq_client_info_get_name(info: *mut snd_seq_client_info_t) -> *const c_char;
+    /// The MIDI version the client declared: `SND_SEQ_CLIENT_LEGACY_MIDI` or
+    /// `SND_SEQ_CLIENT_UMP_MIDI_*`.
+    /// @@ALSA_1.2.10
+    pub(crate) fn snd_seq_client_info_get_midi_version(info: *const snd_seq_client_info_t)
+    -> c_int;
     /// Advance `info` to the next client; negative when there is none.
     pub(crate) fn snd_seq_query_next_client(
         seq: *mut snd_seq_t,

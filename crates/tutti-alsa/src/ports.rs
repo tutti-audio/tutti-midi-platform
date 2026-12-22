@@ -6,7 +6,7 @@ use std::ffi::CStr;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::os::raw::c_char;
 
-use crate::client::{Client, ClientId, c_name};
+use crate::client::{Client, ClientId, UmpVersion, c_name};
 use crate::error::{Error, Operation, check};
 use crate::record::Record;
 use crate::sys;
@@ -375,6 +375,9 @@ pub struct ClientInfo {
     pub id: ClientId,
     /// The client's name (`snd_seq_client_info_get_name`).
     pub name: String,
+    /// The UMP protocol the client declared (`snd_seq_client_info_get_midi_version`),
+    /// with or without a UMP Endpoint record; `None` for a legacy client.
+    pub ump_version: Option<UmpVersion>,
 }
 
 /// One port the sequencer lists (`snd_seq_query_next_port`).
@@ -401,6 +404,24 @@ fn owned(ptr: *const c_char) -> String {
     unsafe { CStr::from_ptr(ptr) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// A filled client record, copied out.
+fn client_of(record: &Record<sys::snd_seq_client_info_t>) -> Result<ClientInfo, Error> {
+    // SAFETY: `record` is a live record a query filled; the name is copied before the
+    // record changes.
+    let (id, name, version) = unsafe {
+        (
+            sys::snd_seq_client_info_get_client(record.as_ptr()),
+            owned(sys::snd_seq_client_info_get_name(record.as_ptr())),
+            sys::snd_seq_client_info_get_midi_version(record.as_ptr()),
+        )
+    };
+    Ok(ClientInfo {
+        id: ClientId::from_int(id).ok_or(Error::Number { what: "client", id })?,
+        name,
+        ump_version: UmpVersion::from_raw(version)?,
+    })
 }
 
 /// The clients the sequencer lists, from [`Client::clients`]: each one is a
@@ -432,19 +453,7 @@ impl Iterator for Clients<'_> {
             self.ended = true;
             return Some(Err(error));
         }
-        // SAFETY: `record` is a live record the query just filled; the name is
-        // copied before the record changes.
-        let (id, name) = unsafe {
-            (
-                sys::snd_seq_client_info_get_client(self.record.as_ptr()),
-                owned(sys::snd_seq_client_info_get_name(self.record.as_ptr())),
-            )
-        };
-        Some(
-            ClientId::from_int(id)
-                .map(|id| ClientInfo { id, name })
-                .ok_or(Error::Number { what: "client", id }),
-        )
+        Some(client_of(&self.record))
     }
 }
 

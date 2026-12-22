@@ -54,9 +54,11 @@ pub enum Operation {
     MIDIUMPMutableFunctionBlockReconfigure,
 }
 
-impl fmt::Display for Operation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Operation {
+    /// The function's name, or for an Objective-C call its class and method.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
             Self::MIDIClientCreate => "MIDIClientCreate",
             Self::MIDISourceCreateWithProtocol => "MIDISourceCreateWithProtocol",
             Self::MIDIDestinationCreateWithProtocol => "MIDIDestinationCreateWithProtocol",
@@ -82,9 +84,32 @@ impl fmt::Display for Operation {
             Self::MIDIUMPMutableFunctionBlockReconfigure => {
                 "MIDIUMPMutableFunctionBlock reconfigure"
             }
-        })
+        }
     }
 }
+
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// `kMIDIObjectNotFound` (`MIDIServices.h`): no object has the id.
+const OBJECT_NOT_FOUND: i32 = -10842;
+
+/// `kMIDINotPermitted` (`MIDIServices.h`).
+const NOT_PERMITTED: i32 = -10844;
+
+/// The status of a call whose connection to the MIDI server is exiting (`MIDIClientCreate`
+/// among them): Mach's `MIG_BAD_ARGUMENTS` (`mach/mig_errors.h`), which `MIDIServices.h`
+/// does not name.
+const SERVER_GONE: i32 = -304;
+
+#[cfg(target_os = "macos")]
+const _: () = assert!(
+    OBJECT_NOT_FOUND == objc2_core_midi::kMIDIObjectNotFound
+        && NOT_PERMITTED == objc2_core_midi::kMIDINotPermitted
+);
 
 /// A CoreMIDI call that failed, or a check this crate makes on what CoreMIDI gave
 /// or was given.
@@ -196,6 +221,40 @@ impl Error {
             Self::Objc { code, .. } => i32::try_from(*code).ok(),
             _ => None,
         }
+    }
+
+    /// The call that failed, when a call did: `None` for the failures this crate finds itself
+    /// and for an exception.
+    #[must_use]
+    pub fn operation(&self) -> Option<Operation> {
+        match self {
+            Self::Os { operation, .. }
+            | Self::Objc { operation, .. }
+            | Self::NoObject(operation) => Some(*operation),
+            _ => None,
+        }
+    }
+
+    /// Whether the object asked for is not there: CoreMIDI's `kMIDIObjectNotFound`, or the
+    /// object found under the id is of another kind ([`WrongObjectType`](Self::WrongObjectType))
+    /// or reads another id ([`ObjectChanged`](Self::ObjectChanged)).
+    #[must_use]
+    pub fn is_object_not_found(&self) -> bool {
+        matches!(self, Self::WrongObjectType(_) | Self::ObjectChanged { .. })
+            || self.raw_os_error() == Some(OBJECT_NOT_FOUND)
+    }
+
+    /// Whether CoreMIDI refused the call with `kMIDINotPermitted`, given as a status or as an
+    /// `NSError` code.
+    #[must_use]
+    pub fn is_not_permitted(&self) -> bool {
+        self.raw_os_error() == Some(NOT_PERMITTED)
+    }
+
+    /// Whether the call's connection to the MIDI server was exiting (status -304).
+    #[must_use]
+    pub fn is_server_gone(&self) -> bool {
+        self.raw_os_error() == Some(SERVER_GONE)
     }
 
     /// `Ok` when `raw`, the status `operation` returned, is 0 (`noErr`).
@@ -332,6 +391,63 @@ mod error_tests {
             Error::check(op, -10844).unwrap_err().to_string(),
             "MIDISendEventList failed: OSStatus -10844"
         );
+    }
+
+    fn objc(code: isize) -> Error {
+        Error::Objc {
+            operation: Operation::MIDIUMPMutableEndpointSetEnabled,
+            code,
+            domain: "NSOSStatusErrorDomain".into(),
+            description: "d".into(),
+        }
+    }
+
+    /// `MIDIServices.h`: `kMIDIObjectNotFound` is -10842 and `kMIDINotPermitted` -10844;
+    /// -304 is the status of a connection to an exiting server.
+    #[test]
+    fn the_predicates_answer_for_the_headers_statuses_and_no_other() {
+        let os = |code| Error::check(Operation::MIDIClientCreate, code).unwrap_err();
+        let id = UniqueId::new(7);
+        for error in [
+            os(-10842),
+            objc(-10842),
+            Error::WrongObjectType(id),
+            Error::ObjectChanged {
+                requested: id,
+                found: None,
+            },
+        ] {
+            assert!(error.is_object_not_found(), "{error}");
+            assert!(!error.is_not_permitted() && !error.is_server_gone());
+        }
+        for error in [os(-10844), objc(-10844)] {
+            assert!(error.is_not_permitted(), "{error}");
+            assert!(!error.is_object_not_found() && !error.is_server_gone());
+        }
+        for error in [os(-304), objc(-304)] {
+            assert!(error.is_server_gone(), "{error}");
+            assert!(!error.is_object_not_found() && !error.is_not_permitted());
+        }
+        for error in [os(-303), os(-10843), Error::EndpointGone] {
+            assert!(!error.is_object_not_found(), "{error}");
+            assert!(!error.is_not_permitted() && !error.is_server_gone());
+        }
+    }
+
+    /// A failed call names itself; a failure no call made names none.
+    #[test]
+    fn operation_is_the_call_that_failed() {
+        let op = Operation::MIDISendEventList;
+        assert_eq!(Error::check(op, -1).unwrap_err().operation(), Some(op));
+        assert_eq!(Error::NoObject(op).operation(), Some(op));
+        assert_eq!(
+            objc(-1).operation(),
+            Some(Operation::MIDIUMPMutableEndpointSetEnabled)
+        );
+        assert_eq!(Error::EndpointGone.operation(), None);
+        assert_eq!(op.name(), "MIDISendEventList");
+        assert_eq!(Operation::MachTimebaseInfo.name(), "mach_timebase_info");
+        assert_eq!(op.to_string(), op.name());
     }
 
     #[test]

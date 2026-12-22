@@ -407,12 +407,11 @@ mod coremidi {
         on_ump: &mut dyn FnMut(HostTime, Ump),
     ) -> bool {
         let time = HostTime::new(timestamp);
-        let mut used = 0;
-        for ump in split_stream(words) {
-            used += ump.words().len();
+        let mut umps = split_stream(words);
+        for ump in umps.by_ref() {
             on_ump(time, ump);
         }
-        used == words.len()
+        umps.remainder().is_empty()
     }
 
     /// Hands each packet of `list` to `on_packet` as its timestamp and words.

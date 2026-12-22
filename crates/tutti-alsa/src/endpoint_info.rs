@@ -216,7 +216,7 @@ impl BlockFields {
     pub(crate) fn of(number: Number, block: &Block) -> Self {
         Self {
             id: u32::from(number.get()),
-            active: block.active(),
+            active: block.is_active(),
             flags: match block.midi1() {
                 None => 0,
                 Some(Midi1Bandwidth::Unrestricted) => BLOCK_IS_MIDI1,

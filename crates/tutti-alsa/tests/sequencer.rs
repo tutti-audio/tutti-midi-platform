@@ -16,18 +16,18 @@ use std::time::Duration;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use tutti_alsa::{
-    Address, Client, ClientId, EndpointInfo, Event, FunctionBlockInfo, LegacyEvent, Notification,
-    PortCaps, PortId, PortInfo, PortType, Queue, UmpVersion,
+    Address, Client, ClientId, Event, LegacyEvent, Notification, PortCaps, PortId, PortInfo,
+    PortType, Queue, UmpVersion,
 };
 use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
 use tutti_midi1::control_change::ControllerNumber;
 use tutti_midi1::system::{self, Common, QuarterFrame, RealTime};
 use tutti_midi1::{MidiChannel, U7, U14};
-use tutti_ump::discovery::Protocols;
-use tutti_ump::function_block::{Count, Direction, GroupsSpanned, Info, Number, UserInterfaceHint};
-use tutti_ump::reserved::MaybeReserved;
-use tutti_ump::stream::{self, Protocol};
-use tutti_ump::sysex8::MaxStreams;
+use tutti_ump::discovery::{Capabilities, Endpoint, Protocols};
+use tutti_ump::function_block::{
+    Builder, Direction, GroupRange, GroupsSpanned, MidiCiVersion, UserInterfaceHint,
+};
+use tutti_ump::stream::{EndpointName, FunctionBlockName, Protocol};
 use tutti_ump::{Group, Ump};
 
 /// A bound that only guards a hang: the kernel delivers a direct event before the send returns.
@@ -486,35 +486,19 @@ fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
 }
 
 /// An Endpoint of one bidirectional block over Groups 1 and 2, speaking MIDI 2.0.
-fn endpoint(name: &str) -> EndpointInfo {
-    EndpointInfo {
-        protocol: MaybeReserved::Value(Protocol::Midi2),
-        info: stream::EndpointInfo {
-            version: stream::UmpVersion { major: 1, minor: 1 },
-            static_function_blocks: true,
-            number_of_function_blocks: MaybeReserved::Value(Count::new(1).unwrap()),
-            protocols: Some(Protocols::Both),
-            rx_jr: false,
-            tx_jr: false,
-        },
-        name: Some(name.to_owned()),
-        device: None,
-        instance: None,
-        blocks: vec![FunctionBlockInfo {
-            info: Info {
-                active: true,
-                number: MaybeReserved::Value(Number::new(0).unwrap()),
-                direction: MaybeReserved::Value(Direction::Bidirectional),
-                user_interface_hint: UserInterfaceHint::Both,
-                midi1: None,
-                first_group: MaybeReserved::Value(Group::new(0).unwrap()),
-                groups_spanned: MaybeReserved::Value(GroupsSpanned::new(2).unwrap()),
-                midi_ci_version: None,
-                max_sysex8_streams: MaxStreams::new(0),
-            },
-            name: Some("block".to_owned()),
-        }],
-    }
+fn endpoint(name: &str) -> Endpoint {
+    let groups = GroupRange::new(Group::new(0).unwrap(), GroupsSpanned::new(2).unwrap()).unwrap();
+    Endpoint::builder(Capabilities::new(Protocols::Both), Protocol::Midi2)
+        .name(EndpointName::new(name).unwrap())
+        .static_function_blocks()
+        .block(
+            Builder::new(Direction::Bidirectional, groups)
+                .user_interface_hint(UserInterfaceHint::Both)
+                .midi_ci(MidiCiVersion::new(2).unwrap())
+                .name(FunctionBlockName::new("block").unwrap()),
+        )
+        .build()
+        .expect("an Endpoint")
 }
 
 /// alsa-lib's `snd_seq_create_ump_endpoint` makes the Endpoint port (port 0, `UMP_ENDPOINT`)
@@ -528,11 +512,11 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
         Client::open(&format!("tutti-alsa-device-{tag}"), UmpVersion::Midi2).expect("device");
     let name = format!("tutti-alsa-endpoint-{tag}");
     let description = endpoint(&name);
-    device
-        .create_ump_endpoint(&description, GroupsSpanned::new(2).unwrap())
+    let port = device
+        .create_ump_endpoint(&description)
         .expect("an Endpoint");
     let busy = device
-        .create_ump_endpoint(&description, GroupsSpanned::new(2).unwrap())
+        .create_ump_endpoint(&description)
         .expect_err("a second Endpoint");
     assert!(busy.busy(), "{busy}");
     assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
@@ -546,6 +530,16 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
             .collect::<Vec<_>>(),
         [0, 1, 2],
         "the Endpoint port, then Group 1 and Group 2"
+    );
+    assert_eq!(ports[0].address, Address::new(device.id(), port));
+    let record = sender
+        .endpoint_info(device.id())
+        .expect("a query")
+        .expect("the record");
+    assert_eq!(record.info, description.endpoint_info());
+    assert_eq!(
+        record.blocks,
+        description.function_block_infos().collect::<Vec<_>>()
     );
     assert_eq!(client_name_of(&sender, device.id()), Some(name));
     assert_ne!(ports[0].caps.bits() & PortCaps::UMP_ENDPOINT.bits(), 0);

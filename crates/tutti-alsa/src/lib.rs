@@ -33,7 +33,7 @@
 //!   announce port, or another sequencer event. `Client::send_to_subscribers` and
 //!   `Client::send_to_subscribers_at` send a UMP message.
 //! - `Queue` is the queue a timestamping port reads its timestamps from.
-//! - `EndpointInfo` and `FunctionBlockInfo` are what the sequencer records of a client's UMP
+//! - `EndpointInfo` is what the sequencer records of a client's UMP
 //!   Endpoint, as `tutti_ump` values.
 //! - `Error` names the alsa-lib call that failed (`Operation`) and its code.
 //!
@@ -102,7 +102,7 @@ mod ump_endpoint;
 
 pub use client::{Client, ClientId, MAX_CLIENT_NAME, UmpVersion};
 pub use clock::Queue;
-pub use endpoint_info::{EndpointInfo, FunctionBlockInfo};
+pub use endpoint_info::EndpointInfo;
 pub use error::{Error, Operation};
 pub use input::Event;
 pub use legacy::LegacyEvent;
@@ -133,6 +133,5 @@ mod tests {
         send_sync::<ClientInfo>();
         send_sync::<PortInfo>();
         send_sync::<EndpointInfo>();
-        send_sync::<FunctionBlockInfo>();
     }
 }

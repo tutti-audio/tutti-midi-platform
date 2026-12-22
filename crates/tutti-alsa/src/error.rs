@@ -226,19 +226,6 @@ pub enum Error {
         /// The longest name, in bytes.
         max: usize,
     },
-    /// A Function Block number the sequencer does not have: blocks are 0 to 31.
-    #[error("Function Block {id} is not a block number (0 to 31)")]
-    BlockId {
-        /// The number given.
-        id: u32,
-    },
-    /// A value the spec reserves, which the sequencer's record has no way to
-    /// hold.
-    #[error("a reserved {what} cannot be recorded")]
-    Reserved {
-        /// Which field (`"protocol"`, `"MIDI 1.0 port"`).
-        what: &'static str,
-    },
     /// A number the sequencer's record holds that is too large for the field of the spec it
     /// is read into: the OS's fault, never saturated to another number.
     #[error("ALSA reports {what} {value}, which the spec's field cannot hold")]

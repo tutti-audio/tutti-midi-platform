@@ -13,7 +13,8 @@ use tutti_midi1::sysex::ManufacturerId;
 use tutti_midi1::{U7, U14};
 use tutti_rt_main_thread::MainThreadMarker;
 use tutti_ump::function_block::{
-    Count, Direction, GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
+    Count, Direction, FunctionBlockInfo, GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion,
+    UserInterfaceHint,
 };
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{ProductInstanceId, Protocol};
@@ -70,11 +71,7 @@ fn client() -> Client {
 /// (-10844), which it gives for a few milliseconds while other processes create
 /// endpoints and posts no event to wait on. Any other error is returned at once.
 fn not_permitted_wait<T>(call: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
-    attempts(
-        Duration::from_secs(2),
-        |error: &Error| error.raw_os_error() == Some(-10844),
-        call,
-    )
+    attempts(Duration::from_secs(2), Error::is_not_permitted, call)
 }
 
 /// The steps of an endpoint's creation, composed here by the test, which repeats each
@@ -84,11 +81,11 @@ fn not_permitted_wait<T>(call: impl FnMut() -> Result<T, Error>) -> Result<T, Er
 fn create_with(
     name: &str,
     instance: &ProductInstanceId,
-    blocks: &[(Info, Option<&str>)],
+    blocks: &[FunctionBlockInfo],
     is_static: bool,
     on_ump: impl FnMut(Message) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
-    let retry = |error: &Error| error.raw_os_error() == Some(-10844);
+    let retry = Error::is_not_permitted;
     let endpoint = VirtualEndpoint::builder(main_thread(), client(), name, &identity())
         .protocol(Protocol::Midi2)
         .instance(instance)
@@ -104,10 +101,17 @@ fn create_with(
 fn create(
     name: &str,
     instance: &ProductInstanceId,
-    blocks: &[(Info, Option<&str>)],
+    blocks: &[FunctionBlockInfo],
     on_ump: impl FnMut(Message) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
     create_with(name, instance, blocks, true, on_ump)
+}
+
+fn named(info: Info, name: &str) -> FunctionBlockInfo {
+    FunctionBlockInfo {
+        info,
+        name: Some(name.to_owned()),
+    }
 }
 
 fn main_thread() -> MainThreadMarker {
@@ -171,7 +175,7 @@ fn endpoint_unannounced(
     let (endpoint, blocks) = create(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&id),
-        &[(keys(), Some(KEYS)), (port(), Some(PORT))],
+        &[named(keys(), KEYS), named(port(), PORT)],
         on_ump,
     )
     .expect("macOS 15 creates the endpoint");
@@ -304,7 +308,10 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
     let refused = create(
         "tutti-core-midi-test-ci",
         &instance("tutti-core-midi-test-ci"),
-        &[(ci, None)],
+        &[FunctionBlockInfo {
+            info: ci,
+            name: None,
+        }],
         |_| {},
     );
     assert_eq!(
@@ -748,7 +755,7 @@ pub(crate) fn a_changed_non_static_block_reads_back_what_was_written() {
     let (endpoint, blocks) = create_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&crate::support::unique_name("tutti-core-midi")),
-        &[(keys(), Some(KEYS)), (port(), Some(PORT))],
+        &[named(keys(), KEYS), named(port(), PORT)],
         false,
         |_| {},
     )
@@ -813,7 +820,7 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
     let (endpoint, blocks) = create_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&crate::support::unique_name("tutti-core-midi")),
-        &[(keys(), Some(KEYS))],
+        &[named(keys(), KEYS)],
         false,
         |_| {},
     )

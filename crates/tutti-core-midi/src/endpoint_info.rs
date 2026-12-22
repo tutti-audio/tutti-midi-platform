@@ -97,27 +97,13 @@ mod coremidi {
         MIDI2DeviceInfo, MIDIUMPEndpoint, MIDIUMPEndpointManager, MIDIUMPFunctionBlock,
         MIDIUMPProtocolOptions,
     };
+    use tutti_midi1::U14;
     use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
     use tutti_midi1::sysex::ManufacturerId;
-    use tutti_midi1::{U7, U14};
     use tutti_ump::discovery::Protocols;
-    use tutti_ump::function_block::{Count, Info};
+    use tutti_ump::function_block::{Count, FunctionBlockInfo};
     use tutti_ump::reserved::MaybeReserved;
     use tutti_ump::stream::{ProductInstanceId, Protocol};
-
-    /// One Function Block as CoreMIDI reports it (`MIDIUMPFunctionBlock`): what a
-    /// Function Block Info Notification (M2-104 §7.1.8) and a Function Block Name
-    /// Notification carry.
-    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-    pub struct FunctionBlockInfo {
-        /// What the block says of itself, as a Function Block Info Notification
-        /// carries it. A value CoreMIDI reports that the spec does not define is the
-        /// field's reserved raw. `MIDIUMPFunctionBlock` has no MIDI-CI version, so
-        /// that is `0` (none).
-        pub info: Info,
-        /// `name`, when it is not empty.
-        pub name: Option<String>,
-    }
 
     /// One UMP Endpoint as CoreMIDI reports it (`MIDIUMPEndpoint`): what an Endpoint
     /// Info Notification (M2-104), a Device Identity Notification (§7.1.3), an
@@ -255,14 +241,6 @@ mod coremidi {
     /// The Device Identity `info` holds, or `None` when a byte is not 7 bits or the
     /// manufacturer bytes are no id.
     fn identity_of(info: &MIDI2DeviceInfo) -> Option<IdentityReply> {
-        let bytes = |raw: [u8; 4]| -> Option<[U7; 4]> {
-            Some([
-                U7::new(raw[0])?,
-                U7::new(raw[1])?,
-                U7::new(raw[2])?,
-                U7::new(raw[3])?,
-            ])
-        };
         // SAFETY: plain getters on a live device info object.
         let (manufacturer, family, model, revision) = unsafe {
             (
@@ -277,7 +255,7 @@ mod coremidi {
             manufacturer: ManufacturerId::new([a, b, c])?,
             family_code: U14::new(family)?,
             family_member_code: U14::new(model)?,
-            software_revision_level: SoftwareRevisionLevel::from(bytes(revision)?),
+            software_revision_level: SoftwareRevisionLevel::from_bytes(revision)?,
         })
     }
 

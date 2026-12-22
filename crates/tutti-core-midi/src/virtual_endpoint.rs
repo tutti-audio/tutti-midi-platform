@@ -1,7 +1,9 @@
 //! The endpoints a process creates: a virtual source, a virtual destination, and a
 //! virtual UMP Endpoint that declares Function Blocks.
 
-use tutti_ump::function_block::{Direction, Info, Midi1Bandwidth, UserInterfaceHint};
+use tutti_ump::function_block::{
+    Direction, FunctionBlockInfo, Info, Midi1Bandwidth, UserInterfaceHint,
+};
 use tutti_ump::reserved::MaybeReserved;
 
 use crate::error::{BlockField, BlockRefusal};
@@ -55,15 +57,15 @@ pub(crate) struct PlatformBlock {
 ///
 /// [`BlockRefusal`] for the first block (in number order) CoreMIDI cannot carry.
 pub(crate) fn platform_blocks(
-    blocks: &[(Info, Option<&str>)],
+    blocks: &[FunctionBlockInfo],
 ) -> Result<Vec<PlatformBlock>, BlockRefusal> {
     let mut numbered = Vec::with_capacity(blocks.len());
-    for (info, name) in blocks {
+    for FunctionBlockInfo { info, name } in blocks {
         let id = info
             .number
             .value()
             .ok_or(BlockRefusal::Reserved(BlockField::Id))?;
-        numbered.push((id.get(), info, *name));
+        numbered.push((id.get(), info, name.as_deref()));
     }
     numbered.sort_by_key(|(id, ..)| *id);
     numbered
@@ -158,8 +160,18 @@ mod blocks_tests {
         OsFunctionBlock::base(id)
     }
 
-    fn info(block: OsFunctionBlock) -> Info {
-        block.info()
+    fn named(block: OsFunctionBlock, name: &str) -> FunctionBlockInfo {
+        FunctionBlockInfo {
+            info: block.info(),
+            name: Some(name.to_owned()),
+        }
+    }
+
+    fn nameless(block: OsFunctionBlock) -> FunctionBlockInfo {
+        FunctionBlockInfo {
+            info: block.info(),
+            name: None,
+        }
     }
 
     /// M2-104 §7.1.8: the direction field's values `0b01`, `0b10` and `0b11` are
@@ -168,13 +180,10 @@ mod blocks_tests {
     #[test]
     fn a_blocks_fields_become_the_platform_numbers_of_the_same_spec_values() {
         for (direction, platform) in [(1, 1), (2, 2), (3, 3)] {
-            let blocks = platform_blocks(&[(
-                info(OsFunctionBlock {
-                    direction,
-                    ..os_block(0)
-                }),
-                None,
-            )])
+            let blocks = platform_blocks(&[nameless(OsFunctionBlock {
+                direction,
+                ..os_block(0)
+            })])
             .unwrap();
             assert_eq!(blocks[0].direction, platform);
         }
@@ -188,7 +197,7 @@ mod blocks_tests {
             max_sysex8_streams: MaxStreams::new(7),
             ..os_block(0)
         };
-        let blocks = platform_blocks(&[(info(block), Some("Keys"))]).unwrap();
+        let blocks = platform_blocks(&[named(block, "Keys")]).unwrap();
         assert_eq!(
             blocks,
             [PlatformBlock {
@@ -215,25 +224,19 @@ mod blocks_tests {
             UserInterfaceHint::Both,
         ]
         .map(|ui_hint| {
-            platform_blocks(&[(
-                info(OsFunctionBlock {
-                    ui_hint,
-                    ..os_block(0)
-                }),
-                None,
-            )])
+            platform_blocks(&[nameless(OsFunctionBlock {
+                ui_hint,
+                ..os_block(0)
+            })])
             .unwrap()[0]
                 .ui_hint
         });
         assert_eq!(hints, [0, 1, 2, 3]);
         let ports = [0, 1, 2].map(|midi1| {
-            platform_blocks(&[(
-                info(OsFunctionBlock {
-                    midi1,
-                    ..os_block(0)
-                }),
-                None,
-            )])
+            platform_blocks(&[nameless(OsFunctionBlock {
+                midi1,
+                ..os_block(0)
+            })])
             .unwrap()[0]
                 .midi1
         });
@@ -244,11 +247,8 @@ mod blocks_tests {
     /// number order, which is the number CoreMIDI will give each.
     #[test]
     fn blocks_are_ordered_by_their_number() {
-        let blocks = platform_blocks(&[
-            (info(os_block(1)), Some("second")),
-            (info(os_block(0)), Some("first")),
-        ])
-        .unwrap();
+        let blocks =
+            platform_blocks(&[named(os_block(1), "second"), named(os_block(0), "first")]).unwrap();
         let names: Vec<&str> = blocks.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["first", "second"]);
     }
@@ -258,11 +258,11 @@ mod blocks_tests {
     #[test]
     fn a_gap_in_the_block_numbers_is_refused_by_name() {
         assert_eq!(
-            platform_blocks(&[(info(os_block(0)), None), (info(os_block(2)), None)]),
+            platform_blocks(&[nameless(os_block(0)), nameless(os_block(2))]),
             Err(BlockRefusal::IdIsNotPosition { id: 2, position: 1 })
         );
         assert_eq!(
-            platform_blocks(&[(info(os_block(3)), None)]),
+            platform_blocks(&[nameless(os_block(3))]),
             Err(BlockRefusal::IdIsNotPosition { id: 3, position: 0 })
         );
     }
@@ -276,7 +276,7 @@ mod blocks_tests {
             ..os_block(0)
         };
         assert_eq!(
-            platform_blocks(&[(info(block), None)]),
+            platform_blocks(&[nameless(block)]),
             Err(BlockRefusal::MidiCiVersion {
                 id: 0,
                 version: MaybeReserved::Value(
@@ -293,9 +293,9 @@ mod blocks_tests {
             max_sysex8_streams: MaxStreams::new(n),
             ..os_block(0)
         };
-        assert!(platform_blocks(&[(info(streams(127)), None)]).is_ok());
+        assert!(platform_blocks(&[nameless(streams(127))]).is_ok());
         assert_eq!(
-            platform_blocks(&[(info(streams(128)), None)]),
+            platform_blocks(&[nameless(streams(128))]),
             Err(BlockRefusal::Sysex8Streams {
                 id: 0,
                 streams: 128
@@ -308,23 +308,17 @@ mod blocks_tests {
     #[test]
     fn a_reserved_direction_or_midi1_status_is_refused() {
         assert_eq!(
-            platform_blocks(&[(
-                info(OsFunctionBlock {
-                    direction: 0,
-                    ..os_block(0)
-                }),
-                None
-            )]),
+            platform_blocks(&[nameless(OsFunctionBlock {
+                direction: 0,
+                ..os_block(0)
+            })]),
             Err(BlockRefusal::Reserved(BlockField::Direction))
         );
         assert_eq!(
-            platform_blocks(&[(
-                info(OsFunctionBlock {
-                    midi1: 3,
-                    ..os_block(0)
-                }),
-                None
-            )]),
+            platform_blocks(&[nameless(OsFunctionBlock {
+                midi1: 3,
+                ..os_block(0)
+            })]),
             Err(BlockRefusal::Reserved(BlockField::Midi1))
         );
     }
@@ -393,7 +387,7 @@ mod coremidi {
     use super::*;
     use crate::client::Client;
     use crate::clock::HostTime;
-    use crate::endpoint_info::{FunctionBlockInfo, protocol_id};
+    use crate::endpoint_info::protocol_id;
     use crate::error::{Error, Operation, catch};
     use crate::input::{Counts, Message, Receiver};
     use crate::ports::{Destination, Endpoint, Source};
@@ -414,7 +408,7 @@ mod coremidi {
     use tutti_midi1::device_inquiry::IdentityReply;
     use tutti_rt_lock::RwLock;
     use tutti_rt_main_thread::MainThreadMarker;
-    use tutti_ump::function_block::{Info, Number};
+    use tutti_ump::function_block::Number;
     use tutti_ump::stream::{ProductInstanceId, Protocol};
     use tutti_ump::{Group, Ump};
     use tutti_units::Losses;
@@ -674,7 +668,7 @@ mod coremidi {
         /// spec cannot hold.
         pub fn register_function_blocks(
             &self,
-            blocks: &[(Info, Option<&str>)],
+            blocks: &[FunctionBlockInfo],
             is_static: bool,
         ) -> Result<Vec<FunctionBlock>, Error> {
             let blocks = platform_blocks(blocks)?;

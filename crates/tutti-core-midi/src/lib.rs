@@ -56,7 +56,7 @@
 //! - `VirtualEndpoint` is a UMP Endpoint the process makes, with Function Blocks
 //!   (`FunctionBlock`) and an `UmpSender`.
 //! - `endpoints` lists the UMP Endpoints and Function Blocks CoreMIDI reports, as
-//!   `EndpointInfo` and `FunctionBlockInfo`.
+//!   `EndpointInfo` and `tutti-ump`'s `FunctionBlockInfo`.
 //! - `Error` names the CoreMIDI function that failed (`Operation`) and its status.
 //!
 //! # Examples
@@ -152,7 +152,7 @@ pub use client::Client;
 #[cfg(target_os = "macos")]
 pub use clock::{HostTime, Timebase};
 #[cfg(target_os = "macos")]
-pub use endpoint_info::{EndpointInfo, FunctionBlockInfo, endpoints};
+pub use endpoint_info::{EndpointInfo, endpoints};
 #[cfg(target_os = "macos")]
 pub use error::{BlockField, BlockRefusal, Error, Operation};
 #[cfg(target_os = "macos")]
@@ -204,7 +204,6 @@ mod tests {
         send_sync::<Timebase>();
         send_sync::<Message>();
         send_sync::<EndpointInfo>();
-        send_sync::<FunctionBlockInfo>();
         send_sync::<Notification>();
         send_sync::<ObjectType>();
         send_sync::<Operation>();

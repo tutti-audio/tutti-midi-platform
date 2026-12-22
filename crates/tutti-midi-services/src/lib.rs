@@ -32,7 +32,7 @@
 //!   is running.
 //! - `endpoints` lists the endpoints the service reports that match
 //!   `MidiEndpointDeviceInformationFilters`, and `endpoint` looks one up by its id, as
-//!   `Endpoint`s with what each declares (`EndpointInfo` and `FunctionBlockInfo`).
+//!   `Endpoint`s with what each declares (`EndpointInfo`).
 //! - `Session` is the app's session with the service. `Session::connect` opens a
 //!   `Connection` to an endpoint, which sends and receives UMP.
 //! - `EndpointDeviceMonitor` reports the endpoints added, removed and updated as
@@ -138,8 +138,7 @@ pub use client::{ConnectionBuilder, Session, ensure_service_available};
 pub use clock::TimestampFrequency;
 #[cfg(windows)]
 pub use endpoint_info::{
-    EndpointInfo, FunctionBlockInfo, GroupTerminalBlock, GroupTerminalBlockDirection,
-    GroupTerminalBlockProtocol,
+    EndpointInfo, GroupTerminalBlock, GroupTerminalBlockDirection, GroupTerminalBlockProtocol,
 };
 #[cfg(windows)]
 pub use error::{Error, Operation};
@@ -167,7 +166,6 @@ mod tests {
         send_sync::<EndpointDeviceMonitor>();
         send_sync::<Endpoint>();
         send_sync::<EndpointInfo>();
-        send_sync::<FunctionBlockInfo>();
         send_sync::<GroupTerminalBlock>();
         send_sync::<Notification>();
         send_sync::<Message>();

@@ -7,25 +7,14 @@
 use tutti_ump::Group;
 use tutti_ump::discovery::Protocols;
 use tutti_ump::function_block::{
-    GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
+    FunctionBlockInfo, GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
 };
+use tutti_ump::midi1::U14;
 use tutti_ump::midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_ump::midi1::sysex::ManufacturerId;
-use tutti_ump::midi1::{U7, U14};
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{self, ProductInstanceId, Protocol, UmpVersion};
 use tutti_ump::sysex8::MaxStreams;
-
-/// One Function Block an endpoint declares, as its Function Block Info Notification
-/// (M2-104 §7.1.8) reports it: its fields and its name.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FunctionBlockInfo {
-    /// The block's fields, its number included.
-    pub info: Info,
-    /// Its name, or `None` when the name is blank: the block has none, or its name has not
-    /// been received yet (the endpoint's `discovery_complete` tells which, once it is true).
-    pub name: Option<String>,
-}
 
 /// Which way a Group Terminal Block's messages go, from the block's point of view
 /// (`MidiGroupTerminalBlockDirection`).
@@ -281,22 +270,18 @@ pub(crate) fn device_identity(identity: &PlatformDeviceIdentity) -> Option<Ident
     let manufacturer =
         ManufacturerId::new(identity.system_exclusive_id.as_slice().try_into().ok()?)?;
     let pair = U14::from_le_bytes;
-    let revision: [u8; 4] = identity
-        .software_revision_level
-        .as_slice()
-        .try_into()
-        .ok()?;
-    let revision = [
-        U7::new(revision[0])?,
-        U7::new(revision[1])?,
-        U7::new(revision[2])?,
-        U7::new(revision[3])?,
-    ];
+    let revision = SoftwareRevisionLevel::from_bytes(
+        identity
+            .software_revision_level
+            .as_slice()
+            .try_into()
+            .ok()?,
+    )?;
     Some(IdentityReply {
         manufacturer,
         family_code: pair(identity.family)?,
         family_member_code: pair(identity.model_number)?,
-        software_revision_level: SoftwareRevisionLevel::from(revision),
+        software_revision_level: revision,
     })
 }
 
@@ -337,6 +322,7 @@ pub(crate) fn group_terminal_block(block: &PlatformGroupTerminalBlock) -> GroupT
 mod tests {
     use super::*;
     use tutti_ump::function_block::{Count, Direction, Midi1Bandwidth};
+    use tutti_ump::midi1::U7;
 
     /// `MidiFunctionBlockDirection` as the service numbers it: M2-104's direction field, `0b01`
     /// input, `0b10` output, `0b11` bidirectional.

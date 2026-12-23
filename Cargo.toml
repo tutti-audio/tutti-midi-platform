@@ -37,14 +37,14 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 # The MIDI specification crates and the runtime crates, pinned by revision of their repositories until they are on crates.io.
-tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "a3bbcf20f23f8afecbf3d64cc7ad4acf89e4bb30", version = "0.1.0", default-features = false }
-tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "a3bbcf20f23f8afecbf3d64cc7ad4acf89e4bb30", version = "0.1.0", default-features = false }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "41001229ca72a71bf5060c89449dc1e9a481a670", version = "0.1.0", default-features = false }
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "41001229ca72a71bf5060c89449dc1e9a481a670" }
-tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "0bde3432ed50c4e8a1c642869ee8d70e06d29d00", version = "0.1.0" }
-tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt", rev = "0bde3432ed50c4e8a1c642869ee8d70e06d29d00", version = "0.1.0" }
-tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "0bde3432ed50c4e8a1c642869ee8d70e06d29d00", version = "0.1.0" }
-tutti-rt-main-thread = { git = "https://github.com/tutti-audio/tutti-rt", rev = "0bde3432ed50c4e8a1c642869ee8d70e06d29d00", version = "0.1.0" }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "6e152a2b3cec25e49c3bb7db2c18d7a4522b264a", version = "0.1.0", default-features = false }
+tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "6e152a2b3cec25e49c3bb7db2c18d7a4522b264a", version = "0.1.0", default-features = false }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "8e0c46f0f8d3b17a410f5df9c6326a1d5716e0ed", version = "0.1.0", default-features = false }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "8e0c46f0f8d3b17a410f5df9c6326a1d5716e0ed" }
+tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "a57769d81d810e9dcd88ff5b24ad6bb658abfd42", version = "0.1.0" }
+tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt", rev = "a57769d81d810e9dcd88ff5b24ad6bb658abfd42", version = "0.1.0" }
+tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "a57769d81d810e9dcd88ff5b24ad6bb658abfd42", version = "0.1.0" }
+tutti-rt-main-thread = { git = "https://github.com/tutti-audio/tutti-rt", rev = "a57769d81d810e9dcd88ff5b24ad6bb658abfd42", version = "0.1.0" }
 thiserror = { version = "2", default-features = false }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
 # CoreMIDI's C API and the objc2 bindings that reach the UMP endpoint classes.

@@ -1,4 +1,4 @@
-//! The split of a run of messages into the calls that carry them.
+//! The split of a series of messages into the calls that carry them.
 
 use core::ops::Range;
 

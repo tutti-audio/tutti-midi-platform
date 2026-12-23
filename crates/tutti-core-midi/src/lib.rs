@@ -101,6 +101,11 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![warn(unsafe_op_in_unsafe_fn)]
 
+// The README's example compiles where the crate has its API.
+#[cfg(all(doctest, target_os = "macos"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;

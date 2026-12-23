@@ -71,7 +71,7 @@ jobs:
       - run: cargo clippy -p tutti-core-midi --all-targets --all-features --locked
       # An app keeps its Core MIDI client for as long as it runs, and the MIDI server stays up while
       # a client does: it exits about six seconds after its last client and a process that connects
-      # as it exits gets -304. The example holds a client for the whole test run, as an app does.
+      # as it exits gets -304. The example holds a client while the tests run, as an app does.
       - name: nextest, with a Core MIDI client alive
         run: |
           cargo build -p tutti-core-midi --example client --all-features --locked
@@ -98,10 +98,11 @@ jobs:
       - run: cargo nextest run -p tutti-winmm -p tutti-midi-services --locked
       - run: cargo test -p tutti-winmm -p tutti-midi-services --doc --locked
 
-  # The suites that need the Windows MIDI Services service (`services-tests`) and the built-in GS
-  # synth (`synth-tests`) do not run here: a hosted runner is Windows Server, which has neither the
-  # service (`midisrv` ships with Windows 11 only; its transports installer refuses Server) nor the
-  # synth. They run on a Windows 11 machine (README, "Testing"); the `windows` job above runs the rest.
+  # The suites that need the Windows MIDI Services service (`services-tests`), the built-in GS
+  # synth (`synth-tests`) and a loopback pair of the service (`loopback-tests`) do not run here:
+  # a hosted runner is Windows Server, which has neither the service (`midisrv` ships with
+  # Windows 11 only; its transports installer refuses Server) nor the synth. They run on a
+  # Windows 11 machine (README, "Testing"); the `windows` job above runs the rest.
 
   # The registry in tutti-winmm's `lifetime.rs` is compiled on every target, and its loom
   # model checks every interleaving of an OS callback with the teardown.

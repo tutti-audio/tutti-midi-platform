@@ -42,7 +42,7 @@
 //! Listing the clients, then reading what a port receives:
 //!
 //! ```no_run
-//! use tutti_alsa::{Client, Event, PortCaps, PortType, MidiVersion};
+//! use tutti_alsa::{Client, Event, MidiVersion, PortCaps, PortType};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::open("example", MidiVersion::Midi2)?;
@@ -110,6 +110,11 @@ pub use notification::Notification;
 pub use ports::{
     Address, ClientInfo, Clients, PortCaps, PortId, PortInfo, PortType, Ports, TryFromU64Error,
 };
+
+// The README's example compiles where the crate has its API.
+#[cfg(all(doctest, alsa_ump))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 #[cfg(test)]
 mod tests {

@@ -85,6 +85,9 @@
 //!
 //! - `synth-tests`: the test suite that opens the GS Wavetable Synth, which needs an audio
 //!   endpoint. Off by default.
+//! - `loopback-tests`: the test suite that creates a Windows MIDI Services loopback pair with
+//!   the service's `midi` tool and opens it through winmm. It needs the service running. Off
+//!   by default.
 //!
 //! [`midiInStart`]: https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-midiinstart
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it
@@ -120,6 +123,11 @@ pub use input::{Event, Input, InputPort};
 pub use output::{Output, OutputPort};
 #[cfg(windows)]
 pub use ports::{Caps, Direction, Port, Support, Technology, ports};
+
+// The README's example compiles where the crate has its API.
+#[cfg(all(doctest, windows))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 #[cfg(all(test, windows))]
 mod tests {

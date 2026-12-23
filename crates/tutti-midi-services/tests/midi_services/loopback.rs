@@ -67,7 +67,7 @@ fn ahead(pair: &Pair, by: Duration) -> u64 {
         .expect("a time on the service's clock")
 }
 
-/// One message of each length a UMP has, then a run that differs in every word.
+/// One message of each length a UMP has, then a series that differs in every word.
 fn messages() -> Vec<Ump> {
     let mut messages = vec![
         // A System Real Time Timing Clock: 32 bits.
@@ -131,7 +131,7 @@ fn a_timestamp_is_no_earlier_than_the_send(send_to: Loopback) {
 }
 
 /// **Every word sent on loopback A arrives at B unchanged and in order**, a message of each
-/// length and a run of messages that differ in every word.
+/// length and a series of messages that differ in every word.
 #[test]
 fn every_word_sent_to_a_arrives_at_b_unchanged_and_in_order() {
     every_word_arrives_unchanged_and_in_order(Loopback::A);

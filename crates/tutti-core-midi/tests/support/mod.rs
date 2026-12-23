@@ -52,7 +52,7 @@ pub fn attempts<T, E>(
     }
 }
 
-/// `<prefix>_<pid>_<n>`: unique across the processes a test run starts (the
+/// `<prefix>_<pid>_<n>`: unique across the processes the tests start (the
 /// process id) and across the calls of one process (a counter), for a name the OS
 /// shares, such as a MIDI endpoint.
 pub fn unique_name(prefix: &str) -> String {

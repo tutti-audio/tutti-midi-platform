@@ -31,14 +31,14 @@ The crates use the specification crates of [tutti-midi-spec](https://github.com/
 
 ## Testing
 
-CI runs every suite that a hosted runner can run: Linux, macOS (the CoreMIDI suites beside a client kept alive for the run)
-and Windows (everything in `tutti-winmm` and `tutti-midi-services` that needs no MIDI service). Three suites need a machine
+CI runs every suite that a hosted runner can run: Linux, macOS (the CoreMIDI suites beside a client kept alive while they run)
+and Windows (everything in `tutti-winmm` and `tutti-midi-services` that needs no MIDI service). Four suites need a machine
 a hosted runner is not.
 
 The ALSA `sequencer` suite (`tutti-alsa`'s `tests/sequencer.rs`) sends through the kernel's sequencer, and a hosted Linux
 runner has no `snd-seq` module, so CI lints it and does not run it. Run it locally, on Linux with `snd-seq` loaded
 (`sudo modprobe snd-seq`), `/dev/snd/seq` open to your user, and kernel 6.5 or newer with `snd-ump` for the UMP client,
-before changing `tutti-alsa`; the feature `sequencer-tests` builds it, and a run of the whole
+before changing `tutti-alsa`; the feature `sequencer-tests` builds it, and testing the whole
 workspace with every feature includes it:
 
 ```text
@@ -46,16 +46,17 @@ cargo nextest run -p tutti-alsa --features sequencer-tests
 cargo nextest run --workspace --all-features --locked
 ```
 
-Two Windows suites need a Windows 11 machine, because a hosted runner is Windows Server, which has neither
+Three Windows suites need a Windows 11 machine, because a hosted runner is Windows Server, which has neither
 the Windows MIDI Services service nor the built-in GS synth:
 
 ```text
 cargo nextest run -p tutti-midi-services --features services-tests   # the service's diagnostic loopback endpoints
 cargo nextest run -p tutti-winmm --features synth-tests               # the Microsoft GS Wavetable Synth
+cargo nextest run -p tutti-winmm --features loopback-tests            # a loopback pair of the MIDI Services service
 ```
 
 The first needs the Windows MIDI Services SDK Runtime and Tools and its Transports installed, with the service started once
-before the run (open and close one session) rather than restarted.
+before they run (open and close one session) rather than restarted.
 
 ## Minimum Rust version
 

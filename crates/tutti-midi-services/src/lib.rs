@@ -1,5 +1,5 @@
 //! Safe bindings to Windows MIDI Services, the `Windows.Devices.Midi2` WinRT API: listing
-//! MIDI endpoints, watching them come and go, and sending and receiving UMP through a
+//! MIDI endpoints, reporting their arrivals and removals, and sending and receiving UMP through a
 //! connection.
 //!
 //! The crate is empty off Windows, except for the parts that make no OS call: the timestamp
@@ -150,6 +150,11 @@ pub use notification::{EndpointDeviceMonitor, Notification};
 pub use ports::{Endpoint, endpoint, endpoints};
 #[cfg(windows)]
 pub use sys::Windows::Devices::Midi2::Enumeration::MidiEndpointDeviceInformationFilters;
+
+// The README's example compiles where the crate has its API.
+#[cfg(all(doctest, windows))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 #[cfg(all(test, windows))]
 mod tests {

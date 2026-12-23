@@ -213,7 +213,7 @@ impl Connection {
     /// gets the same timestamp (now).
     ///
     /// The calls stop at the first one that fails. The calls before it were sent and have
-    /// reached the endpoint, so a failure can leave a run of messages partly delivered.
+    /// reached the endpoint, so a failure can leave a series of messages partly delivered.
     ///
     /// # Errors
     ///

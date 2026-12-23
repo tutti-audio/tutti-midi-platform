@@ -167,7 +167,7 @@ fn jr() -> Ump {
 
 /// Creates the endpoint of the cases, without waiting for the manager to announce it, with its Product Instance Id, the longest one (42
 /// characters, M2-104 §7.1.5). The name and the id are unique on the machine, so a
-/// case never meets an endpoint of another case or of another test run.
+/// case never meets an endpoint of another case or of tests run at another time.
 fn endpoint_unannounced(
     on_ump: impl FnMut(Message) + Send + 'static,
 ) -> (VirtualEndpoint, Vec<FunctionBlock>, String) {

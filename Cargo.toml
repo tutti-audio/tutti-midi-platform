@@ -37,8 +37,8 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 # The MIDI specification crates and the runtime crates, pinned by revision of their repositories until they are on crates.io.
-tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "b02827b744e3e7cded19acf5484d376573684a04", version = "0.1.0", default-features = false }
-tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "b02827b744e3e7cded19acf5484d376573684a04", version = "0.1.0", default-features = false }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "83cf7454228ffc6037b86bec973a0dedda5539e6", version = "0.1.0", default-features = false }
+tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "83cf7454228ffc6037b86bec973a0dedda5539e6", version = "0.1.0", default-features = false }
 tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "ed7b3013c44654273f15cc2117a8632e13598c3d", version = "0.1.0", default-features = false }
 tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "ed7b3013c44654273f15cc2117a8632e13598c3d" }
 tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "c90818439e3319179ac7bab0d792039285adb2f2", version = "0.1.0" }

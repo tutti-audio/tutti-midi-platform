@@ -26,7 +26,7 @@ use tutti_units::Losses;
 /// # A panic in the callback
 ///
 /// A panic out of the callback is contained and ends the delivery: the callback
-/// is not called again ([`panicked`](Self::panicked)).
+/// is not called again ([`has_panicked`](Self::has_panicked)).
 ///
 /// # Drop
 ///
@@ -127,8 +127,8 @@ impl VirtualDestination {
     /// Whether the callback panicked. The panic was contained, and the callback
     /// is not called again.
     #[must_use]
-    pub fn panicked(&self) -> bool {
-        self.receiver.counts().panicked()
+    pub fn has_panicked(&self) -> bool {
+        self.receiver.counts().has_panicked()
     }
 }
 

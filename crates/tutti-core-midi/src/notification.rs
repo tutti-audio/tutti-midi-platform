@@ -168,7 +168,7 @@ impl Notification {
     /// changed notices would list again for it a second time. A caller that does not
     /// handle them reads [`SetupChanged`](Self::SetupChanged) itself.
     #[must_use]
-    pub const fn changes_endpoints(&self) -> bool {
+    pub const fn is_endpoint_change(&self) -> bool {
         match self {
             Self::ObjectAdded(change) | Self::ObjectRemoved(change) => matches!(
                 change.child.object_type,
@@ -260,10 +260,10 @@ mod notification_tests {
         // An object of no named type is added with no endpoint.
         no.push(Notification::ObjectAdded(add_remove(ObjectType::Other)));
         for notification in yes {
-            assert!(notification.changes_endpoints(), "{notification:?}");
+            assert!(notification.is_endpoint_change(), "{notification:?}");
         }
         for notification in no {
-            assert!(!notification.changes_endpoints(), "{notification:?}");
+            assert!(!notification.is_endpoint_change(), "{notification:?}");
         }
     }
 

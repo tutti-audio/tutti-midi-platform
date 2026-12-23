@@ -86,7 +86,7 @@ mod coremidi {
         /// [`Error::Os`] with `mach_timebase_info`'s `kern_return_t` when it is not
         /// `KERN_SUCCESS`, and [`Error::NoObject`] when it succeeds with a denominator
         /// of 0. No ratio is assumed in their place.
-        pub fn get() -> Result<Self, Error> {
+        pub fn current() -> Result<Self, Error> {
             static BASE: OnceLock<Result<Timebase, Error>> = OnceLock::new();
             BASE.get_or_init(|| {
                 let mut info = mach_timebase_info_data_t { numer: 0, denom: 0 };
@@ -111,16 +111,16 @@ mod coremidi {
         /// `time` as a duration since the host clock's origin, rounded down to a
         /// nanosecond; `u128` so a machine's uptime times `numer` cannot overflow.
         #[must_use]
-        pub fn duration(self, time: HostTime) -> Duration {
+        pub fn to_duration(self, time: HostTime) -> Duration {
             let nanos = u128::from(time.get()) * u128::from(self.numer) / u128::from(self.denom);
             Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
         }
 
         /// `duration` since the host clock's origin as host time, rounded down to a
-        /// tick: the inverse of [`duration`](Self::duration) only where a tick is a
+        /// tick: the inverse of [`to_duration`](Self::to_duration) only where a tick is a
         /// whole number of nanoseconds. Saturates at `u64::MAX` ticks.
         #[must_use]
-        pub fn host_time(self, duration: Duration) -> HostTime {
+        pub fn to_host_time(self, duration: Duration) -> HostTime {
             let ticks =
                 duration.as_nanos() * u128::from(self.denom) / u128::from(self.numer.max(1));
             HostTime::new(u64::try_from(ticks).unwrap_or(u64::MAX))
@@ -140,37 +140,37 @@ mod coremidi {
         #[test]
         fn a_tick_is_the_timebases_ratio_of_a_nanosecond() {
             let base = Timebase::new(125, 3).unwrap();
-            assert_eq!(base.duration(ticks(24_000_000)), Duration::from_secs(1));
-            assert_eq!(base.duration(ticks(3)), Duration::from_nanos(125));
+            assert_eq!(base.to_duration(ticks(24_000_000)), Duration::from_secs(1));
+            assert_eq!(base.to_duration(ticks(3)), Duration::from_nanos(125));
             // An uptime of years of ticks does not overflow the product.
-            assert!(base.duration(ticks(u64::MAX)) > Duration::from_secs(1 << 30));
+            assert!(base.to_duration(ticks(u64::MAX)) > Duration::from_secs(1 << 30));
         }
 
-        // `host_time` inverts `duration` at Apple Silicon's base: a second is 24 000 000
+        // `to_host_time` inverts `to_duration` at Apple Silicon's base: a second is 24 000 000
         // ticks, 125 ns is 3, and a duration saturates rather than wraps.
         #[test]
-        fn host_time_inverts_duration_and_is_nanos_by_the_bases_ratio() {
+        fn to_host_time_inverts_to_duration_by_the_bases_ratio_of_nanoseconds() {
             let base = Timebase::new(125, 3).unwrap();
-            assert_eq!(base.host_time(Duration::from_secs(1)), ticks(24_000_000));
-            assert_eq!(base.host_time(Duration::from_nanos(125)), ticks(3));
+            assert_eq!(base.to_host_time(Duration::from_secs(1)), ticks(24_000_000));
+            assert_eq!(base.to_host_time(Duration::from_nanos(125)), ticks(3));
             assert_eq!(
-                base.host_time(base.duration(ticks(123_456_789))),
+                base.to_host_time(base.to_duration(ticks(123_456_789))),
                 ticks(123_456_789)
             );
-            assert_eq!(base.host_time(Duration::MAX), ticks(u64::MAX));
-            // `host_time` is `nanos * denom / numer`, pinned at Apple Silicon's 125/3 and
+            assert_eq!(base.to_host_time(Duration::MAX), ticks(u64::MAX));
+            // `to_host_time` is `nanos * denom / numer`, pinned at Apple Silicon's 125/3 and
             // an Intel Mac's 1/1.
             assert_eq!(
-                base.host_time(Duration::from_nanos(50_000_000_000)),
+                base.to_host_time(Duration::from_nanos(50_000_000_000)),
                 ticks(1_200_000_000)
             );
             assert_eq!(
-                base.host_time(Duration::from_nanos(49_990_000_000)),
+                base.to_host_time(Duration::from_nanos(49_990_000_000)),
                 ticks(1_199_760_000)
             );
             let intel = Timebase::new(1, 1).unwrap();
             assert_eq!(
-                intel.host_time(Duration::from_nanos(50_000_000_000)),
+                intel.to_host_time(Duration::from_nanos(50_000_000_000)),
                 ticks(50_000_000_000)
             );
         }
@@ -181,10 +181,10 @@ mod coremidi {
         #[test]
         fn both_conversions_round_down() {
             let base = Timebase::new(125, 3).unwrap();
-            assert_eq!(base.duration(ticks(1)), Duration::from_nanos(41));
-            assert_eq!(base.host_time(Duration::from_nanos(41)), ticks(0));
-            assert_eq!(base.host_time(base.duration(ticks(1))), ticks(0));
-            assert_eq!(base.host_time(Duration::from_nanos(42)), ticks(1));
+            assert_eq!(base.to_duration(ticks(1)), Duration::from_nanos(41));
+            assert_eq!(base.to_host_time(Duration::from_nanos(41)), ticks(0));
+            assert_eq!(base.to_host_time(base.to_duration(ticks(1))), ticks(0));
+            assert_eq!(base.to_host_time(Duration::from_nanos(42)), ticks(1));
         }
 
         // A host time prints as its ticks, and converts from and to them.
@@ -196,7 +196,7 @@ mod coremidi {
             assert_eq!(u64::from(HostTime::from(u64::MAX)), u64::MAX);
         }
 
-        // A base with no denominator cannot be built, so `duration` never divides by
+        // A base with no denominator cannot be built, so `to_duration` never divides by
         // zero.
         #[test]
         fn a_timebase_needs_a_denominator() {
@@ -228,8 +228,8 @@ mod coremidi {
         // The machine's base reads a positive duration for the clock's reading.
         #[test]
         fn the_machines_base_is_usable() {
-            let base = Timebase::get().expect("mach_timebase_info");
-            assert!(base.duration(HostTime::now()) > Duration::ZERO);
+            let base = Timebase::current().expect("mach_timebase_info");
+            assert!(base.to_duration(HostTime::now()) > Duration::ZERO);
         }
     }
 }

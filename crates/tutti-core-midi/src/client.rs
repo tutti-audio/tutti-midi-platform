@@ -226,7 +226,7 @@ mod coremidi {
                         let context = unsafe { &*context };
                         // The host clock's ratio is read here, so no receive callback of
                         // CoreMIDI's makes the first read, which is a system call.
-                        let _ = Timebase::get();
+                        let _ = Timebase::current();
                         crate::ump_observer::observe(|notification| context.deliver(notification));
                         Ok(Self { reference, context })
                     }

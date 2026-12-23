@@ -49,7 +49,7 @@ mod coremidi {
     /// (`MIDIPortDisconnectSource`), then disposes the port.
     ///
     /// A panic out of the callback is contained and ends the delivery: the callback
-    /// is not called again ([`panicked`](Self::panicked)). Dropping the port
+    /// is not called again ([`has_panicked`](Self::has_panicked)). Dropping the port
     /// waits for a call in progress, so it must not run inside the callback. The
     /// port's block is never freed, so a call CoreMIDI still has in flight after the
     /// drop finds no callback: each port keeps a few dozen bytes for the life of the
@@ -172,8 +172,8 @@ mod coremidi {
         /// Whether the callback panicked. The panic was contained, and the callback
         /// is not called again.
         #[must_use]
-        pub fn panicked(&self) -> bool {
-            self.receiver.counts().panicked()
+        pub fn has_panicked(&self) -> bool {
+            self.receiver.counts().has_panicked()
         }
     }
 
@@ -239,7 +239,7 @@ mod coremidi {
     ///
     /// A panic out of the callback is contained by a [`Fuse`]: the message it panicked
     /// on is lost, and so is every later one, which counts one [`lost`](Losses::lost)
-    /// each ([`panicked`](Self::panicked)).
+    /// each ([`has_panicked`](Self::has_panicked)).
     ///
     /// Dropping it takes the callback out of the state it shares with the block under
     /// the callback's lock: it waits for a call in progress, and afterwards the callback
@@ -280,7 +280,7 @@ mod coremidi {
 
         /// Whether the callback panicked: the delivery then ended, and no later list
         /// reaches it.
-        pub(crate) fn panicked(&self) -> bool {
+        pub(crate) fn has_panicked(&self) -> bool {
             self.0.fuse.is_blown()
         }
     }
@@ -289,7 +289,7 @@ mod coremidi {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
             f.debug_struct("Counts")
                 .field("losses", &self.losses())
-                .field("panicked", &self.panicked())
+                .field("panicked", &self.has_panicked())
                 .finish()
         }
     }
@@ -320,7 +320,7 @@ mod coremidi {
             let block: ReceiveBlock = RcBlock::new(move |list: *const c_void, _: *mut c_void| {
                 // The block's invoke is `extern "C-unwind"`: `receive` runs each call of
                 // the callback in the fuse, which ends a panic before CoreMIDI's frames,
-                // and `panicked` reports it.
+                // and `has_panicked` reports it.
                 // SAFETY: CoreMIDI passes a valid event list for the length of the
                 // call (MIDIServices.h, `MIDIReceiveBlock`), or null, which
                 // `packets` reads as empty.
@@ -638,13 +638,13 @@ mod coremidi {
                     panic!("the callback failed");
                 }
             });
-            assert!(!receiver.counts().panicked());
+            assert!(!receiver.counts().has_panicked());
             for _ in 0..2 {
                 receiver
                     .block
                     .call((std::ptr::null::<c_void>(), std::ptr::null_mut::<c_void>()));
             }
-            assert!(receiver.counts().panicked());
+            assert!(receiver.counts().has_panicked());
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         }
 

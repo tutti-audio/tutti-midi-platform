@@ -140,7 +140,7 @@ mod coremidi {
         pub identity: Option<IdentityReply>,
         /// Its Product Instance Id (`productInstanceID`), when it is one: not empty, and as
         /// M2-104 §7.1.5 has it.
-        pub instance: Option<ProductInstanceId>,
+        pub product_instance_id: Option<ProductInstanceId>,
         /// Its Function Blocks.
         pub blocks: Vec<FunctionBlockInfo>,
     }
@@ -233,7 +233,7 @@ mod coremidi {
             source_unique_id: UniqueId::of(source),
             destination_unique_id: UniqueId::of(destination),
             identity: identity_of(&device),
-            instance: product_instance_id(&instance),
+            product_instance_id: product_instance_id(&instance),
             blocks,
         })
     }

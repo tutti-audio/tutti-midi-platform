@@ -172,7 +172,7 @@ pub enum Error {
     /// A send was for an endpoint that is disabled (never enabled, or hidden with
     /// `set_enabled(false)`): it has no source to publish on until it is enabled.
     #[error("the endpoint is disabled, so it has no source to send on")]
-    EndpointHidden,
+    EndpointDisabled,
     /// A Function Block CoreMIDI cannot carry.
     #[error(transparent)]
     Block(#[from] BlockRefusal),
@@ -377,7 +377,7 @@ mod error_tests {
             Error::check(op, -10844).unwrap_err(),
             Error::EventListFull,
             Error::EndpointGone,
-            Error::EndpointHidden,
+            Error::EndpointDisabled,
             Error::NoObject(op),
         ];
         for error in errors {

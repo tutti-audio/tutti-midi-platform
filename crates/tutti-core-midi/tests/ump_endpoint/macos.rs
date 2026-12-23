@@ -88,8 +88,8 @@ fn create_with(
     let retry = Error::is_not_permitted;
     let endpoint = VirtualEndpoint::builder(main_thread(), client(), name, &identity())
         .protocol(Protocol::Midi2)
-        .instance(instance)
-        .create(on_ump)?;
+        .product_instance_id(instance)
+        .build(on_ump)?;
     let handles = attempts(Duration::from_secs(2), retry, || {
         endpoint.register_function_blocks(blocks, is_static)
     })?;
@@ -219,7 +219,12 @@ fn listed(id: &str) -> EndpointInfo {
     endpoints()
         .expect("CoreMIDI lists the endpoints")
         .into_iter()
-        .find(|e| e.instance.as_ref().map(ProductInstanceId::as_str) == Some(id))
+        .find(|e| {
+            e.product_instance_id
+                .as_ref()
+                .map(ProductInstanceId::as_str)
+                == Some(id)
+        })
         .expect("the created endpoint is listed")
 }
 
@@ -647,7 +652,7 @@ pub(crate) fn flush_output_and_flush_all_output_succeed() {
 
 /// **A panic in a callback, through the block CoreMIDI calls, ends the delivery and
 /// does not unwind into CoreMIDI** (`Fuse`): the first message reaches the callback,
-/// which panics; the destination reads `panicked`, a second message reaches no callback
+/// which panics; the destination reads `has_panicked`, a second message reaches no callback
 /// and the process runs on. The panicking message and the skipped one are two losses.
 pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -665,7 +670,7 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
     // The panic is contained by the block, which then returns to CoreMIDI: the state it
     // leaves is read, polling it, since the block's return is the event.
     let start = Instant::now();
-    while !made.panicked() {
+    while !made.has_panicked() {
         assert!(start.elapsed() < HANG_GUARD, "the panic was never reported");
         std::thread::yield_now();
     }
@@ -845,7 +850,7 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
 
 /// **A sender follows the endpoint's visibility** (`MIDIUMPMutableEndpoint.h`: `setEnabled:`
 /// adds the endpoint to or removes it from the system-wide cache, and the header does not say the
-/// source survives): a send while the endpoint is hidden is `EndpointHidden` and reaches no source,
+/// source survives): a send while the endpoint is hidden is `EndpointDisabled` and reaches no source,
 /// whether the sender was taken before the hide or while hidden, and after the endpoint is shown
 /// again the same senders publish.
 pub(crate) fn a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_when_shown() {
@@ -857,7 +862,7 @@ pub(crate) fn a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_whe
     for sender in [&before, &while_hidden] {
         assert_eq!(
             sender.send_at(HostTime::now(), &jr()),
-            Err(Error::EndpointHidden)
+            Err(Error::EndpointDisabled)
         );
     }
     not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published again");
@@ -879,12 +884,12 @@ pub(crate) fn a_sender_of_an_endpoint_never_enabled_is_refused_by_name() {
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &identity(),
     )
-    .create(|_| {})
+    .build(|_| {})
     .expect("macOS 15 creates the endpoint");
     let sender = endpoint.sender();
     assert_eq!(
         sender.send_at(HostTime::now(), &jr()),
-        Err(Error::EndpointHidden)
+        Err(Error::EndpointDisabled)
     );
     not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published");
     assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));

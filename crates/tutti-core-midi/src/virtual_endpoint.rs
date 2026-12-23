@@ -388,7 +388,7 @@ mod coremidi {
     /// The type is the OS's object and its steps are the OS's, each one CoreMIDI call
     /// made once, returning that call's error:
     ///
-    /// 1. [`create`](VirtualEndpointBuilder::create) makes the endpoint, disabled
+    /// 1. [`build`](VirtualEndpointBuilder::build) makes the endpoint, disabled
     ///    (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`);
     /// 2. [`register_function_blocks`](Self::register_function_blocks) registers its
     ///    Function Blocks (`registerFunctionBlocks:markAsStatic:error:`), which
@@ -455,7 +455,7 @@ mod coremidi {
     /// the endpoint goes and none that follows reaches CoreMIDI: it is
     /// [`Error::EndpointGone`]. The source is the one CoreMIDI reports when the endpoint
     /// was last enabled, and [`set_enabled`](VirtualEndpoint::set_enabled) `(false)` takes
-    /// it away, so a send while the endpoint is hidden is [`Error::EndpointHidden`] and
+    /// it away, so a send while the endpoint is hidden is [`Error::EndpointDisabled`] and
     /// never reaches a source CoreMIDI may have invalidated. A send blocks for a drop or
     /// a disable only while it runs, and a sender is not used on the audio thread.
     #[derive(Clone, Debug)]
@@ -474,7 +474,7 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped, [`Error::EndpointHidden`]
+        /// [`Error::EndpointGone`] once the endpoint is dropped, [`Error::EndpointDisabled`]
         /// while it is disabled (before its first enable, and after
         /// [`set_enabled`](VirtualEndpoint::set_enabled) `(false)` until the next enable), and
         /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status.
@@ -484,7 +484,7 @@ mod coremidi {
                 return Err(Error::EndpointGone);
             }
             let source = self.source.read();
-            let source = (*source).ok_or(Error::EndpointHidden)?;
+            let source = (*source).ok_or(Error::EndpointDisabled)?;
             publish(source, self.protocol, at, ump)
         }
 
@@ -498,8 +498,8 @@ mod coremidi {
         /// Whether the callback panicked. The panic was contained, and the callback
         /// is not called again.
         #[must_use]
-        pub fn panicked(&self) -> bool {
-            self.counts.panicked()
+        pub fn has_panicked(&self) -> bool {
+            self.counts.has_panicked()
         }
     }
 
@@ -511,7 +511,7 @@ mod coremidi {
 
     /// The options of a [`VirtualEndpoint`], made by [`VirtualEndpoint::builder`]: its
     /// protocol (MIDI 2.0 unless [`protocol`](Self::protocol) says otherwise) and its
-    /// Product Instance Id (none unless [`instance`](Self::instance) gives one).
+    /// Product Instance Id (none unless [`product_instance_id`](Self::product_instance_id) gives one).
     #[derive(Debug)]
     #[must_use = "a builder does nothing until it is created"]
     pub struct VirtualEndpointBuilder<'a> {
@@ -531,7 +531,7 @@ mod coremidi {
         }
 
         /// The endpoint's Product Instance Id (M2-104 §7.1.5).
-        pub fn instance(mut self, instance: &'a ProductInstanceId) -> Self {
+        pub fn product_instance_id(mut self, instance: &'a ProductInstanceId) -> Self {
             self.instance = Some(instance);
             self
         }
@@ -543,7 +543,7 @@ mod coremidi {
         ///
         /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
         /// [`Error::NoObject`] when it refuses to make the endpoint.
-        pub fn create<F>(self, on_ump: F) -> Result<VirtualEndpoint, Error>
+        pub fn build<F>(self, on_ump: F) -> Result<VirtualEndpoint, Error>
         where
             F: FnMut(Message) + Send + 'static,
         {
@@ -576,7 +576,7 @@ mod coremidi {
     impl VirtualEndpoint {
         /// A builder for the endpoint `name` on `client`, identified as `device` (the Device
         /// Identity, M2-104 §7.1.3). `main` proves the caller is on the main thread. Its
-        /// [`create`](VirtualEndpointBuilder::create) makes the endpoint
+        /// [`build`](VirtualEndpointBuilder::build) makes the endpoint
         /// (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`).
         ///
         /// `client` proves the process has a CoreMIDI client, so it has connected to the
@@ -724,7 +724,7 @@ mod coremidi {
         /// A handle that sends on the endpoint's source from any thread. It publishes on the
         /// source the endpoint had when [`set_enabled`](Self::set_enabled) last enabled it,
         /// and while the endpoint is disabled (before the first enable, and after a disable)
-        /// its send is [`Error::EndpointHidden`]: the handle may be taken at any time and
+        /// its send is [`Error::EndpointDisabled`]: the handle may be taken at any time and
         /// follows the endpoint. `MIDIUMPMutableEndpoint.h` does not say the source survives
         /// a disable; on macOS 26.6 it keeps its reference and unique id when the endpoint is
         /// hidden and shown again.
@@ -764,7 +764,7 @@ mod coremidi {
         /// `kMIDIPropertyUniqueID`, the key of
         /// [`find_destination`](crate::find_destination). What other apps write to the
         /// endpoint arrives from it at the callback given to
-        /// [`create`](VirtualEndpointBuilder::create).
+        /// [`build`](VirtualEndpointBuilder::build).
         ///
         /// It is the one CoreMIDI reports now: take it once the endpoint is enabled. It
         /// stays valid until this endpoint is dropped.

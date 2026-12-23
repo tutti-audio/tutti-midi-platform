@@ -28,7 +28,7 @@ use tutti_midi1::data_format::system_exclusive;
 /// duration, a 14 bit controller, a 14 bit RPN or NRPN) are what alsa-lib delivers, under its
 /// names; any other event is [`Other`](Self::Other).
 ///
-/// `at` is the timestamp the port gave the event ([`Client::set_port_timestamping`](crate::Client::set_port_timestamping)),
+/// `timestamp` is the time the port gave the event ([`Client::set_port_timestamping`](crate::Client::set_port_timestamping)),
 /// as the time since its queue started; `None` when the port is not timestamping.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -41,7 +41,7 @@ pub enum LegacyEvent {
         /// The message.
         message: channel_voice::Message,
         /// The port's timestamp.
-        at: Option<Duration>,
+        timestamp: Option<Duration>,
         /// The sending port.
         source: Address,
         /// The receiving port.
@@ -53,7 +53,7 @@ pub enum LegacyEvent {
         /// The message.
         message: system::Message,
         /// The port's timestamp.
-        at: Option<Duration>,
+        timestamp: Option<Duration>,
         /// The sending port.
         source: Address,
         /// The receiving port.
@@ -66,7 +66,7 @@ pub enum LegacyEvent {
         /// The bytes.
         bytes: Vec<u8>,
         /// The port's timestamp.
-        at: Option<Duration>,
+        timestamp: Option<Duration>,
         /// The sending port.
         source: Address,
         /// The receiving port.
@@ -86,7 +86,7 @@ pub enum LegacyEvent {
         /// (`duration`).
         duration: u32,
         /// The port's timestamp.
-        at: Option<Duration>,
+        timestamp: Option<Duration>,
         /// The sending port.
         source: Address,
         /// The receiving port.
@@ -101,7 +101,7 @@ pub enum LegacyEvent {
         /// The 14 bit value.
         value: U14,
         /// The port's timestamp.
-        at: Option<Duration>,
+        timestamp: Option<Duration>,
         /// The sending port.
         source: Address,
         /// The receiving port.
@@ -116,7 +116,7 @@ pub enum LegacyEvent {
         /// The 14 bit value.
         value: U14,
         /// The port's timestamp.
-        at: Option<Duration>,
+        timestamp: Option<Duration>,
         /// The sending port.
         source: Address,
         /// The receiving port.
@@ -131,7 +131,7 @@ pub enum LegacyEvent {
         /// The 14 bit value.
         value: U14,
         /// The port's timestamp.
-        at: Option<Duration>,
+        timestamp: Option<Duration>,
         /// The sending port.
         source: Address,
         /// The receiving port.
@@ -203,12 +203,12 @@ impl LegacyEvent {
     /// readable at `data.ext.ptr`, as alsa-lib's `snd_seq_event_input` leaves them until its next
     /// call.
     pub(crate) unsafe fn from_event(ev: &sys::snd_seq_event_t) -> Result<Self, Error> {
-        let at = ev
+        let timestamp = ev
             .real_time()
             .map(|t| Duration::new(u64::from(t.tv_sec), t.tv_nsec));
         let (source, dest) = route_of(ev.source, ev.dest)?;
         // SAFETY: the caller's contract is `decode`'s.
-        Ok(unsafe { decode(ev, at, source, dest) }
+        Ok(unsafe { decode(ev, timestamp, source, dest) }
             .or_else(|| {
                 Notification::of(ev.type_, [ev.data[0], ev.data[1], ev.data[2], ev.data[3]]).map(
                     |notification| Self::Notification {
@@ -292,7 +292,7 @@ fn u14(value: i32) -> Option<U14> {
 /// As [`LegacyEvent::from_event`].
 unsafe fn decode(
     ev: &sys::snd_seq_event_t,
-    at: Option<Duration>,
+    timestamp: Option<Duration>,
     source: Address,
     dest: Address,
 ) -> Option<LegacyEvent> {
@@ -300,7 +300,7 @@ unsafe fn decode(
     let system = |message| {
         Some(LegacyEvent::System {
             message,
-            at,
+            timestamp,
             source,
             dest,
         })
@@ -322,7 +322,7 @@ unsafe fn decode(
             Some(LegacyEvent::ChannelVoice {
                 channel: MidiChannel::new(data.channel)?,
                 message,
-                at,
+                timestamp,
                 source,
                 dest,
             })
@@ -335,7 +335,7 @@ unsafe fn decode(
                 velocity: U7::new(data.velocity)?,
                 off_velocity: U7::new(data.off_velocity)?,
                 duration: data.duration,
-                at,
+                timestamp,
                 source,
                 dest,
             })
@@ -357,7 +357,7 @@ unsafe fn decode(
             Some(LegacyEvent::ChannelVoice {
                 channel: MidiChannel::new(data.channel)?,
                 message,
-                at,
+                timestamp,
                 source,
                 dest,
             })
@@ -368,7 +368,7 @@ unsafe fn decode(
                 channel: MidiChannel::new(data.channel)?,
                 controller: ControllerNumber::new(u8::try_from(data.param).ok()?)?,
                 value: u14(data.value)?,
-                at,
+                timestamp,
                 source,
                 dest,
             })
@@ -383,7 +383,7 @@ unsafe fn decode(
                     channel,
                     parameter,
                     value,
-                    at,
+                    timestamp,
                     source,
                     dest,
                 }
@@ -392,7 +392,7 @@ unsafe fn decode(
                     channel,
                     parameter,
                     value,
-                    at,
+                    timestamp,
                     source,
                     dest,
                 }
@@ -430,7 +430,7 @@ unsafe fn decode(
             };
             Some(LegacyEvent::SysEx {
                 bytes,
-                at,
+                timestamp,
                 source,
                 dest,
             })
@@ -584,7 +584,7 @@ impl Client {
     /// [`Error::Number`] for an event whose source or destination is no address, and
     /// `snd_seq_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
     /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
-    /// lost"; the FIFO is cleared), which [`Error::overrun`] names.
+    /// lost"; the FIFO is cleared), which [`Error::is_overrun`] names.
     pub fn read_legacy_event(&self) -> Result<Option<LegacyEvent>, Error> {
         let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
         // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
@@ -749,7 +749,7 @@ mod tests {
             LegacyEvent::ChannelVoice {
                 channel: ch(channel),
                 message,
-                at: None,
+                timestamp: None,
                 source: source(),
                 dest: dest()
             }
@@ -770,7 +770,7 @@ mod tests {
             decoded(ev),
             LegacyEvent::System {
                 message,
-                at: None,
+                timestamp: None,
                 source: source(),
                 dest: dest()
             }
@@ -996,7 +996,7 @@ mod tests {
                 velocity: u7(100),
                 off_velocity: u7(40),
                 duration: 480,
-                at: None,
+                timestamp: None,
                 source: source(),
                 dest: dest()
             }
@@ -1013,7 +1013,7 @@ mod tests {
                 channel: ch(2),
                 controller: ControllerNumber::new(1).unwrap(),
                 value: u14(0x3FFF),
-                at: None,
+                timestamp: None,
                 source: source(),
                 dest: dest()
             }
@@ -1029,7 +1029,7 @@ mod tests {
                 channel: ch(2),
                 parameter: u14(0x1234),
                 value: u14(0x0567),
-                at: None,
+                timestamp: None,
                 source: source(),
                 dest: dest()
             }
@@ -1040,7 +1040,7 @@ mod tests {
                 channel: ch(2),
                 parameter: u14(0),
                 value: u14(0x0200),
-                at: None,
+                timestamp: None,
                 source: source(),
                 dest: dest()
             }
@@ -1066,7 +1066,7 @@ mod tests {
             decoded(&ev),
             LegacyEvent::SysEx {
                 bytes: framed,
-                at: None,
+                timestamp: None,
                 source: source(),
                 dest: dest()
             }
@@ -1118,12 +1118,15 @@ mod tests {
         ev.flags = sys::SND_SEQ_TIME_STAMP_REAL;
         assert!(matches!(
             decoded(&ev),
-            LegacyEvent::ChannelVoice { at: Some(at), .. } if at == Duration::new(3, 500)
+            LegacyEvent::ChannelVoice { timestamp: Some(timestamp), .. } if timestamp == Duration::new(3, 500)
         ));
         ev.flags = 0;
         assert!(matches!(
             decoded(&ev),
-            LegacyEvent::ChannelVoice { at: None, .. }
+            LegacyEvent::ChannelVoice {
+                timestamp: None,
+                ..
+            }
         ));
         let mut announce = blank_event();
         announce.type_ = sys::SND_SEQ_EVENT_PORT_START;

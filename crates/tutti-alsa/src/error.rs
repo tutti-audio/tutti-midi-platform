@@ -262,21 +262,21 @@ impl Error {
     /// Whether a read failed with `-ENOSPC`: the sequencer's input FIFO overran and some
     /// events were lost (alsa-lib clears the FIFO).
     #[must_use]
-    pub fn overrun(&self) -> bool {
+    pub fn is_overrun(&self) -> bool {
         self.raw_os_error() == Some(ENOSPC)
     }
 
     /// Whether the call was refused with `-EAGAIN`: a non-blocking client's send
     /// to a destination with no room, or a read with nothing queued.
     #[must_use]
-    pub fn would_block(&self) -> bool {
+    pub fn is_would_block(&self) -> bool {
         self.raw_os_error() == Some(EAGAIN)
     }
 
     /// Whether the call was refused with `-EBUSY`: what it would make or take is already
     /// there, as with a client's second UMP Endpoint.
     #[must_use]
-    pub fn busy(&self) -> bool {
+    pub fn is_busy(&self) -> bool {
         self.raw_os_error() == Some(EBUSY)
     }
 
@@ -284,7 +284,7 @@ impl Error {
     /// which a send to it, a query of it and a disconnection from it answer. Subscribing to
     /// one is refused with `-EINVAL`, which other faults share and this does not count.
     #[must_use]
-    pub fn no_such_address(&self) -> bool {
+    pub fn is_no_such_address(&self) -> bool {
         matches!(self.raw_os_error(), Some(ENOENT | ENXIO))
     }
 }
@@ -350,24 +350,44 @@ mod tests {
 
     #[test]
     fn only_enospc_is_an_overrun() {
-        assert!(check(-28, Operation::UmpEventInput).unwrap_err().overrun());
-        assert!(!check(-11, Operation::UmpEventInput).unwrap_err().overrun());
-        assert!(!check(-5, Operation::UmpEventInput).unwrap_err().overrun());
-        assert!(!address_byte("port", 256).unwrap_err().overrun());
+        assert!(
+            check(-28, Operation::UmpEventInput)
+                .unwrap_err()
+                .is_overrun()
+        );
+        assert!(
+            !check(-11, Operation::UmpEventInput)
+                .unwrap_err()
+                .is_overrun()
+        );
+        assert!(
+            !check(-5, Operation::UmpEventInput)
+                .unwrap_err()
+                .is_overrun()
+        );
+        assert!(!address_byte("port", 256).unwrap_err().is_overrun());
     }
 
     #[test]
     fn only_eagain_would_block() {
-        assert!(check(-11, Operation::Open).unwrap_err().would_block());
-        assert!(!check(-9, Operation::Open).unwrap_err().would_block());
-        assert!(!address_byte("port", 256).unwrap_err().would_block());
+        assert!(check(-11, Operation::Open).unwrap_err().is_would_block());
+        assert!(!check(-9, Operation::Open).unwrap_err().is_would_block());
+        assert!(!address_byte("port", 256).unwrap_err().is_would_block());
     }
 
     #[test]
     fn only_ebusy_is_busy() {
-        assert!(check(-16, Operation::CreateUmpEndpoint).unwrap_err().busy());
-        assert!(!check(-11, Operation::CreateUmpEndpoint).unwrap_err().busy());
-        assert!(!address_byte("port", 256).unwrap_err().busy());
+        assert!(
+            check(-16, Operation::CreateUmpEndpoint)
+                .unwrap_err()
+                .is_busy()
+        );
+        assert!(
+            !check(-11, Operation::CreateUmpEndpoint)
+                .unwrap_err()
+                .is_busy()
+        );
+        assert!(!address_byte("port", 256).unwrap_err().is_busy());
     }
 
     /// `errno.h`: `ENOENT` 2, `ENXIO` 6.
@@ -377,15 +397,15 @@ mod tests {
             assert!(
                 check(code, Operation::ConnectTo)
                     .unwrap_err()
-                    .no_such_address()
+                    .is_no_such_address()
             );
         }
         assert!(
             !check(-22, Operation::ConnectTo)
                 .unwrap_err()
-                .no_such_address()
+                .is_no_such_address()
         );
-        assert!(!address_byte("port", 256).unwrap_err().no_such_address());
+        assert!(!address_byte("port", 256).unwrap_err().is_no_such_address());
     }
 
     #[test]

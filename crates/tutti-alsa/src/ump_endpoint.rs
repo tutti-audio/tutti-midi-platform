@@ -31,7 +31,7 @@ impl Client {
     /// [`PortCaps::UMP_ENDPOINT`](crate::PortCaps::UMP_ENDPOINT) and
     /// [`PortType::MIDI_UMP`](crate::PortType::MIDI_UMP)) and one port per Group up to the
     /// last one a block spans, at least one (ports 1 on, Group 1 first). A second Endpoint on
-    /// the same client is refused with `-EBUSY` ([`Error::busy`]). alsa-lib marks every block
+    /// the same client is refused with `-EBUSY` ([`Error::is_busy`]). alsa-lib marks every block
     /// it creates active whatever [`Block::active`](tutti_ump::function_block::Block::active)
     /// says. A block that declares no MIDI-CI version is recorded with version 1, as seen with
     /// alsa-lib 1.2.16; a declared version is recorded as given.

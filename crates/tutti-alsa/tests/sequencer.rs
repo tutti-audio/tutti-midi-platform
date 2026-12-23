@@ -23,8 +23,8 @@ use std::time::Duration;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use tutti_alsa::{
-    Address, Client, ClientId, Event, LegacyEvent, Notification, PortCaps, PortId, PortInfo,
-    PortType, Queue, UmpVersion,
+    Address, Client, ClientId, Event, LegacyEvent, MidiVersion, Notification, PortCaps, PortId,
+    PortInfo, PortType, Queue,
 };
 use tutti_midi1::channel_voice::{Message as Voice, NoteNumber};
 use tutti_midi1::control_change::ControllerNumber;
@@ -117,7 +117,7 @@ struct Pair {
 impl Pair {
     /// A legacy sender subscribed to by a UMP client that is delivered `version`, and a UMP
     /// sender subscribed to by the legacy client.
-    fn new(test: &str, version: UmpVersion) -> Self {
+    fn new(test: &str, version: MidiVersion) -> Self {
         let legacy =
             Client::open_legacy(&unique(&format!("{test}-legacy"))).expect("legacy client");
         let ump = Client::open(&unique(&format!("{test}-ump")), version).expect("UMP client");
@@ -271,7 +271,7 @@ fn system_rows() -> Vec<(system::Message, u32)> {
 #[test]
 fn a_legacy_channel_voice_message_is_a_midi_1_ump_packet() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("voice", UmpVersion::Midi1);
+    let pair = Pair::new("voice", MidiVersion::Midi1);
     for (n, message, word) in voice_rows() {
         pair.legacy
             .send_channel_voice(pair.legacy_port, channel(n), &message)
@@ -285,7 +285,7 @@ fn a_legacy_channel_voice_message_is_a_midi_1_ump_packet() {
 #[test]
 fn an_input_descriptor_does_not_show_what_alsa_lib_already_holds() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("buffered", UmpVersion::Midi1);
+    let pair = Pair::new("buffered", MidiVersion::Midi1);
     // The kernel's notices of the new subscriptions are read first.
     while pair.ump.read_event().expect("a read").is_some() {}
     for note in [60, 61] {
@@ -318,7 +318,7 @@ fn an_input_descriptor_does_not_show_what_alsa_lib_already_holds() {
 #[test]
 fn an_input_descriptor_is_readable_when_a_peer_sends() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("readable", UmpVersion::Midi1);
+    let pair = Pair::new("readable", MidiVersion::Midi1);
     let ready = |client: &Client, timeout: Duration| {
         let descriptors = client.input_descriptors().expect("the descriptors");
         assert!(!descriptors.is_empty(), "no descriptor");
@@ -350,7 +350,7 @@ fn an_input_descriptor_is_readable_when_a_peer_sends() {
 #[test]
 fn a_legacy_system_message_is_a_system_ump_packet() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("system", UmpVersion::Midi1);
+    let pair = Pair::new("system", MidiVersion::Midi1);
     for (message, word) in system_rows() {
         pair.legacy
             .send_system(pair.legacy_port, &message)
@@ -365,7 +365,7 @@ fn a_legacy_system_message_is_a_system_ump_packet() {
 #[test]
 fn a_legacy_sysex_message_is_a_sysex7_ump_packet() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("sysex", UmpVersion::Midi1);
+    let pair = Pair::new("sysex", MidiVersion::Midi1);
     let payload = [0x7E, 0x7F, 0x09, 0x01].map(u7);
     pair.legacy
         .send_sysex(pair.legacy_port, &payload)
@@ -378,7 +378,7 @@ fn a_legacy_sysex_message_is_a_sysex7_ump_packet() {
 #[test]
 fn a_midi_1_ump_packet_is_a_legacy_channel_voice_message() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("ump-voice", UmpVersion::Midi1);
+    let pair = Pair::new("ump-voice", MidiVersion::Midi1);
     for (n, message, word) in voice_rows() {
         let ump = Ump::from_words(&[word]).expect("a one-word packet");
         pair.ump
@@ -389,7 +389,7 @@ fn a_midi_1_ump_packet_is_a_legacy_channel_voice_message() {
             LegacyEvent::ChannelVoice {
                 channel: channel(n),
                 message,
-                at: None,
+                timestamp: None,
                 source: pair.ump_address(),
                 dest: pair.legacy_address(),
             }
@@ -402,7 +402,7 @@ fn a_midi_1_ump_packet_is_a_legacy_channel_voice_message() {
 #[test]
 fn a_system_ump_packet_is_a_legacy_system_message() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("ump-system", UmpVersion::Midi1);
+    let pair = Pair::new("ump-system", MidiVersion::Midi1);
     for (message, word) in system_rows() {
         let ump = Ump::from_words(&[word]).expect("a one-word packet");
         pair.ump
@@ -412,7 +412,7 @@ fn a_system_ump_packet_is_a_legacy_system_message() {
             pair.next_legacy(),
             LegacyEvent::System {
                 message,
-                at: None,
+                timestamp: None,
                 source: pair.ump_address(),
                 dest: pair.legacy_address(),
             }
@@ -425,7 +425,7 @@ fn a_system_ump_packet_is_a_legacy_system_message() {
 #[test]
 fn a_sysex7_ump_packet_is_the_legacy_sysex_bytes() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("ump-sysex", UmpVersion::Midi1);
+    let pair = Pair::new("ump-sysex", MidiVersion::Midi1);
     let ump = Ump::from_words(&[0x3004_7E7F, 0x0901_0000]).expect("a two-word packet");
     pair.ump
         .send_to_subscribers(pair.ump_port, &ump)
@@ -434,7 +434,7 @@ fn a_sysex7_ump_packet_is_the_legacy_sysex_bytes() {
         pair.next_legacy(),
         LegacyEvent::SysEx {
             bytes: vec![0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7],
-            at: None,
+            timestamp: None,
             source: pair.ump_address(),
             dest: pair.legacy_address(),
         }
@@ -446,8 +446,8 @@ fn a_sysex7_ump_packet_is_the_legacy_sysex_bytes() {
 #[test]
 fn a_ump_packet_of_four_words_arrives_whole() {
     let _sequencer = the_sequencer();
-    let sender = Client::open(&unique("words-sender"), UmpVersion::Midi2).expect("sender");
-    let receiver = Client::open(&unique("words-receiver"), UmpVersion::Midi2).expect("receiver");
+    let sender = Client::open(&unique("words-sender"), MidiVersion::Midi2).expect("sender");
+    let receiver = Client::open(&unique("words-receiver"), MidiVersion::Midi2).expect("receiver");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let out = sender
         .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
@@ -479,7 +479,7 @@ fn a_ump_packet_of_four_words_arrives_whole() {
 #[test]
 fn a_ump_client_with_conversion_off_is_sent_the_legacy_event_unconverted() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("unconverted", UmpVersion::Midi1);
+    let pair = Pair::new("unconverted", MidiVersion::Midi1);
     let note = Voice::NoteOn {
         note: key(60),
         velocity: u7(100),
@@ -537,7 +537,7 @@ fn endpoint(name: &str) -> Endpoint {
 #[test]
 fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     let _sequencer = the_sequencer();
-    let device = Client::open(&unique("device"), UmpVersion::Midi2).expect("device");
+    let device = Client::open(&unique("device"), MidiVersion::Midi2).expect("device");
     let name = unique("endpoint");
     let description = endpoint(&name);
     let port = device
@@ -546,10 +546,10 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     let busy = device
         .create_ump_endpoint(&description)
         .expect_err("a second Endpoint");
-    assert!(busy.busy(), "{busy}");
+    assert!(busy.is_busy(), "{busy}");
     assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
 
-    let sender = Client::open(&unique("device-peer"), UmpVersion::Midi2).expect("peer");
+    let sender = Client::open(&unique("device-peer"), MidiVersion::Midi2).expect("peer");
     let ports = ports_of(&sender, device.id());
     assert_eq!(
         ports
@@ -619,9 +619,9 @@ fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
         ("offset", &[(2, 2)], 4),
         ("none", &[], 1),
     ];
-    let looker = Client::open(&unique("groups-looker"), UmpVersion::Midi2).expect("a looker");
+    let looker = Client::open(&unique("groups-looker"), MidiVersion::Midi2).expect("a looker");
     for (case, blocks, last) in cases {
-        let device = Client::open(&unique(case), UmpVersion::Midi2).expect("a device");
+        let device = Client::open(&unique(case), MidiVersion::Midi2).expect("a device");
         let mut description =
             Endpoint::builder(Capabilities::new(Protocols::Both), Protocol::Midi2)
                 .name(EndpointName::new(&unique(case)).unwrap())
@@ -657,19 +657,19 @@ fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
 fn a_client_name_is_kept_and_a_longer_one_is_refused() {
     let _sequencer = the_sequencer();
     let name = unique("name");
-    let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
+    let client = Client::open(&name, MidiVersion::Midi2).expect("a client");
     let long = "n".repeat(64);
     assert!(matches!(
         client.rename(&long),
         Err(tutti_alsa::Error::NameTooLong { len: 64, max: 63 })
     ));
     assert!(matches!(
-        Client::open(&long, UmpVersion::Midi2),
+        Client::open(&long, MidiVersion::Midi2),
         Err(tutti_alsa::Error::NameTooLong { .. })
     ));
     let renamed = unique("renamed");
     client.rename(&renamed).expect("a rename");
-    let peer = Client::open(&unique("name-peer"), UmpVersion::Midi2).expect("peer");
+    let peer = Client::open(&unique("name-peer"), MidiVersion::Midi2).expect("peer");
     let port = client
         .open_port(
             "p",
@@ -693,7 +693,7 @@ fn a_client_name_is_kept_and_a_longer_one_is_refused() {
 fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
     let _sequencer = the_sequencer();
     let name = unique("listed");
-    let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
+    let client = Client::open(&name, MidiVersion::Midi2).expect("a client");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let caps = PortCaps::WRITE | PortCaps::SUBS_WRITE;
     let first = client.open_port("first", caps, kind).expect("a port");
@@ -760,7 +760,7 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
         .expect("the query's answer")
         .expect_err("no such client");
     assert_eq!(refused.raw_os_error(), Some(-libc::ENXIO));
-    assert!(refused.no_such_address());
+    assert!(refused.is_no_such_address());
     for missing in [
         Address::new(absent, PortId::new(0).unwrap()),
         Address::new(client.id(), PortId::new(200).unwrap()),
@@ -768,7 +768,7 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
         let refused = client
             .disconnect_to(first, missing)
             .expect_err("a disconnection from nothing");
-        assert!(refused.no_such_address(), "{refused}");
+        assert!(refused.is_no_such_address(), "{refused}");
         // A subscription to nothing is -EINVAL, which says less.
         let refused = client
             .connect_to(first, missing)
@@ -781,10 +781,10 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
 /// A client is listed with the protocol it declared, no Endpoint record needed, and a legacy
 /// client with none.
 #[test]
-fn a_client_is_listed_with_the_ump_version_it_declared() {
+fn a_client_is_listed_with_the_midi_version_it_declared() {
     let _sequencer = the_sequencer();
-    let midi1 = Client::open(&unique("v1"), UmpVersion::Midi1).expect("MIDI 1");
-    let midi2 = Client::open(&unique("v2"), UmpVersion::Midi2).expect("MIDI 2");
+    let midi1 = Client::open(&unique("v1"), MidiVersion::Midi1).expect("MIDI 1");
+    let midi2 = Client::open(&unique("v2"), MidiVersion::Midi2).expect("MIDI 2");
     let legacy = Client::open_legacy(&unique("v0")).expect("legacy");
     let listed: Vec<_> = midi2
         .clients()
@@ -796,10 +796,10 @@ fn a_client_is_listed_with_the_ump_version_it_declared() {
             .iter()
             .find(|found| found.id == id)
             .expect("the client is listed")
-            .ump_version
+            .midi_version
     };
-    assert_eq!(version_of(midi1.id()), Some(UmpVersion::Midi1));
-    assert_eq!(version_of(midi2.id()), Some(UmpVersion::Midi2));
+    assert_eq!(version_of(midi1.id()), Some(MidiVersion::Midi1));
+    assert_eq!(version_of(midi2.id()), Some(MidiVersion::Midi2));
     assert_eq!(version_of(legacy.id()), None);
 }
 
@@ -809,7 +809,7 @@ fn a_client_is_listed_with_the_ump_version_it_declared() {
 fn a_client_and_a_port_are_looked_up_by_number() {
     let _sequencer = the_sequencer();
     let name = unique("lookup");
-    let client = Client::open(&name, UmpVersion::Midi2).expect("a client");
+    let client = Client::open(&name, MidiVersion::Midi2).expect("a client");
     let caps = PortCaps::WRITE | PortCaps::SUBS_WRITE;
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let port = client.open_port("looked up", caps, kind).expect("a port");
@@ -821,7 +821,7 @@ fn a_client_and_a_port_are_looked_up_by_number() {
         .expect("this client");
     assert_eq!(found.id, client.id());
     assert_eq!(found.name, name);
-    assert_eq!(found.ump_version, Some(UmpVersion::Midi2));
+    assert_eq!(found.midi_version, Some(MidiVersion::Midi2));
     assert_eq!(
         client.port_info(address).expect("a lookup"),
         Some(PortInfo {
@@ -872,7 +872,7 @@ struct Announced {
 
 impl Announced {
     fn new(tag: &str) -> Self {
-        let client = Client::open(&unique(tag), UmpVersion::Midi2).expect("an announce client");
+        let client = Client::open(&unique(tag), MidiVersion::Midi2).expect("an announce client");
         let port = client
             .open_port(
                 "announce",
@@ -893,7 +893,7 @@ impl Announced {
             match self.client.read_event() {
                 Ok(Some(_)) => {}
                 Ok(None) => break,
-                Err(error) => assert!(error.overrun(), "{error}"),
+                Err(error) => assert!(error.is_overrun(), "{error}"),
             }
         }
     }
@@ -920,8 +920,8 @@ impl Announced {
 fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
     let _sequencer = the_sequencer();
     let listener = Announced::new("listener");
-    let a = Client::open(&unique("sub-a"), UmpVersion::Midi2).expect("a");
-    let b = Client::open(&unique("sub-b"), UmpVersion::Midi2).expect("b");
+    let a = Client::open(&unique("sub-a"), MidiVersion::Midi2).expect("a");
+    let b = Client::open(&unique("sub-b"), MidiVersion::Midi2).expect("b");
     let caps = PortCaps::READ | PortCaps::WRITE | PortCaps::SUBS_READ | PortCaps::SUBS_WRITE;
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let pa = a.open_port("a", caps, kind).expect("a's port");
@@ -974,7 +974,7 @@ fn a_subscription_and_its_removal_are_announced_with_both_addresses() {
 fn a_deleted_port_is_announced_and_unlisted() {
     let _sequencer = the_sequencer();
     let listener = Announced::new("listener-port");
-    let client = Client::open(&unique("del"), UmpVersion::Midi2).expect("client");
+    let client = Client::open(&unique("del"), MidiVersion::Midi2).expect("client");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let keep = client
         .open_port("keep", PortCaps::READ, kind)
@@ -1002,7 +1002,7 @@ fn a_deleted_port_is_announced_and_unlisted() {
 #[test]
 fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
     let _sequencer = the_sequencer();
-    let client = Client::open(&unique("queue"), UmpVersion::Midi2).expect("a client");
+    let client = Client::open(&unique("queue"), MidiVersion::Midi2).expect("a client");
     let mut kept: Vec<Queue> = Vec::new();
     while let Ok(queue) = client.start_queue() {
         kept.push(queue);
@@ -1030,8 +1030,8 @@ fn a_freed_queue_frees_its_slot_and_a_failed_timestamping_takes_none() {
 #[test]
 fn a_scheduled_send_holds_one_pool_cell_until_the_queue_delivers_it() {
     let _sequencer = the_sequencer();
-    let sender = Client::open(&unique("pool-sender"), UmpVersion::Midi2).expect("sender");
-    let receiver = Client::open(&unique("pool-receiver"), UmpVersion::Midi2).expect("receiver");
+    let sender = Client::open(&unique("pool-sender"), MidiVersion::Midi2).expect("sender");
+    let receiver = Client::open(&unique("pool-receiver"), MidiVersion::Midi2).expect("receiver");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let out = sender
         .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
@@ -1063,8 +1063,8 @@ fn a_scheduled_send_holds_one_pool_cell_until_the_queue_delivers_it() {
 #[test]
 fn a_queue_counts_the_events_scheduled_on_it() {
     let _sequencer = the_sequencer();
-    let sender = Client::open(&unique("events-sender"), UmpVersion::Midi2).expect("sender");
-    let receiver = Client::open(&unique("events-receiver"), UmpVersion::Midi2).expect("receiver");
+    let sender = Client::open(&unique("events-sender"), MidiVersion::Midi2).expect("sender");
+    let receiver = Client::open(&unique("events-receiver"), MidiVersion::Midi2).expect("receiver");
     let kind = PortType::MIDI_GENERIC | PortType::APPLICATION;
     let out = sender
         .open_port("out", PortCaps::READ | PortCaps::SUBS_READ, kind)
@@ -1093,7 +1093,7 @@ fn a_queue_counts_the_events_scheduled_on_it() {
 #[test]
 fn a_received_event_names_its_source_and_dest() {
     let _sequencer = the_sequencer();
-    let pair = Pair::new("route", UmpVersion::Midi1);
+    let pair = Pair::new("route", MidiVersion::Midi1);
     let note = Voice::NoteOn {
         note: key(60),
         velocity: u7(100),
@@ -1114,7 +1114,7 @@ fn a_received_event_names_its_source_and_dest() {
     // The announcement comes from the system client's Announce port, to the subscriber.
     let watcher = Announced::new("route-announce");
     watcher.drain();
-    let late = Client::open(&unique("late"), UmpVersion::Midi2).expect("a client");
+    let late = Client::open(&unique("late"), MidiVersion::Midi2).expect("a client");
     let id = late.id();
     loop {
         match watcher.client.read_event().expect("a read") {

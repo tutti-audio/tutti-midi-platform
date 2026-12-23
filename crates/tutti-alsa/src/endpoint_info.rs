@@ -83,11 +83,11 @@ pub struct EndpointInfo {
     /// Its Device Identity (M2-104 §7.1.3), when the record holds one: a record
     /// whose manufacturer bytes are no id (the kernel's zero before a device
     /// answers) has none.
-    pub device: Option<IdentityReply>,
+    pub identity: Option<IdentityReply>,
     /// Its Product Instance Id (§7.1.5), when the record holds a valid one. The
     /// record's field is 128 bytes and the Id at most 42, so every Id fits. An
     /// empty field is the record's "no Id", so an empty Id reads as `None`.
-    pub instance: Option<ProductInstanceId>,
+    pub product_instance_id: Option<ProductInstanceId>,
     /// Its blocks, by number, as many as the sequencer answered for. A value the record has
     /// that the spec does not define is the field's reserved raw, as read, except where the
     /// kernel has already changed it when it filled the record from a device's Function Block
@@ -409,8 +409,8 @@ impl Client {
             protocol: protocol_of(protocol),
             info: endpoint_info_of(version, flags, count, caps)?,
             name: ep_name,
-            device: words.device(),
-            instance: instance
+            identity: words.device(),
+            product_instance_id: instance
                 .as_deref()
                 .and_then(|text| ProductInstanceId::new(text).ok()),
             blocks,

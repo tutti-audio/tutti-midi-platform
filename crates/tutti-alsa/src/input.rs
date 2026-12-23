@@ -119,7 +119,7 @@ impl Client {
     /// [`Error::Number`] for an event whose source or destination is no address, and
     /// `snd_seq_ump_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
     /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
-    /// lost"; the FIFO is cleared), which [`Error::overrun`] names.
+    /// lost"; the FIFO is cleared), which [`Error::is_overrun`] names.
     pub fn read_event(&self) -> Result<Option<Event>, Error> {
         let mut ev: *mut sys::snd_seq_ump_event_t = std::ptr::null_mut();
         // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On

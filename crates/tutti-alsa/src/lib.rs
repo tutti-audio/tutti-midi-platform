@@ -42,10 +42,10 @@
 //! Listing the clients, then reading what a port receives:
 //!
 //! ```no_run
-//! use tutti_alsa::{Client, Event, PortCaps, PortType, UmpVersion};
+//! use tutti_alsa::{Client, Event, PortCaps, PortType, MidiVersion};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let client = Client::open("example", UmpVersion::Midi2)?;
+//! let client = Client::open("example", MidiVersion::Midi2)?;
 //! for info in client.clients()? {
 //!     let info = info?;
 //!     println!("{} {}", info.id.get(), info.name);
@@ -100,7 +100,7 @@ mod sys;
 #[cfg(alsa_ump_create)]
 mod ump_endpoint;
 
-pub use client::{Client, ClientId, MAX_CLIENT_NAME, UmpVersion};
+pub use client::{Client, ClientId, MAX_CLIENT_NAME, MidiVersion};
 pub use clock::Queue;
 pub use endpoint_info::EndpointInfo;
 pub use error::{Error, Operation};

@@ -68,7 +68,7 @@ pub(crate) fn client_name(name: &str) -> Result<CString, Error> {
 /// The MIDI protocol a UMP client asks the kernel to deliver (and to convert
 /// to, at the port boundary, from what a source sends).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum UmpVersion {
+pub enum MidiVersion {
     /// MIDI 1.0 in UMP packets (type 2): a MIDI 1.0 source arrives as it is, and
     /// a MIDI 2.0 source is narrowed by the kernel.
     Midi1,
@@ -77,7 +77,7 @@ pub enum UmpVersion {
     Midi2,
 }
 
-impl UmpVersion {
+impl MidiVersion {
     /// What a client record's MIDI version says: `None` for a legacy client.
     ///
     /// # Errors
@@ -104,7 +104,7 @@ impl UmpVersion {
 }
 
 /// The version a client that speaks `protocol` asks for.
-impl From<Protocol> for UmpVersion {
+impl From<Protocol> for MidiVersion {
     fn from(protocol: Protocol) -> Self {
         match protocol {
             Protocol::Midi1 => Self::Midi1,
@@ -114,11 +114,11 @@ impl From<Protocol> for UmpVersion {
 }
 
 /// The protocol a client of `version` speaks.
-impl From<UmpVersion> for Protocol {
-    fn from(version: UmpVersion) -> Self {
+impl From<MidiVersion> for Protocol {
+    fn from(version: MidiVersion) -> Self {
         match version {
-            UmpVersion::Midi1 => Self::Midi1,
-            UmpVersion::Midi2 => Self::Midi2,
+            MidiVersion::Midi1 => Self::Midi1,
+            MidiVersion::Midi2 => Self::Midi2,
         }
     }
 }
@@ -163,9 +163,9 @@ impl Client {
     ///
     /// [`Error::NameTooLong`] for a name past 63 bytes; else the step that failed, with
     /// alsa-lib's code.
-    pub fn open(name: &str, version: UmpVersion) -> Result<Self, Error> {
+    pub fn open(name: &str, version: MidiVersion) -> Result<Self, Error> {
         let client = Self::open_plain(name)?;
-        client.set_ump_version(version)?;
+        client.set_midi_version(version)?;
         Ok(client)
     }
 
@@ -191,7 +191,7 @@ impl Client {
     /// # Errors
     ///
     /// `snd_seq_set_client_midi_version`'s code.
-    pub fn set_ump_version(&self, version: UmpVersion) -> Result<(), Error> {
+    pub fn set_midi_version(&self, version: MidiVersion) -> Result<(), Error> {
         // SAFETY: `self.seq` is open.
         let rc = unsafe { sys::snd_seq_set_client_midi_version(self.seq, version.raw()) };
         check(rc, Operation::SetClientMidiVersion).map(drop)
@@ -301,10 +301,10 @@ impl Client {
     ///
     /// ```no_run
     /// use rustix::event::{PollFd, PollFlags, poll};
-    /// use tutti_alsa::{Client, UmpVersion};
+    /// use tutti_alsa::{Client, MidiVersion};
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::open("example", UmpVersion::Midi2)?;
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
     /// let descriptors = client.input_descriptors()?;
     /// let mut polls: Vec<_> = descriptors
     ///     .iter()
@@ -387,11 +387,11 @@ mod tests {
     /// as one of them.
     #[test]
     fn a_client_midi_version_reads_as_seq_h_numbers_it() {
-        assert_eq!(UmpVersion::from_raw(0).unwrap(), None);
-        assert_eq!(UmpVersion::from_raw(1).unwrap(), Some(UmpVersion::Midi1));
-        assert_eq!(UmpVersion::from_raw(2).unwrap(), Some(UmpVersion::Midi2));
+        assert_eq!(MidiVersion::from_raw(0).unwrap(), None);
+        assert_eq!(MidiVersion::from_raw(1).unwrap(), Some(MidiVersion::Midi1));
+        assert_eq!(MidiVersion::from_raw(2).unwrap(), Some(MidiVersion::Midi2));
         assert!(matches!(
-            UmpVersion::from_raw(3),
+            MidiVersion::from_raw(3),
             Err(Error::OsValue { value: 3, .. })
         ));
     }
@@ -400,8 +400,8 @@ mod tests {
     #[test]
     fn a_protocol_is_the_version_seq_h_numbers_for_it() {
         for (protocol, raw) in [(Protocol::Midi1, 1), (Protocol::Midi2, 2)] {
-            assert_eq!(UmpVersion::from(protocol).raw(), raw);
-            assert_eq!(Protocol::from(UmpVersion::from(protocol)), protocol);
+            assert_eq!(MidiVersion::from(protocol).raw(), raw);
+            assert_eq!(Protocol::from(MidiVersion::from(protocol)), protocol);
         }
     }
 

@@ -6,7 +6,7 @@ use std::ffi::CStr;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::os::raw::c_char;
 
-use crate::client::{Client, ClientId, UmpVersion, c_name};
+use crate::client::{Client, ClientId, MidiVersion, c_name};
 use crate::error::{ENOENT, ENXIO, Error, Operation, check};
 use crate::record::Record;
 use crate::sys;
@@ -372,9 +372,9 @@ pub struct ClientInfo {
     pub id: ClientId,
     /// The client's name (`snd_seq_client_info_get_name`).
     pub name: String,
-    /// The UMP protocol the client declared (`snd_seq_client_info_get_midi_version`),
+    /// The MIDI version the client declared (`snd_seq_client_info_get_midi_version`),
     /// with or without a UMP Endpoint record; `None` for a legacy client.
-    pub ump_version: Option<UmpVersion>,
+    pub midi_version: Option<MidiVersion>,
 }
 
 /// One port the sequencer lists (`snd_seq_query_next_port`).
@@ -417,7 +417,7 @@ fn client_of(record: &Record<sys::snd_seq_client_info_t>) -> Result<ClientInfo, 
     Ok(ClientInfo {
         id: ClientId::from_int(id).ok_or(Error::Number { what: "client", id })?,
         name,
-        ump_version: UmpVersion::from_raw(version)?,
+        midi_version: MidiVersion::from_raw(version)?,
     })
 }
 

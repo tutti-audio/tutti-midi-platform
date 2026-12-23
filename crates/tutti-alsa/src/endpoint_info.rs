@@ -52,7 +52,7 @@ const BLOCK_IS_LOWSPEED: u32 = 2;
 
 #[cfg(alsa_ump_create)]
 /// A name as a C string; none is the empty name.
-pub(crate) fn c_name_of(name: Option<&str>) -> Result<CString, Error> {
+pub(crate) fn c_name_or_empty(name: Option<&str>) -> Result<CString, Error> {
     name.map_or_else(|| Ok(CString::default()), c_name)
 }
 
@@ -132,7 +132,7 @@ impl IdentityNumbers {
     /// The Device Identity the numbers are, or `None` when the record holds what
     /// the spec cannot: manufacturer bytes that are no id, a non-zero top byte
     /// of the manufacturer word, or any byte past 7 bits.
-    fn device(self) -> Option<IdentityReply> {
+    fn to_identity_reply(self) -> Option<IdentityReply> {
         let [0, a, b, c] = self.manufacturer.to_be_bytes() else {
             return None;
         };
@@ -179,7 +179,7 @@ impl BlockFields {
     ///
     /// [`Error::OsValue`] for a number past a byte, and for a UI hint the spec's two-bit
     /// field does not hold.
-    fn info(self) -> Result<Info, Error> {
+    fn to_info(self) -> Result<Info, Error> {
         let midi1 = match (
             self.flags & BLOCK_IS_MIDI1 != 0,
             self.flags & BLOCK_IS_LOWSPEED != 0,
@@ -216,7 +216,7 @@ impl BlockFields {
 
     #[cfg(alsa_ump_create)]
     /// The numbers that record block `number` as `block`.
-    pub(crate) fn of(number: Number, block: &Block) -> Self {
+    pub(crate) fn from_block(number: Number, block: &Block) -> Self {
         Self {
             id: u32::from(number.get()),
             active: block.is_active(),
@@ -238,7 +238,7 @@ impl BlockFields {
 }
 
 /// The protocol in use as the record's bits name it: the two protocol bits, which fit a byte.
-fn protocol_of(bits: u32) -> MaybeReserved<Protocol> {
+fn protocol_from_bits(bits: u32) -> MaybeReserved<Protocol> {
     let raw = u8::try_from((bits & (PROTO_MIDI1 | PROTO_MIDI2)) >> PROTO_MIDI_SHIFT)
         .expect("two bits fit a byte");
     MaybeReserved::from_raw(raw)
@@ -259,7 +259,7 @@ pub(crate) fn protocol_bits(protocol: Protocol) -> u32 {
 /// # Errors
 ///
 /// [`Error::OsValue`] for a version or a count past a byte.
-fn endpoint_info_of(
+fn endpoint_info_from_words(
     version: u32,
     flags: u32,
     num_blocks: u32,
@@ -352,11 +352,11 @@ impl Client {
     /// being absent.
     pub fn endpoint_info(&self, client: ClientId) -> Result<Option<EndpointInfo>, Error> {
         let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
-        // SAFETY: `self.raw()` is open and `info` is a live record; the call's
+        // SAFETY: `self.as_ptr()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
         let rc = unsafe {
             sys::snd_seq_get_ump_endpoint_info(
-                self.raw(),
+                self.as_ptr(),
                 i32::from(client.get()),
                 info.as_ptr().cast(),
             )
@@ -406,10 +406,10 @@ impl Client {
             blocks.extend(self.function_block_info(client, number)?);
         }
         Ok(Some(EndpointInfo {
-            protocol: protocol_of(protocol),
-            info: endpoint_info_of(version, flags, count, caps)?,
+            protocol: protocol_from_bits(protocol),
+            info: endpoint_info_from_words(version, flags, count, caps)?,
             name: ep_name,
-            identity: words.device(),
+            identity: words.to_identity_reply(),
             product_instance_id: instance
                 .as_deref()
                 .and_then(|text| ProductInstanceId::new(text).ok()),
@@ -425,11 +425,11 @@ impl Client {
         number: Number,
     ) -> Result<Option<FunctionBlockInfo>, Error> {
         let info = Record::<sys::snd_ump_block_info_t>::new()?;
-        // SAFETY: `self.raw()` is open and `info` is a live record; the call's
+        // SAFETY: `self.as_ptr()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
         let rc = unsafe {
             sys::snd_seq_get_ump_block_info(
-                self.raw(),
+                self.as_ptr(),
                 i32::from(client.get()),
                 i32::from(number.get()),
                 info.as_ptr().cast(),
@@ -458,7 +458,7 @@ impl Client {
             )
         };
         Ok(Some(FunctionBlockInfo {
-            info: fields.info()?,
+            info: fields.to_info()?,
             name: block_name,
         }))
     }
@@ -521,13 +521,13 @@ mod tests {
             model: 0x4433,
             revision: [0x55, 0x66, 0x77, 0x7F],
         };
-        assert_eq!(words.device(), Some(identity()));
+        assert_eq!(words.to_identity_reply(), Some(identity()));
         let one_byte = IdentityNumbers {
             manufacturer: 0x7D_00_00,
             ..words
         };
         assert_eq!(
-            one_byte.device(),
+            one_byte.to_identity_reply(),
             Some(IdentityReply {
                 manufacturer: ManufacturerId::NON_COMMERCIAL,
                 ..identity()
@@ -538,11 +538,11 @@ mod tests {
             manufacturer: 0,
             ..words
         };
-        assert_eq!(unset.device(), None);
+        assert_eq!(unset.to_identity_reply(), None);
         let wide = |edit: fn(&mut IdentityNumbers)| {
             let mut w = words;
             edit(&mut w);
-            w.device()
+            w.to_identity_reply()
         };
         assert_eq!(wide(|w| w.family = 0x2280), None);
         assert_eq!(wide(|w| w.model = 0x8033), None);
@@ -575,7 +575,7 @@ mod tests {
     /// A record the spec can hold reads as the Function Block Info it says.
     #[test]
     fn a_record_the_spec_holds_reads_as_the_info_it_says() {
-        let info = fields().info().unwrap();
+        let info = fields().to_info().unwrap();
         assert_eq!(info.number.value().map(Number::get), Some(3));
         assert_eq!(
             info.direction,
@@ -598,7 +598,7 @@ mod tests {
     /// block that is no port is no port.
     #[test]
     fn the_flag_bits_are_the_midi1_port_value() {
-        let port = |flags| BlockFields { flags, ..fields() }.info().unwrap().midi1;
+        let port = |flags| BlockFields { flags, ..fields() }.to_info().unwrap().midi1;
         let value = |bandwidth| Some(MaybeReserved::Value(bandwidth));
         assert_eq!(port(0), None);
         assert_eq!(port(BLOCK_IS_LOWSPEED), None);
@@ -621,7 +621,7 @@ mod tests {
             first_group: 200,
             ..fields()
         }
-        .info()
+        .to_info()
         .unwrap();
         assert!(matches!(info.direction, MaybeReserved::Reserved(r) if r.get() == 0));
         assert!(matches!(info.number, MaybeReserved::Reserved(r) if r.get() == 40));
@@ -636,7 +636,7 @@ mod tests {
         let refused = |edit: fn(&mut BlockFields), what, value| {
             let mut record = fields();
             edit(&mut record);
-            is_os_value_of(what, value)(&record.info())
+            is_os_value_of(what, value)(&record.to_info())
         };
         assert!(refused(|r| r.id = 256, "Function Block number", 256));
         assert!(refused(|r| r.direction = 300, "direction", 300));
@@ -660,7 +660,7 @@ mod tests {
                 ui_hint,
                 ..fields()
             }
-            .info()
+            .to_info()
             .map(|info| info.user_interface_hint)
         };
         assert!(matches!(hint(0), Ok(UserInterfaceHint::Unknown)));
@@ -683,7 +683,7 @@ mod tests {
                 midi_ci_version,
                 ..fields()
             }
-            .info()
+            .to_info()
             .unwrap()
             .midi_ci_version
         };
@@ -701,20 +701,21 @@ mod tests {
     #[test]
     fn the_protocol_bits_read_as_the_spec_names_them() {
         assert_eq!(
-            protocol_of(PROTO_MIDI1),
+            protocol_from_bits(PROTO_MIDI1),
             MaybeReserved::Value(Protocol::Midi1)
         );
         assert_eq!(
-            protocol_of(PROTO_MIDI2 | PROTO_JRTS_TX),
+            protocol_from_bits(PROTO_MIDI2 | PROTO_JRTS_TX),
             MaybeReserved::Value(Protocol::Midi2)
         );
-        assert!(matches!(protocol_of(0), MaybeReserved::Reserved(r) if r.get() == 0));
+        assert!(matches!(protocol_from_bits(0), MaybeReserved::Reserved(r) if r.get() == 0));
         assert!(matches!(
-            protocol_of(PROTO_MIDI1 | PROTO_MIDI2),
+            protocol_from_bits(PROTO_MIDI1 | PROTO_MIDI2),
             MaybeReserved::Reserved(r) if r.get() == 3
         ));
         let info =
-            endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX).unwrap();
+            endpoint_info_from_words(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX)
+                .unwrap();
         assert_eq!(info.version, UmpVersion::V1_1);
         assert!(info.static_function_blocks);
         assert_eq!(info.protocols, Some(Protocols::Midi2));
@@ -726,7 +727,7 @@ mod tests {
     #[test]
     fn a_block_count_above_32_is_reserved_and_one_past_a_byte_is_refused() {
         let count = |num_blocks| {
-            endpoint_info_of(0, 0, num_blocks, 0).map(|info| info.number_of_function_blocks)
+            endpoint_info_from_words(0, 0, num_blocks, 0).map(|info| info.number_of_function_blocks)
         };
         assert!(matches!(count(32), Ok(MaybeReserved::Value(c)) if c.get() == 32));
         assert!(matches!(count(33), Ok(MaybeReserved::Reserved(r)) if r.get() == 33));
@@ -739,7 +740,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            endpoint_info_of(0x1_0000, 0, 0, 0),
+            endpoint_info_from_words(0x1_0000, 0, 0, 0),
             Err(Error::OsValue {
                 what: "UMP major version",
                 ..
@@ -752,11 +753,11 @@ mod tests {
     #[test]
     fn a_name_is_nul_free_or_refused() {
         assert!(matches!(
-            c_name_of(Some("a\0b")),
+            c_name_or_empty(Some("a\0b")),
             Err(Error::NulInName { .. })
         ));
-        assert_eq!(c_name_of(None).unwrap().as_bytes(), b"");
-        assert_eq!(c_name_of(Some("ok")).unwrap().as_bytes(), b"ok");
+        assert_eq!(c_name_or_empty(None).unwrap().as_bytes(), b"");
+        assert_eq!(c_name_or_empty(Some("ok")).unwrap().as_bytes(), b"ok");
     }
 
     /// The record's numbers are the Device Identity Notification's bytes (M2-104
@@ -778,10 +779,13 @@ mod tests {
         };
         assert_eq!(IdentityNumbers::from_device(&one).manufacturer, 0x7D_00_00);
         assert_eq!(
-            IdentityNumbers::from_device(&identity()).device(),
+            IdentityNumbers::from_device(&identity()).to_identity_reply(),
             Some(identity())
         );
-        assert_eq!(IdentityNumbers::from_device(&one).device(), Some(one));
+        assert_eq!(
+            IdentityNumbers::from_device(&one).to_identity_reply(),
+            Some(one)
+        );
     }
 
     /// The numbers that record a block, read back, are the Function Block Info it reports.
@@ -811,12 +815,12 @@ mod tests {
         for (block, number) in blocks.iter().zip([0, 1, 30, 31]) {
             let number = Number::new(number).unwrap();
             assert_eq!(
-                BlockFields::of(number, block).info().unwrap(),
+                BlockFields::from_block(number, block).to_info().unwrap(),
                 Info::from((number, block))
             );
         }
         assert_eq!(
-            BlockFields::of(Number::new(3).unwrap(), &blocks[0]),
+            BlockFields::from_block(Number::new(3).unwrap(), &blocks[0]),
             fields()
         );
     }
@@ -827,9 +831,10 @@ mod tests {
     #[test]
     fn the_offered_numbers_survive_a_publish_and_a_read() {
         let info =
-            endpoint_info_of(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX).unwrap();
+            endpoint_info_from_words(0x0101, EP_STATIC_BLOCKS, 2, PROTO_MIDI2 | PROTO_JRTS_RX)
+                .unwrap();
         assert_eq!(protocol_caps_bits(&info), PROTO_MIDI2 | PROTO_JRTS_RX);
-        let back = endpoint_info_of(
+        let back = endpoint_info_from_words(
             version_word(info.version),
             endpoint_flags(&info),
             2,
@@ -840,7 +845,7 @@ mod tests {
         assert_eq!(back.protocols, info.protocols);
         assert!(back.static_function_blocks);
         assert_eq!(
-            protocol_bits(protocol_of(PROTO_MIDI2).value().unwrap()),
+            protocol_bits(protocol_from_bits(PROTO_MIDI2).value().unwrap()),
             PROTO_MIDI2
         );
     }

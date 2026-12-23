@@ -24,8 +24,8 @@ mod coremidi {
         // SAFETY: plain getters on a live endpoint object.
         let (source, destination) = unsafe { (endpoint.MIDISource(), endpoint.MIDIDestination()) };
         UmpEndpoint {
-            source: UniqueId::of(source),
-            destination: UniqueId::of(destination),
+            source: UniqueId::from_object(source),
+            destination: UniqueId::from_object(destination),
         }
     }
 

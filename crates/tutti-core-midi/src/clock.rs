@@ -92,13 +92,13 @@ mod coremidi {
                 let mut info = mach_timebase_info_data_t { numer: 0, denom: 0 };
                 // SAFETY: `info` is a valid out-pointer.
                 let rc = unsafe { mach_timebase_info(&mut info) };
-                Timebase::read(rc, info.numer, info.denom)
+                Timebase::from_call(rc, info.numer, info.denom)
             })
             .clone()
         }
 
         /// What `mach_timebase_info` returned: its `kern_return_t` and the ratio it wrote.
-        fn read(rc: i32, numer: u32, denom: u32) -> Result<Self, Error> {
+        fn from_call(rc: i32, numer: u32, denom: u32) -> Result<Self, Error> {
             if rc != KERN_SUCCESS {
                 return Err(Error::Os {
                     operation: Operation::MachTimebaseInfo,
@@ -209,18 +209,18 @@ mod coremidi {
         fn a_failed_read_is_an_error_and_no_assumed_ratio() {
             // `KERN_FAILURE` is 5.
             assert_eq!(
-                Timebase::read(5, 125, 3),
+                Timebase::from_call(5, 125, 3),
                 Err(Error::Os {
                     operation: Operation::MachTimebaseInfo,
                     code: 5
                 })
             );
             assert_eq!(
-                Timebase::read(0, 125, 0),
+                Timebase::from_call(0, 125, 0),
                 Err(Error::NoObject(Operation::MachTimebaseInfo))
             );
             assert_eq!(
-                Timebase::read(0, 125, 3),
+                Timebase::from_call(0, 125, 3),
                 Ok(Timebase::new(125, 3).unwrap())
             );
         }

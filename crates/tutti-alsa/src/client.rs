@@ -95,7 +95,7 @@ impl MidiVersion {
         }
     }
 
-    fn raw(self) -> i32 {
+    fn to_raw(self) -> i32 {
         match self {
             Self::Midi1 => sys::SND_SEQ_CLIENT_UMP_MIDI_1_0,
             Self::Midi2 => sys::SND_SEQ_CLIENT_UMP_MIDI_2_0,
@@ -193,7 +193,7 @@ impl Client {
     /// `snd_seq_set_client_midi_version`'s code.
     pub fn set_midi_version(&self, version: MidiVersion) -> Result<(), Error> {
         // SAFETY: `self.seq` is open.
-        let rc = unsafe { sys::snd_seq_set_client_midi_version(self.seq, version.raw()) };
+        let rc = unsafe { sys::snd_seq_set_client_midi_version(self.seq, version.to_raw()) };
         check(rc, Operation::SetClientMidiVersion).map(drop)
     }
 
@@ -257,7 +257,7 @@ impl Client {
     pub fn poll_descriptors(&self) -> Result<Vec<libc::pollfd>, Error> {
         let events = libc::POLLIN;
         // SAFETY: `self` is open.
-        let rc = unsafe { sys::snd_seq_poll_descriptors_count(self.raw(), events) };
+        let rc = unsafe { sys::snd_seq_poll_descriptors_count(self.as_ptr(), events) };
         let count = check(rc, Operation::PollDescriptorsCount)?;
         let space = count as usize;
         let mut polls = vec![
@@ -272,7 +272,7 @@ impl Client {
         // alsa-lib writes at most that many.
         let rc = unsafe {
             sys::snd_seq_poll_descriptors(
-                self.raw(),
+                self.as_ptr(),
                 polls.as_mut_ptr().cast(),
                 c_uint::try_from(space).unwrap_or(c_uint::MAX),
                 events,
@@ -340,7 +340,7 @@ impl Client {
         // write; `revents` is a valid out-pointer.
         let rc = unsafe {
             sys::snd_seq_poll_descriptors_revents(
-                self.raw(),
+                self.as_ptr(),
                 polls.as_mut_ptr().cast(),
                 c_uint::try_from(polls.len()).unwrap_or(c_uint::MAX),
                 &mut revents,
@@ -366,7 +366,7 @@ impl Client {
     }
 
     /// The sequencer handle, for the crate's other modules.
-    pub(crate) fn raw(&self) -> *mut sys::snd_seq_t {
+    pub(crate) fn as_ptr(&self) -> *mut sys::snd_seq_t {
         self.seq
     }
 }
@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn a_protocol_is_the_version_seq_h_numbers_for_it() {
         for (protocol, raw) in [(Protocol::Midi1, 1), (Protocol::Midi2, 2)] {
-            assert_eq!(MidiVersion::from(protocol).raw(), raw);
+            assert_eq!(MidiVersion::from(protocol).to_raw(), raw);
             assert_eq!(Protocol::from(MidiVersion::from(protocol)), protocol);
         }
     }

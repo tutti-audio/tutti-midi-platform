@@ -45,10 +45,10 @@
 //! The models in `loom_model` and the tests above run this code. They cover the
 //! registry, the slot, the closing flag and the two waits. They do not cover the
 //! buffer protocol in `input`: the callback's `Buffer::done` hand-back (`MarkDone`)
-//! and the worker's `driver_closed()` check followed by `midiInAddBuffer`. That
+//! and the worker's `is_driver_closed()` check followed by `midiInAddBuffer`. That
 //! protocol is not modelled, because it is built from the OS's `MIDIHDR`, `Buffer`
 //! and `Shared`, which exist only on Windows; its soundness is argued by the close's
-//! order (the worker is joined before `midiInClose`) and the `driver_closed()`
+//! order (the worker is joined before `midiInClose`) and the `is_driver_closed()`
 //! check before each queueing, not checked by an exhaustive schedule.
 
 #![deny(unsafe_code)]
@@ -93,7 +93,7 @@ pub(crate) struct Slot<S> {
 impl<S> Slot<S> {
     /// Whether the owner has begun to close: what a callback already inside
     /// does not start now, and what the worker no longer feeds.
-    pub(crate) fn closing(&self) -> bool {
+    pub(crate) fn is_closing(&self) -> bool {
         self.closing.load(Ordering::Acquire)
     }
 
@@ -107,7 +107,7 @@ impl<S> Slot<S> {
 
     /// Whether a callback has recorded the driver's close. Read by a reset and close,
     /// which runs after every callback has left, so it reads the final value.
-    pub(crate) fn driver_closed(&self) -> bool {
+    pub(crate) fn is_driver_closed(&self) -> bool {
         self.driver_closed.load(Ordering::Acquire)
     }
 }
@@ -344,7 +344,7 @@ impl Deadline {
 
     /// Whether `timeout` has passed since the first look. `now` is a time from any
     /// origin the caller keeps.
-    fn passed(&mut self, now: Duration) -> bool {
+    fn has_passed(&mut self, now: Duration) -> bool {
         let started_at = *self.started_at.get_or_insert(now);
         now.saturating_sub(started_at) >= self.timeout
     }
@@ -387,7 +387,7 @@ impl<'r, S> WaitForCallbacks<'r, S> {
                 deadline: self.deadline,
             });
         }
-        if self.deadline.passed(now) {
+        if self.deadline.has_passed(now) {
             return CallbacksPoll::TimedOut(self.registered.leak());
         }
         CallbacksPoll::Pending(self)
@@ -418,7 +418,7 @@ impl<'r, S> NoCallbacks<'r, S> {
     /// After a driver close ([`Slot::set_driver_closed`]) `f` does not run and
     /// the state is [`Leaked`].
     pub(crate) fn reset_and_close(self, f: impl FnOnce(&Slot<S>) -> bool) -> AfterClose<'r, S> {
-        if !self.registered.slot.driver_closed() && f(&self.registered.slot) {
+        if !self.registered.slot.is_driver_closed() && f(&self.registered.slot) {
             AfterClose::Closed(WaitForMimClose {
                 registered: self.registered,
                 deadline: self.deadline,
@@ -470,7 +470,7 @@ impl<'r, S> WaitForMimClose<'r, S> {
         {
             return MimClosePoll::Received;
         }
-        if self.deadline.passed(now) {
+        if self.deadline.has_passed(now) {
             return MimClosePoll::TimedOut(self.registered.leak());
         }
         MimClosePoll::Pending(self)
@@ -515,7 +515,7 @@ impl WaitForWorker {
         if ended {
             return WorkerPoll::Ended;
         }
-        if self.deadline.passed(now) {
+        if self.deadline.has_passed(now) {
             return WorkerPoll::TimedOut;
         }
         WorkerPoll::Pending(self)
@@ -593,9 +593,9 @@ mod tests {
         let registry = Registry::new();
         let owner = registry.open(());
         let inside = registry.enter(owner.id()).expect("open");
-        assert!(!inside.closing());
+        assert!(!inside.is_closing());
         let _callback_wait = owner.begin_close(TIMEOUT);
-        assert!(inside.closing());
+        assert!(inside.is_closing());
     }
 
     #[test]
@@ -603,7 +603,7 @@ mod tests {
         let registry = Registry::new();
         let owner = registry.open(());
         let id = owner.id();
-        assert!(!owner.slot().closing());
+        assert!(!owner.slot().is_closing());
         let _callback_wait = owner.begin_close(TIMEOUT);
         assert!(registry.enter(id).is_none());
     }
@@ -674,21 +674,21 @@ mod tests {
         let registry = Registry::new();
         let owner = registry.open(());
         let inside = registry.enter(owner.id()).expect("open");
-        assert!(!inside.driver_closed());
+        assert!(!inside.is_driver_closed());
         inside.set_driver_closed();
         drop(inside);
         let closed = owner
             .begin_close(TIMEOUT)
             .poll(Duration::ZERO)
             .into_no_callbacks();
-        assert!(closed.driver_closed());
+        assert!(closed.is_driver_closed());
 
         let fresh = registry.open(()).begin_close(TIMEOUT);
         assert!(
             !fresh
                 .poll(Duration::ZERO)
                 .into_no_callbacks()
-                .driver_closed()
+                .is_driver_closed()
         );
     }
 
@@ -1128,7 +1128,7 @@ mod loom_model {
                 .collect();
             let slot = owner.slot();
             let closed = wait(owner.begin_close(Duration::MAX));
-            assert!(slot.closing());
+            assert!(slot.is_closing());
             drop(slot);
             if callbacks.len() > 1 {
                 // With several callbacks the model is large already: the driver's

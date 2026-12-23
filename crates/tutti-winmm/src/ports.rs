@@ -299,7 +299,11 @@ impl Device {
 /// `Ok` when `now`, the report at a listed port's position, is the `listed`
 /// device; [`Error::PortMoved`] when it is another, or the driver reports
 /// nothing there any more.
-fn same_device(operation: Operation, listed: &Device, now: Option<&Device>) -> Result<(), Error> {
+fn check_same_device(
+    operation: Operation,
+    listed: &Device,
+    now: Option<&Device>,
+) -> Result<(), Error> {
     if now.is_some_and(|now| listed.is_same(now)) {
         Ok(())
     } else {
@@ -485,7 +489,7 @@ impl<D: Direction> Port<D> {
     /// [`Error::PortMoved`] when the device at the position is another, or the
     /// driver reports nothing there.
     pub(crate) fn verify(&self) -> Result<(), Error> {
-        same_device(
+        check_same_device(
             D::OPEN,
             &self.device,
             Device::read::<D>(self.index).as_ref(),
@@ -547,10 +551,10 @@ mod tests {
     fn a_position_that_now_holds_another_interface_is_moved() {
         let listed = device(Some(r"\\?\usb#a"), "Keys");
         let same = device(Some(r"\\?\usb#a"), "Keys");
-        assert!(same_device(Operation::MidiInOpen, &listed, Some(&same)).is_ok());
+        assert!(check_same_device(Operation::MidiInOpen, &listed, Some(&same)).is_ok());
         for now in [device(Some(r"\\?\usb#b"), "Keys"), device(None, "Keys")] {
             assert!(matches!(
-                same_device(Operation::MidiInOpen, &listed, Some(&now)),
+                check_same_device(Operation::MidiInOpen, &listed, Some(&now)),
                 Err(Error::PortMoved {
                     operation: Operation::MidiInOpen
                 })
@@ -561,10 +565,15 @@ mod tests {
     #[test]
     fn without_an_interface_the_caps_decide() {
         let listed = device(None, "Keys");
-        assert!(same_device(Operation::MidiOutOpen, &listed, Some(&device(None, "Keys"))).is_ok());
-        assert!(same_device(Operation::MidiOutOpen, &listed, Some(&device(None, "Pads"))).is_err());
         assert!(
-            same_device(
+            check_same_device(Operation::MidiOutOpen, &listed, Some(&device(None, "Keys"))).is_ok()
+        );
+        assert!(
+            check_same_device(Operation::MidiOutOpen, &listed, Some(&device(None, "Pads")))
+                .is_err()
+        );
+        assert!(
+            check_same_device(
                 Operation::MidiOutOpen,
                 &listed,
                 Some(&device(Some("x"), "Keys"))
@@ -577,7 +586,7 @@ mod tests {
     fn a_position_that_vanished_is_moved_not_a_bad_device_id() {
         let listed = device(Some(r"\\?\usb#a"), "Keys");
         assert!(matches!(
-            same_device(Operation::MidiOutOpen, &listed, None),
+            check_same_device(Operation::MidiOutOpen, &listed, None),
             Err(Error::PortMoved {
                 operation: Operation::MidiOutOpen
             })

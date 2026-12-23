@@ -44,7 +44,7 @@ impl VirtualSource {
     pub fn new(client: Client, name: &str, protocol: Protocol) -> Result<Self, Error> {
         let protocol = protocol_id(protocol);
         let source_name = CFString::new(name);
-        let client = client.get();
+        let client = client.reference();
 
         let mut source: MIDIEndpointRef = 0;
         // SAFETY: `client` is the live process-wide client; `source_name` outlives
@@ -58,7 +58,7 @@ impl VirtualSource {
             )
         };
         Error::check(Operation::MIDISourceCreateWithProtocol, status)?;
-        let Some(endpoint) = Endpoint::of(source) else {
+        let Some(endpoint) = Endpoint::from_reference(source) else {
             // SAFETY: `source` was created above and is disposed once, here.
             unsafe { MIDIEndpointDispose(source) };
             return Err(Error::NoObject(Operation::MIDISourceCreateWithProtocol));

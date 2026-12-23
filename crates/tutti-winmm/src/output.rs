@@ -9,16 +9,16 @@ use tutti_midi1::{MidiChannel, channel_voice, system};
 
 /// The packed short message of a channel voice `message` on `channel`.
 pub(crate) fn pack_channel_voice(channel: MidiChannel, message: &channel_voice::Message) -> u32 {
-    word(message.to_bytes(channel))
+    to_short_message(message.to_bytes(channel))
 }
 
 /// The packed short message of a system `message`.
 pub(crate) fn pack_system(message: &system::Message) -> u32 {
-    word(message.to_bytes())
+    to_short_message(message.to_bytes())
 }
 
 /// The message's MIDI 1.0 bytes, low byte first, the rest of the word zero.
-fn word(bytes: Bytes) -> u32 {
+fn to_short_message(bytes: Bytes) -> u32 {
     let [status, d1, d2] = bytes.padded();
     u32::from_le_bytes([status, d1, d2, 0])
 }
@@ -42,7 +42,7 @@ mod call {
     use tutti_midi1::{MidiChannel, U7, channel_voice, system};
 
     use super::{pack_channel_voice, pack_system};
-    use crate::error::{Error, Operation, check, last_os};
+    use crate::error::{Error, Operation, check, last_os_error_of};
     use crate::ports::{Caps, Direction, Port, interface, output_caps, sealed::Sealed};
     use windows_sys::Win32::Media::Audio::{midiOutGetNumDevs, midiOutMessage};
 
@@ -195,7 +195,7 @@ mod call {
             // starts unsignalled.
             let done = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
             if done.is_null() {
-                return Err(last_os(Operation::CreateEvent));
+                return Err(last_os_error_of(Operation::CreateEvent));
             }
             let mut handle: HMIDIOUT = std::ptr::null_mut();
             // SAFETY: `handle` is a live out-pointer; `done` is an open event, which
@@ -234,7 +234,7 @@ mod call {
             channel: MidiChannel,
             message: &channel_voice::Message,
         ) -> Result<(), Error> {
-            self.short(pack_channel_voice(channel, message))
+            self.send_short(pack_channel_voice(channel, message))
         }
 
         /// Sends a system common or real time `message` as one short message. A System
@@ -246,10 +246,10 @@ mod call {
         ///
         /// `midiOutShortMsg`'s.
         pub fn send_system(&mut self, message: &system::Message) -> Result<(), Error> {
-            self.short(pack_system(message))
+            self.send_short(pack_system(message))
         }
 
-        fn short(&mut self, packed: u32) -> Result<(), Error> {
+        fn send_short(&mut self, packed: u32) -> Result<(), Error> {
             // SAFETY: `handle` is the open output.
             let code = unsafe { midiOutShortMsg(self.handle, packed) };
             check(Operation::MidiOutShortMsg, code)

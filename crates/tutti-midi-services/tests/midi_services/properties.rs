@@ -16,28 +16,39 @@ use tutti_ump::stream::UmpVersion;
 #[test]
 fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
     for which in [Loopback::A, Loopback::B] {
-        let declared = loopback(which)
+        let declared_info = loopback(which)
             .info
             .expect("the service reads a diagnostic loopback endpoint's info");
         assert!(
-            declared.info.protocols == Protocols::from_bits(true, true),
-            "{which:?}: {declared:?}"
+            declared_info.info.protocols == Protocols::from_bits(true, true),
+            "{which:?}: {declared_info:?}"
         );
         assert!(
-            !declared.info.rx_jr && !declared.info.tx_jr && !declared.info.static_function_blocks
+            !declared_info.info.rx_jr
+                && !declared_info.info.tx_jr
+                && !declared_info.info.static_function_blocks
         );
-        assert_eq!(declared.info.version, UmpVersion { major: 0, minor: 0 });
         assert_eq!(
-            declared.info.number_of_function_blocks,
+            declared_info.info.version,
+            UmpVersion { major: 0, minor: 0 }
+        );
+        assert_eq!(
+            declared_info.info.number_of_function_blocks,
             MaybeReserved::Value(Count::new(0).unwrap())
         );
-        assert!(declared.blocks.is_empty(), "{which:?}: {declared:?}");
+        assert!(
+            declared_info.blocks.is_empty(),
+            "{which:?}: {declared_info:?}"
+        );
         // A loopback endpoint is MIDI 2.0 and nothing on the other side answers its
         // discovery, so `IsEndpointDiscoveryComplete` stays false (read over 35 s on Windows 11
         // 25H2 with MIDI Services Preview 15). Microsoft's `MidiEndpointDeviceInformation` page
         // says it "is true from the moment the endpoint is created" only for "an endpoint that
         // doesn't use discovery in the protocol, such as a MIDI 1.0 device", and calls it "a
         // useful hint, not a promise" that "stays false if discovery was stopped partway".
-        assert!(!declared.discovery_complete, "{which:?}: {declared:?}");
+        assert!(
+            !declared_info.discovery_complete,
+            "{which:?}: {declared_info:?}"
+        );
     }
 }

@@ -56,7 +56,7 @@ impl Notification {
     /// client or port notice, two addresses (`snd_seq_connect_t`) for a subscription and a
     /// client and block (`snd_seq_ev_ump_notify_t`) for a UMP change. Data that is no
     /// address, or no block, is no announcement.
-    pub(crate) fn of(kind: u8, data: [u8; 4]) -> Option<Self> {
+    pub(crate) fn from_event_data(kind: u8, data: [u8; 4]) -> Option<Self> {
         let client = ClientId::new(data[0]);
         let address = |at: usize| {
             Some(Address::new(

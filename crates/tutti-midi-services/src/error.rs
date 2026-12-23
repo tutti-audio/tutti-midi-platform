@@ -481,7 +481,7 @@ impl From<OutOfField> for Error {
 
 impl Error {
     /// The conversion of a failed call `operation` to its error.
-    pub(crate) fn os(operation: Operation) -> impl FnOnce(windows_core::Error) -> Error {
+    pub(crate) fn os_failure(operation: Operation) -> impl FnOnce(windows_core::Error) -> Error {
         move |e| Self::Os {
             operation,
             code: e.code().0,
@@ -583,7 +583,7 @@ mod tests {
     fn a_failed_call_is_the_os_error_of_its_member_with_its_hresult() {
         let failed = windows_core::Error::from(windows_core::HRESULT(-2147024891));
         assert_eq!(
-            Error::os(Operation::Open)(failed),
+            Error::os_failure(Operation::Open)(failed),
             Error::Os {
                 operation: Operation::Open,
                 code: -2147024891,

@@ -259,17 +259,21 @@ impl Error {
 
     /// `Ok` when `raw`, the status `operation` returned, is 0 (`noErr`).
     pub(crate) fn check(operation: Operation, raw: i32) -> Result<(), Self> {
-        status(raw).map_err(|code| Self::Os { operation, code })
+        check_status(raw).map_err(|code| Self::Os { operation, code })
     }
 
     /// What `operation`, a call that writes an out-reference, made: see [`made`].
-    pub(crate) fn made(operation: Operation, raw: i32, reference: u32) -> Result<u32, Self> {
-        made(raw, reference).map_err(|code| Self::Os { operation, code })
+    pub(crate) fn check_created(
+        operation: Operation,
+        raw: i32,
+        reference: u32,
+    ) -> Result<u32, Self> {
+        created_reference(raw, reference).map_err(|code| Self::Os { operation, code })
     }
 }
 
 /// `Ok` for status 0 (`noErr`), the failing status otherwise.
-fn status(raw: i32) -> Result<(), i32> {
+fn check_status(raw: i32) -> Result<(), i32> {
     if raw == 0 { Ok(()) } else { Err(raw) }
 }
 
@@ -280,11 +284,11 @@ fn status(raw: i32) -> Result<(), i32> {
 /// A call is trusted to leave 0 in the reference when it fails, but a reference
 /// it did write is an object that exists: a caller that dropped what it handed
 /// the call for it (a callback box) would leave the object a dangling pointer.
-fn made(raw: i32, reference: u32) -> Result<u32, i32> {
+fn created_reference(raw: i32, reference: u32) -> Result<u32, i32> {
     if reference != 0 {
         return Ok(reference);
     }
-    status(raw).map(|()| reference)
+    check_status(raw).map(|()| reference)
 }
 
 /// A field of a Function Block that holds a reserved value.
@@ -355,14 +359,14 @@ mod error_tests {
 
     #[test]
     fn a_reference_the_call_wrote_is_made_whatever_the_status() {
-        assert_eq!(made(0, 7), Ok(7));
-        assert_eq!(made(-10844, 7), Ok(7));
+        assert_eq!(created_reference(0, 7), Ok(7));
+        assert_eq!(created_reference(-10844, 7), Ok(7));
     }
 
     #[test]
     fn no_reference_is_the_failing_status() {
-        assert_eq!(made(-304, 0), Err(-304));
-        assert_eq!(made(0, 0), Ok(0));
+        assert_eq!(created_reference(-304, 0), Err(-304));
+        assert_eq!(created_reference(0, 0), Ok(0));
     }
 
     /// The status a failure carries is its `OSStatus`: a call's, or an `NSError` code
@@ -393,7 +397,7 @@ mod error_tests {
         );
     }
 
-    fn objc(code: isize) -> Error {
+    fn objc_error(code: isize) -> Error {
         Error::Objc {
             operation: Operation::MIDIUMPMutableEndpointSetEnabled,
             code,
@@ -410,7 +414,7 @@ mod error_tests {
         let id = UniqueId::new(7);
         for error in [
             os(-10842),
-            objc(-10842),
+            objc_error(-10842),
             Error::WrongObjectType(id),
             Error::ObjectChanged {
                 requested: id,
@@ -420,11 +424,11 @@ mod error_tests {
             assert!(error.is_object_not_found(), "{error}");
             assert!(!error.is_not_permitted() && !error.is_server_gone());
         }
-        for error in [os(-10844), objc(-10844)] {
+        for error in [os(-10844), objc_error(-10844)] {
             assert!(error.is_not_permitted(), "{error}");
             assert!(!error.is_object_not_found() && !error.is_server_gone());
         }
-        for error in [os(-304), objc(-304)] {
+        for error in [os(-304), objc_error(-304)] {
             assert!(error.is_server_gone(), "{error}");
             assert!(!error.is_object_not_found() && !error.is_not_permitted());
         }
@@ -441,7 +445,7 @@ mod error_tests {
         assert_eq!(Error::check(op, -1).unwrap_err().operation(), Some(op));
         assert_eq!(Error::NoObject(op).operation(), Some(op));
         assert_eq!(
-            objc(-1).operation(),
+            objc_error(-1).operation(),
             Some(Operation::MIDIUMPMutableEndpointSetEnabled)
         );
         assert_eq!(Error::EndpointGone.operation(), None);
@@ -458,14 +462,14 @@ mod error_tests {
             Some(-10843)
         );
         assert_eq!(Error::check(op, 0), Ok(()));
-        let objc = |code| Error::Objc {
+        let objc_error = |code| Error::Objc {
             operation: op,
             code,
             domain: "NSOSStatusErrorDomain".into(),
             description: "d".into(),
         };
-        assert_eq!(objc(-10844).raw_os_error(), Some(-10844));
-        assert_eq!(objc(isize::MAX).raw_os_error(), None);
+        assert_eq!(objc_error(-10844).raw_os_error(), Some(-10844));
+        assert_eq!(objc_error(isize::MAX).raw_os_error(), None);
         assert_eq!(Error::EndpointGone.raw_os_error(), None);
         assert_eq!(Error::NoObject(op).raw_os_error(), None);
     }

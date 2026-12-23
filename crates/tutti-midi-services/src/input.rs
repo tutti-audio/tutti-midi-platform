@@ -116,7 +116,7 @@ impl Connection {
         F: FnMut(Result<Message, Error>) + Send + 'static,
         G: FnMut(EndpointDeviceEvent) + Send + 'static,
     {
-        let (connection, id) = create(session, endpoint_id, settings)?;
+        let (connection, id) = create_connection(session, endpoint_id, settings)?;
         let fuse = Arc::new(Fuse::new());
         let losses = SharedCounter::new();
         let tokens = match register(&connection, &fuse, &losses, on_message, on_device) {
@@ -203,7 +203,7 @@ impl Connection {
                 words.as_ptr()
             ) -> MidiSendMessageResults
         )?;
-        send_result(result)
+        check_send_result(result)
     }
 
     /// Sends every message of `umps` now, as [`send`](Self::send) does one, in as few calls
@@ -255,7 +255,7 @@ impl Connection {
                 SendMultipleMessagesWordArray(timestamp, 0, len, len, chunk.as_ptr())
                     -> MidiSendMessageResults
             )?;
-            send_result(result)?;
+            check_send_result(result)?;
         }
         Ok(())
     }
@@ -288,16 +288,16 @@ impl Connection {
     /// can be.
     pub fn close(mut self) -> Result<(), Error> {
         self.closed = true;
-        self.undo()
+        self.unregister_and_disconnect()
     }
 
     /// Removes the handlers and has the session disconnect the connection, trying each and
     /// returning the first failure.
-    fn undo(&self) -> Result<(), Error> {
+    fn unregister_and_disconnect(&self) -> Result<(), Error> {
         let mut first = Ok(());
         for token in &self.tokens {
             // Each removal is tried, whatever the ones before it returned.
-            first = first.and(self.remove(*token));
+            first = first.and(self.unregister_handler(*token));
         }
         // A handler whose removal failed receives nothing once the session has disconnected
         // the connection.
@@ -305,10 +305,10 @@ impl Connection {
     }
 
     /// Removes the handler registered under `token`.
-    fn remove(&self, token: Token) -> Result<(), Error> {
+    fn unregister_handler(&self, token: Token) -> Result<(), Error> {
         match token {
             Token::MessageReceived(token) => {
-                let source: IMidiMessageReceivedEventSource = self.source()?;
+                let source: IMidiMessageReceivedEventSource = self.cast_connection()?;
                 call!(
                     Operation::RemoveMessageReceived,
                     source,
@@ -316,7 +316,7 @@ impl Connection {
                 )
             }
             Token::EndpointDeviceDisconnected(token) => {
-                let source: IMidiEndpointConnectionSource = self.source()?;
+                let source: IMidiEndpointConnectionSource = self.cast_connection()?;
                 call!(
                     Operation::RemoveEndpointDeviceDisconnected,
                     source,
@@ -324,7 +324,7 @@ impl Connection {
                 )
             }
             Token::EndpointDeviceReconnected(token) => {
-                let source: IMidiEndpointConnectionSource = self.source()?;
+                let source: IMidiEndpointConnectionSource = self.cast_connection()?;
                 call!(
                     Operation::RemoveEndpointDeviceReconnected,
                     source,
@@ -335,15 +335,15 @@ impl Connection {
     }
 
     /// The connection as the event source interface `I`.
-    fn source<I: windows_core::Interface>(&self) -> Result<I, Error> {
+    fn cast_connection<I: windows_core::Interface>(&self) -> Result<I, Error> {
         windows_core::Interface::cast(&self.connection)
-            .map_err(Error::os(Operation::QueryInterface))
+            .map_err(Error::os_failure(Operation::QueryInterface))
     }
 }
 
 /// What a send's `MidiSendMessageResults` means: the first reason of a failure the call
 /// names, or success.
-fn send_result(result: MidiSendMessageResults) -> Result<(), Error> {
+fn check_send_result(result: MidiSendMessageResults) -> Result<(), Error> {
     if result.contains(MidiSendMessageResults::Succeeded) {
         Ok(())
     } else if result.contains(MidiSendMessageResults::EndpointConnectionClosedOrInvalid) {
@@ -360,7 +360,7 @@ fn send_result(result: MidiSendMessageResults) -> Result<(), Error> {
 }
 
 /// Has the session create the connection to `endpoint_id`, and reads its id.
-fn create(
+fn create_connection(
     session: &MidiSession,
     endpoint_id: &str,
     settings: Option<ConnectionSettings>,
@@ -377,7 +377,7 @@ fn create(
                 settings.wait_for_endpoint_receipt_on_send,
                 settings.auto_reconnect,
             )
-            .map_err(Error::os(
+            .map_err(Error::os_failure(
                 Operation::MidiEndpointConnectionSettingsCreateInstance,
             ))?;
             call!(
@@ -396,8 +396,8 @@ fn create(
     // The id is read once, so that closing never has a call to fail. A failure here leaves
     // the connection the session made registered with it until the session closes: with no
     // id there is nothing to disconnect it by.
-    let source: IMidiEndpointConnectionSource =
-        windows_core::Interface::cast(&connection).map_err(Error::os(Operation::QueryInterface))?;
+    let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(&connection)
+        .map_err(Error::os_failure(Operation::QueryInterface))?;
     let id = call!(Operation::ConnectionId, source, ConnectionId() -> windows_core::GUID)?;
     Ok((connection, id))
 }
@@ -423,7 +423,7 @@ where
     if let Some(on_device) = on_device {
         let on_device = Arc::new(Mutex::new(on_device));
         let source: IMidiEndpointConnectionSource = windows_core::Interface::cast(connection)
-            .map_err(Error::os(Operation::QueryInterface))?;
+            .map_err(Error::os_failure(Operation::QueryInterface))?;
         let disconnected =
             device_handler(fuse, losses, &on_device, EndpointDeviceEvent::Disconnected);
         tokens.push(Token::EndpointDeviceDisconnected(call!(
@@ -492,8 +492,8 @@ where
                 Ok(())
             },
         );
-    let source: IMidiMessageReceivedEventSource =
-        windows_core::Interface::cast(connection).map_err(Error::os(Operation::QueryInterface))?;
+    let source: IMidiMessageReceivedEventSource = windows_core::Interface::cast(connection)
+        .map_err(Error::os_failure(Operation::QueryInterface))?;
     call!(
         Operation::MessageReceived,
         source,
@@ -516,7 +516,7 @@ impl Drop for Connection {
             // A drop runs possibly while unwinding and possibly after the session closed or
             // the service went away: there is nothing left to undo, and a failure must neither
             // panic nor be reported.
-            let _ = self.undo();
+            let _ = self.unregister_and_disconnect();
         }
     }
 }
@@ -527,13 +527,13 @@ fn deliver<F: FnMut(Result<Message, Error>)>(
     handler: &Mutex<F>,
     args: &MidiMessageReceivedEventArgs,
 ) {
-    let received = read(args);
+    let received = read_message(args);
     let mut handler = handler.lock();
     (*handler)(received);
 }
 
 /// The message `args` carries, with its time.
-fn read(args: &MidiMessageReceivedEventArgs) -> Result<Message, Error> {
+fn read_message(args: &MidiMessageReceivedEventArgs) -> Result<Message, Error> {
     let mut words = [0u32; 4];
     let count = call!(
         Operation::FillWordArray,

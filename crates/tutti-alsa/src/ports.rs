@@ -169,7 +169,7 @@ const TYPE_NAMES: [(&str, u32); 16] = [
 
 /// An event's `source` and `dest` as addresses: a received event names real ports, so a
 /// number outside the sequencer's tables is [`Error::Number`].
-pub(crate) fn route_of(
+pub(crate) fn read_route(
     source: sys::snd_seq_addr_t,
     dest: sys::snd_seq_addr_t,
 ) -> Result<(Address, Address), Error> {
@@ -391,7 +391,7 @@ pub struct PortInfo {
 }
 
 /// A C string alsa-lib owns, copied: its text, lossily, and empty for NULL.
-fn owned(ptr: *const c_char) -> String {
+fn string_from_ptr(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
@@ -404,13 +404,13 @@ fn owned(ptr: *const c_char) -> String {
 }
 
 /// A filled client record, copied out.
-fn client_of(record: &Record<sys::snd_seq_client_info_t>) -> Result<ClientInfo, Error> {
+fn read_client_info(record: &Record<sys::snd_seq_client_info_t>) -> Result<ClientInfo, Error> {
     // SAFETY: `record` is a live record a query filled; the name is copied before the
     // record changes.
     let (id, name, version) = unsafe {
         (
             sys::snd_seq_client_info_get_client(record.as_ptr()),
-            owned(sys::snd_seq_client_info_get_name(record.as_ptr())),
+            string_from_ptr(sys::snd_seq_client_info_get_name(record.as_ptr())),
             sys::snd_seq_client_info_get_midi_version(record.as_ptr()),
         )
     };
@@ -422,13 +422,16 @@ fn client_of(record: &Record<sys::snd_seq_client_info_t>) -> Result<ClientInfo, 
 }
 
 /// A filled port record of client `number`, copied out.
-fn port_of(record: &Record<sys::snd_seq_port_info_t>, number: i32) -> Result<PortInfo, Error> {
+fn read_port_info(
+    record: &Record<sys::snd_seq_port_info_t>,
+    number: i32,
+) -> Result<PortInfo, Error> {
     // SAFETY: `record` is a live record a query filled; the name is copied before the
     // record changes.
     let (port, name, caps, port_type) = unsafe {
         (
             sys::snd_seq_port_info_get_port(record.as_ptr()),
-            owned(sys::snd_seq_port_info_get_name(record.as_ptr())),
+            string_from_ptr(sys::snd_seq_port_info_get_name(record.as_ptr())),
             sys::snd_seq_port_info_get_capability(record.as_ptr()),
             sys::snd_seq_port_info_get_type(record.as_ptr()),
         )
@@ -464,7 +467,8 @@ impl Iterator for Clients<'_> {
         }
         // SAFETY: `self.client` is open and `record` is a live record, which the
         // query reads the last client from and fills with the next.
-        let rc = unsafe { sys::snd_seq_query_next_client(self.client.raw(), self.record.as_ptr()) };
+        let rc =
+            unsafe { sys::snd_seq_query_next_client(self.client.as_ptr(), self.record.as_ptr()) };
         if rc == ENOENT {
             self.ended = true;
             return None;
@@ -473,7 +477,7 @@ impl Iterator for Clients<'_> {
             self.ended = true;
             return Some(Err(error));
         }
-        Some(client_of(&self.record))
+        Some(read_client_info(&self.record))
     }
 }
 
@@ -501,7 +505,8 @@ impl Iterator for Ports<'_> {
         }
         // SAFETY: `self.client` is open and `record` is a live record, which the
         // query reads the last port from and fills with the next.
-        let rc = unsafe { sys::snd_seq_query_next_port(self.client.raw(), self.record.as_ptr()) };
+        let rc =
+            unsafe { sys::snd_seq_query_next_port(self.client.as_ptr(), self.record.as_ptr()) };
         if rc == ENOENT {
             self.ended = true;
             return None;
@@ -510,7 +515,7 @@ impl Iterator for Ports<'_> {
             self.ended = true;
             return Some(Err(error));
         }
-        Some(port_of(&self.record, self.number))
+        Some(read_port_info(&self.record, self.number))
     }
 }
 
@@ -569,15 +574,19 @@ impl Client {
     /// [`Error::NullPointer`] or the code of the call that failed.
     pub fn client_info(&self, client: ClientId) -> Result<Option<ClientInfo>, Error> {
         let record = Record::<sys::snd_seq_client_info_t>::new()?;
-        // SAFETY: `self.raw()` is open and `record` is a live record.
+        // SAFETY: `self.as_ptr()` is open and `record` is a live record.
         let rc = unsafe {
-            sys::snd_seq_get_any_client_info(self.raw(), i32::from(client.get()), record.as_ptr())
+            sys::snd_seq_get_any_client_info(
+                self.as_ptr(),
+                i32::from(client.get()),
+                record.as_ptr(),
+            )
         };
         if rc == ENOENT {
             return Ok(None);
         }
         check(rc, Operation::GetAnyClientInfo)?;
-        client_of(&record).map(Some)
+        read_client_info(&record).map(Some)
     }
 
     /// The port at `address` as the sequencer has it now (`snd_seq_get_any_port_info`);
@@ -589,10 +598,10 @@ impl Client {
     pub fn port_info(&self, address: Address) -> Result<Option<PortInfo>, Error> {
         let record = Record::<sys::snd_seq_port_info_t>::new()?;
         let number = i32::from(address.client().get());
-        // SAFETY: `self.raw()` is open and `record` is a live record.
+        // SAFETY: `self.as_ptr()` is open and `record` is a live record.
         let rc = unsafe {
             sys::snd_seq_get_any_port_info(
-                self.raw(),
+                self.as_ptr(),
                 number,
                 i32::from(address.port().get()),
                 record.as_ptr(),
@@ -602,7 +611,7 @@ impl Client {
             return Ok(None);
         }
         check(rc, Operation::GetAnyPortInfo)?;
-        port_of(&record, number).map(Some)
+        read_port_info(&record, number).map(Some)
     }
 
     /// Creates a port on this client with `caps` and `port_type`, and returns its number.
@@ -618,10 +627,10 @@ impl Client {
         port_type: PortType,
     ) -> Result<PortId, Error> {
         let cname = c_name(name)?;
-        // SAFETY: `self.raw()` is open; `cname` outlives the call.
+        // SAFETY: `self.as_ptr()` is open; `cname` outlives the call.
         let rc = unsafe {
             sys::snd_seq_create_simple_port(
-                self.raw(),
+                self.as_ptr(),
                 cname.as_ptr(),
                 caps.bits(),
                 port_type.bits(),
@@ -638,9 +647,9 @@ impl Client {
     ///
     /// `snd_seq_delete_simple_port`'s code: this client has no such port.
     pub fn delete_simple_port(&self, port: PortId) -> Result<(), Error> {
-        // SAFETY: `self.raw()` is open; the port is a plain integer the sequencer
+        // SAFETY: `self.as_ptr()` is open; the port is a plain integer the sequencer
         // validates.
-        let rc = unsafe { sys::snd_seq_delete_simple_port(self.raw(), i32::from(port.get())) };
+        let rc = unsafe { sys::snd_seq_delete_simple_port(self.as_ptr(), i32::from(port.get())) };
         check(rc, Operation::DeleteSimplePort).map(drop)
     }
 
@@ -652,11 +661,11 @@ impl Client {
     ///
     /// `snd_seq_connect_from`'s code: the address is not one that exists.
     pub fn connect_from(&self, port: PortId, source: Address) -> Result<(), Error> {
-        // SAFETY: `self.raw()` is open; the arguments are plain integers the
+        // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
         let rc = unsafe {
             sys::snd_seq_connect_from(
-                self.raw(),
+                self.as_ptr(),
                 i32::from(port.get()),
                 i32::from(source.client().get()),
                 i32::from(source.port().get()),
@@ -671,11 +680,11 @@ impl Client {
     ///
     /// `snd_seq_connect_to`'s code: the address is not one that exists.
     pub fn connect_to(&self, port: PortId, dest: Address) -> Result<(), Error> {
-        // SAFETY: `self.raw()` is open; the arguments are plain integers the
+        // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
         let rc = unsafe {
             sys::snd_seq_connect_to(
-                self.raw(),
+                self.as_ptr(),
                 i32::from(port.get()),
                 i32::from(dest.client().get()),
                 i32::from(dest.port().get()),
@@ -691,11 +700,11 @@ impl Client {
     ///
     /// `snd_seq_disconnect_from`'s code: there is no such subscription.
     pub fn disconnect_from(&self, port: PortId, source: Address) -> Result<(), Error> {
-        // SAFETY: `self.raw()` is open; the arguments are plain integers the
+        // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
         let rc = unsafe {
             sys::snd_seq_disconnect_from(
-                self.raw(),
+                self.as_ptr(),
                 i32::from(port.get()),
                 i32::from(source.client().get()),
                 i32::from(source.port().get()),
@@ -711,11 +720,11 @@ impl Client {
     ///
     /// `snd_seq_disconnect_to`'s code: there is no such subscription.
     pub fn disconnect_to(&self, port: PortId, dest: Address) -> Result<(), Error> {
-        // SAFETY: `self.raw()` is open; the arguments are plain integers the
+        // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
         let rc = unsafe {
             sys::snd_seq_disconnect_to(
-                self.raw(),
+                self.as_ptr(),
                 i32::from(port.get()),
                 i32::from(dest.client().get()),
                 i32::from(dest.port().get()),
@@ -732,14 +741,16 @@ impl Client {
         edit: impl FnOnce(*mut sys::snd_seq_port_info_t),
     ) -> Result<(), Error> {
         let info = Record::<sys::snd_seq_port_info_t>::new()?;
-        // SAFETY: `self.raw()` is open and `info` is a live record.
-        let rc =
-            unsafe { sys::snd_seq_get_port_info(self.raw(), i32::from(port.get()), info.as_ptr()) };
+        // SAFETY: `self.as_ptr()` is open and `info` is a live record.
+        let rc = unsafe {
+            sys::snd_seq_get_port_info(self.as_ptr(), i32::from(port.get()), info.as_ptr())
+        };
         check(rc, Operation::GetPortInfo)?;
         edit(info.as_ptr());
-        // SAFETY: `self.raw()` is open and `info` is a live record.
-        let rc =
-            unsafe { sys::snd_seq_set_port_info(self.raw(), i32::from(port.get()), info.as_ptr()) };
+        // SAFETY: `self.as_ptr()` is open and `info` is a live record.
+        let rc = unsafe {
+            sys::snd_seq_set_port_info(self.as_ptr(), i32::from(port.get()), info.as_ptr())
+        };
         check(rc, Operation::SetPortInfo).map(drop)
     }
 

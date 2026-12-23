@@ -40,7 +40,9 @@ pub struct Endpoint {
 }
 
 /// The endpoint `information` describes.
-pub(crate) fn describe(information: &MidiEndpointDeviceInformation) -> Result<Endpoint, Error> {
+pub(crate) fn read_endpoint(
+    information: &MidiEndpointDeviceInformation,
+) -> Result<Endpoint, Error> {
     let id = call!(Operation::EndpointDeviceId, *information, EndpointDeviceId() -> HSTRING)?
         .to_string_lossy();
     let name = call!(Operation::Name, *information, Name() -> HSTRING)?.to_string_lossy();
@@ -74,13 +76,15 @@ pub fn endpoints(filters: MidiEndpointDeviceInformationFilters) -> Result<Vec<En
         operation: Operation::FindAll,
     })?;
     // Read by index: the collection's `IntoIterator` unwraps a failed read.
-    let count = list.Size().map_err(Error::os(Operation::VectorViewSize))?;
+    let count = list
+        .Size()
+        .map_err(Error::os_failure(Operation::VectorViewSize))?;
     (0..count)
         .map(|index| {
             let endpoint = list
                 .GetAt(index)
-                .map_err(Error::os(Operation::VectorViewGetAt))?;
-            describe(&endpoint)
+                .map_err(Error::os_failure(Operation::VectorViewGetAt))?;
+            read_endpoint(&endpoint)
         })
         .collect()
 }
@@ -100,7 +104,7 @@ pub fn endpoint(id: &str) -> Result<Option<Endpoint>, Error> {
         information,
         CreateFromEndpointDeviceId(abi(&id)) -> Option<MidiEndpointDeviceInformation>
     )?
-    .map(|found| describe(&found))
+    .map(|found| read_endpoint(&found))
     .transpose()
 }
 
@@ -119,7 +123,7 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
         *information,
         IsEndpointDiscoveryComplete() -> bool
     )?;
-    let declared = call!(
+    let declared_info = call!(
         Operation::GetDeclaredEndpointInfo,
         *information,
         GetDeclaredEndpointInfo() -> Option<MidiDeclaredEndpointInfo>
@@ -128,37 +132,37 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
         operation: Operation::GetDeclaredEndpointInfo,
     })?;
     let info = PlatformEndpointInfo {
-        midi1: call!(Operation::SupportsMidi10Protocol, declared, SupportsMidi10Protocol() -> bool)?,
-        midi2: call!(Operation::SupportsMidi20Protocol, declared, SupportsMidi20Protocol() -> bool)?,
+        midi1: call!(Operation::SupportsMidi10Protocol, declared_info, SupportsMidi10Protocol() -> bool)?,
+        midi2: call!(Operation::SupportsMidi20Protocol, declared_info, SupportsMidi20Protocol() -> bool)?,
         rx_jr: call!(
             Operation::SupportsReceivingJitterReductionTimestamps,
-            declared,
+            declared_info,
             SupportsReceivingJitterReductionTimestamps() -> bool
         )?,
         tx_jr: call!(
             Operation::SupportsSendingJitterReductionTimestamps,
-            declared,
+            declared_info,
             SupportsSendingJitterReductionTimestamps() -> bool
         )?,
-        static_blocks: call!(Operation::HasStaticFunctionBlocks, declared, HasStaticFunctionBlocks() -> bool)?,
+        static_blocks: call!(Operation::HasStaticFunctionBlocks, declared_info, HasStaticFunctionBlocks() -> bool)?,
         block_count: call!(
             Operation::DeclaredFunctionBlockCount,
-            declared,
+            declared_info,
             DeclaredFunctionBlockCount() -> u8
         )?,
         version_major: call!(
             Operation::SpecificationVersionMajor,
-            declared,
+            declared_info,
             SpecificationVersionMajor() -> u8
         )?,
         version_minor: call!(
             Operation::SpecificationVersionMinor,
-            declared,
+            declared_info,
             SpecificationVersionMinor() -> u8
         )?,
     };
     let product_instance_id = product_instance_id(
-        &call!(Operation::ProductInstanceId, declared, ProductInstanceId() -> HSTRING)?
+        &call!(Operation::ProductInstanceId, declared_info, ProductInstanceId() -> HSTRING)?
             .to_string_lossy(),
     );
     // An endpoint that declares no identity has none: the service answers with no object.
@@ -178,12 +182,14 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
     .ok_or(Error::Refused {
         operation: Operation::GetDeclaredFunctionBlocks,
     })?;
-    let count = list.Size().map_err(Error::os(Operation::VectorViewSize))?;
+    let count = list
+        .Size()
+        .map_err(Error::os_failure(Operation::VectorViewSize))?;
     let blocks = (0..count)
         .map(|index| {
             let block = list
                 .GetAt(index)
-                .map_err(Error::os(Operation::VectorViewGetAt))?;
+                .map_err(Error::os_failure(Operation::VectorViewGetAt))?;
             platform_block(&block).and_then(|block| Ok(function_block(&block)?))
         })
         .collect::<Result<_, _>>()?;
@@ -195,12 +201,14 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
         GetGroupTerminalBlocks() -> Option<IVectorView<MidiGroupTerminalBlock>>
     )? {
         Some(list) => {
-            let count = list.Size().map_err(Error::os(Operation::VectorViewSize))?;
+            let count = list
+                .Size()
+                .map_err(Error::os_failure(Operation::VectorViewSize))?;
             (0..count)
                 .map(|index| {
                     let block = list
                         .GetAt(index)
-                        .map_err(Error::os(Operation::VectorViewGetAt))?;
+                        .map_err(Error::os_failure(Operation::VectorViewGetAt))?;
                     platform_terminal_block(&block).map(|block| group_terminal_block(&block))
                 })
                 .collect::<Result<_, _>>()?
@@ -281,7 +289,7 @@ fn bytes(
     // out parameters are live locals of the types the member writes.
     unsafe { read(this, &raw mut len, &raw mut data) }
         .ok()
-        .map_err(Error::os(operation))?;
+        .map_err(Error::os_failure(operation))?;
     if data.is_null() {
         return Ok(Vec::new());
     }

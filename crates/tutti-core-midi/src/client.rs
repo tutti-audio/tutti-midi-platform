@@ -249,7 +249,7 @@ mod coremidi {
         }
 
         /// The client's reference, for creating an endpoint on it.
-        pub(crate) fn get(self) -> MIDIClientRef {
+        pub(crate) fn reference(self) -> MIDIClientRef {
             self.reference
         }
     }
@@ -257,7 +257,7 @@ mod coremidi {
     /// One `MIDIClientCreate` call.
     ///
     /// A reference CoreMIDI wrote is a client that exists, whatever status came with
-    /// it ([`Error::made`]): the caller then keeps `context` alive and never frees it.
+    /// it ([`Error::check_created`]): the caller then keeps `context` alive and never frees it.
     fn create(name: &CFString, context: *mut Context) -> Result<MIDIClientRef, Error> {
         let mut client: MIDIClientRef = 0;
         // SAFETY: `name` outlives the call and `client` is a valid out-pointer.
@@ -272,7 +272,7 @@ mod coremidi {
                 &mut client,
             )
         };
-        Error::made(Operation::MIDIClientCreate, status, client)
+        Error::check_created(Operation::MIDIClientCreate, status, client)
     }
 
     /// The `MIDINotifyProc` of the client: reads the message and calls the closure

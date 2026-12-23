@@ -10,7 +10,7 @@ use tutti_units::Losses;
 use windows_core::{IInspectable, Ref};
 
 use crate::call::{call, count_undelivered, statics};
-use crate::ports::{Endpoint, describe};
+use crate::ports::{Endpoint, read_endpoint};
 use crate::sys::Windows::Devices::Midi2::Enumeration::{
     IMidiEndpointDeviceWatcherStatics, MidiEndpointDeviceInformation,
     MidiEndpointDeviceInformationAddedEventArgs, MidiEndpointDeviceInformationFilters,
@@ -159,7 +159,7 @@ impl EndpointDeviceMonitor {
                     deliver_event(&state, args.as_ref(), |args| {
                         call!(Operation::AddedDevice, *args, AddedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::AddedDevice }))
-                            .and_then(|device| describe(&device))
+                            .and_then(|device| read_endpoint(&device))
                             .map(Notification::Added)
                     })
                 },
@@ -207,7 +207,7 @@ impl EndpointDeviceMonitor {
                     deliver_event(&state, args.as_ref(), |args| {
                         call!(Operation::UpdatedDevice, *args, UpdatedDevice() -> Option<MidiEndpointDeviceInformation>)
                             .and_then(|device| device.ok_or(Error::Refused { operation: Operation::UpdatedDevice }))
-                            .and_then(|device| describe(&device))
+                            .and_then(|device| read_endpoint(&device))
                             .map(Notification::Updated)
                     })
                 },

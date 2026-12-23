@@ -147,7 +147,7 @@ pub(crate) fn long_event(data: &[u8], error: bool, timestamp: Duration) -> Event
 
 /// Whether a buffer with `recorded` bytes is an event: a `MIM_LONGERROR` one always
 /// is, a `MIM_LONGDATA` one when it holds bytes.
-pub(crate) fn long_is_event(error: bool, recorded: usize) -> bool {
+pub(crate) fn is_long_event(error: bool, recorded: usize) -> bool {
     error || recorded > 0
 }
 
@@ -175,9 +175,9 @@ mod call {
         MMSYSERR_INVALHANDLE,
     };
 
-    use super::{Event, data_event, error_event, long_event, long_is_event};
+    use super::{Event, data_event, error_event, is_long_event, long_event};
     use crate::clock::Timestamps;
-    use crate::error::{Error, Operation, check, last_os};
+    use crate::error::{Error, Operation, check, last_os_error_of};
     use crate::lifetime::{
         AfterClose, CallbacksPoll, MimClosePoll, Owner, Registry, Slot, WaitForWorker, WorkerPoll,
     };
@@ -510,7 +510,7 @@ mod call {
             if self
                 .owner
                 .as_ref()
-                .is_none_or(|owner| owner.slot().driver_closed())
+                .is_none_or(|owner| owner.slot().is_driver_closed())
             {
                 return Err(Error::PortClosed);
             }
@@ -671,7 +671,7 @@ mod call {
             };
             // The driver's own close (`Event::Closed`) is its confirmation: the
             // handle is invalid and `reset_and_close` skips the calls.
-            let driver_closed = closed.driver_closed();
+            let driver_closed = closed.is_driver_closed();
             let mut failed = None;
             // A close winmm did not complete may leave it holding the buffers: the
             // `Leaked` keeps the allocation for ever.
@@ -729,13 +729,13 @@ mod call {
             // SAFETY: `handle` is the open input. A reset stops recording and
             // returns every queued buffer to its owner.
             let code = unsafe { midiInReset(self.handle) };
-            note(failed, Operation::MidiInReset, code);
+            record_failure(failed, Operation::MidiInReset, code);
             for buffer in &closed.buffers {
                 // SAFETY: the header was prepared by `open`; a header that was
                 // never prepared is accepted, and one still queued is refused.
                 let code =
                     unsafe { midiInUnprepareHeader(self.handle, buffer.header(), header_size()) };
-                note(failed, Operation::MidiInUnprepareHeader, code);
+                record_failure(failed, Operation::MidiInUnprepareHeader, code);
             }
             // SAFETY: `handle` is the open input, closed once.
             let code = unsafe { midiInClose(self.handle) };
@@ -755,7 +755,7 @@ mod call {
 
     /// Keeps the first failure of the close in `failed`. A port already gone
     /// (`MMSYSERR_INVALHANDLE`, the device was removed) is not one.
-    fn note(failed: &mut Option<Error>, operation: Operation, code: u32) {
+    fn record_failure(failed: &mut Option<Error>, operation: Operation, code: u32) {
         if code == MMSYSERR_INVALHANDLE {
             return;
         }
@@ -771,14 +771,14 @@ mod call {
                 shared.dead.store(true, Ordering::Release);
                 return;
             }
-            if shared.closing() {
+            if shared.is_closing() {
                 return;
             }
             for buffer in &shared.buffers {
                 // Checked before each queueing: a handle the driver closed may be
                 // another input's. No lock is taken, so a close in the driver's
                 // thread is never waited on.
-                if shared.driver_closed() {
+                if shared.is_driver_closed() {
                     return;
                 }
                 if buffer.done.swap(false, Ordering::AcqRel) {
@@ -804,7 +804,7 @@ mod call {
 
     impl Drop for MarkDone<'_> {
         fn drop(&mut self) {
-            if !self.shared.closing() {
+            if !self.shared.is_closing() {
                 self.buffer.done.store(true, Ordering::Release);
                 let _ = self.shared.worker.wake();
             }
@@ -835,7 +835,7 @@ mod call {
         if message == MM_MIM_CLOSE {
             shared.set_driver_closed();
         }
-        if shared.closing() {
+        if shared.is_closing() {
             return;
         }
         dispatch(shared, message, param1, param2);
@@ -895,7 +895,7 @@ mod call {
                 let bytes =
                     unsafe { std::slice::from_raw_parts(buffer.data.get().cast::<u8>(), recorded) };
                 let error = message == MM_MIM_LONGERROR;
-                if long_is_event(error, recorded) {
+                if is_long_event(error, recorded) {
                     deliver(shared, param2 as u32, &|timestamp| {
                         long_event(bytes, error, timestamp)
                     });
@@ -936,7 +936,7 @@ mod call {
         // starts unsignalled.
         let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
         if event.is_null() {
-            return Err(last_os(Operation::CreateEvent));
+            return Err(last_os_error_of(Operation::CreateEvent));
         }
         // SAFETY: `event` is an open handle that nothing else owns or closes; the
         // `OwnedHandle` closes it once, when the last half is gone.
@@ -959,7 +959,7 @@ mod call {
         fn wake(&self) -> Result<(), Error> {
             // SAFETY: `event` is the open event.
             if unsafe { SetEvent(self.event.as_raw_handle()) } == 0 {
-                return Err(last_os(Operation::SetEvent));
+                return Err(last_os_error_of(Operation::SetEvent));
             }
             Ok(())
         }
@@ -979,7 +979,7 @@ mod call {
             if result == WAIT_OBJECT_0 {
                 Ok(())
             } else {
-                Err(last_os(Operation::WaitForSingleObject))
+                Err(last_os_error_of(Operation::WaitForSingleObject))
             }
         }
     }
@@ -1015,7 +1015,7 @@ mod tests {
 
     use tutti_midi1::data_format::parse_exact;
 
-    use super::{Event, data_event, error_event, long_event, long_is_event, unpack};
+    use super::{Event, data_event, error_event, is_long_event, long_event, unpack};
     use crate::output::{pack_channel_voice, pack_system};
 
     /// The short message of MIDI 1.0 `bytes`, which the tests state as the wire gives them.
@@ -1133,10 +1133,10 @@ mod tests {
     /// `MIM_LONGDATA` buffer with no bytes is not an event.
     #[test]
     fn a_long_error_is_always_an_event_and_empty_long_data_never() {
-        assert!(long_is_event(true, 0));
-        assert!(long_is_event(true, 5));
-        assert!(long_is_event(false, 5));
-        assert!(!long_is_event(false, 0));
+        assert!(is_long_event(true, 0));
+        assert!(is_long_event(true, 5));
+        assert!(is_long_event(false, 5));
+        assert!(!is_long_event(false, 0));
         assert_eq!(
             long_event(&[0xF0, 0x01], true, AT),
             Event::LongError {

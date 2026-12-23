@@ -103,7 +103,7 @@ mod coremidi {
             // SAFETY: `client` is a live client, `name` outlives the call and `port` is
             // a valid out-pointer.
             let status = unsafe {
-                MIDIOutputPortCreate(client.get(), name.as_concrete_TypeRef(), &mut port)
+                MIDIOutputPortCreate(client.reference(), name.as_concrete_TypeRef(), &mut port)
             };
             Error::check(Operation::MIDIOutputPortCreate, status)?;
             Ok(Self {

@@ -105,7 +105,7 @@ mod coremidi {
     impl UniqueId {
         /// The id of `object`, `None` for the null reference (an endpoint with no
         /// source or no destination) or an object that has none.
-        pub(crate) fn of(object: MIDIObjectRef) -> Option<Self> {
+        pub(crate) fn from_object(object: MIDIObjectRef) -> Option<Self> {
             if object == 0 {
                 return None;
             }
@@ -173,10 +173,10 @@ mod coremidi {
     impl<K: EndpointKind> Endpoint<K> {
         /// The endpoint at `reference`, with the id it reads; `None` for the null
         /// reference or an object with no id.
-        pub(crate) fn of(reference: MIDIEndpointRef) -> Option<Self> {
+        pub(crate) fn from_reference(reference: MIDIEndpointRef) -> Option<Self> {
             Some(Self {
                 reference,
-                id: UniqueId::of(reference)?,
+                id: UniqueId::from_object(reference)?,
                 kind: PhantomData,
             })
         }
@@ -257,9 +257,9 @@ mod coremidi {
         (0..count)
             .filter_map(|index: ItemCount| {
                 // SAFETY: a plain query; an index past the list (it shrank) returns
-                // 0, the null reference, which `Endpoint::of` reads as `None`.
+                // 0, the null reference, which `Endpoint::from_reference` reads as `None`.
                 let reference = unsafe { MIDIGetSource(index) };
-                Endpoint::of(reference)
+                Endpoint::from_reference(reference)
             })
             .collect()
     }
@@ -274,7 +274,7 @@ mod coremidi {
             .filter_map(|index: ItemCount| {
                 // SAFETY: as in `sources`.
                 let reference = unsafe { MIDIGetDestination(index) };
-                Endpoint::of(reference)
+                Endpoint::from_reference(reference)
             })
             .collect()
     }
@@ -309,7 +309,12 @@ mod coremidi {
         if object == 0 {
             return Err(Error::NoObject(Operation::MIDIObjectFindByUniqueID));
         }
-        check_object(id, K::OBJECT_TYPE, object_type, UniqueId::of(object))?;
+        check_object(
+            id,
+            K::OBJECT_TYPE,
+            object_type,
+            UniqueId::from_object(object),
+        )?;
         Ok(Endpoint {
             reference: object,
             id,
@@ -340,9 +345,9 @@ mod coremidi {
         /// the id check.
         #[test]
         fn the_null_reference_has_no_endpoint() {
-            assert_eq!(Endpoint::<Source>::of(0), None);
-            assert_eq!(Endpoint::<Destination>::of(0), None);
-            assert_eq!(UniqueId::of(0), None);
+            assert_eq!(Endpoint::<Source>::from_reference(0), None);
+            assert_eq!(Endpoint::<Destination>::from_reference(0), None);
+            assert_eq!(UniqueId::from_object(0), None);
         }
 
         /// A name no other endpoint, test or process has: the process id and a count.

@@ -6,7 +6,7 @@ use crate::client::Client;
 use crate::error::EAGAIN;
 use crate::error::{Error, Operation, check};
 use crate::notification::Notification;
-use crate::ports::{Address, route_of};
+use crate::ports::{Address, read_route};
 use crate::sys;
 use tutti_ump::Ump;
 
@@ -78,7 +78,7 @@ impl Event {
     ///
     /// [`Error::Number`] when the event's source or destination is no address.
     pub(crate) fn from_event(ev: &sys::snd_seq_ump_event_t) -> Result<Self, Error> {
-        let (source, dest) = route_of(ev.source, ev.dest)?;
+        let (source, dest) = read_route(ev.source, ev.dest)?;
         // A UMP packet is the event whose `flags` carry `SND_SEQ_EVENT_UMP`
         // (`snd_seq_ev_is_ump`); an event without it is a sequencer event whatever its
         // `type` and words.
@@ -96,18 +96,20 @@ impl Event {
                 });
             }
         }
-        Ok(Notification::of(ev.type_, ev.ump[0].to_ne_bytes()).map_or(
-            Self::Other {
-                event_type: ev.type_,
-                source,
-                dest,
-            },
-            |notification| Self::Notification {
-                notification,
-                source,
-                dest,
-            },
-        ))
+        Ok(
+            Notification::from_event_data(ev.type_, ev.ump[0].to_ne_bytes()).map_or(
+                Self::Other {
+                    event_type: ev.type_,
+                    source,
+                    dest,
+                },
+                |notification| Self::Notification {
+                    notification,
+                    source,
+                    dest,
+                },
+            ),
+        )
     }
 }
 
@@ -122,12 +124,12 @@ impl Client {
     /// lost"; the FIFO is cleared), which [`Error::is_overrun`] names.
     pub fn read_event(&self) -> Result<Option<Event>, Error> {
         let mut ev: *mut sys::snd_seq_ump_event_t = std::ptr::null_mut();
-        // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
+        // SAFETY: `self.as_ptr()` is open; `ev` is a valid out-pointer. On
         // success alsa-lib points it at a buffer it owns, valid until the
         // next call on this client. `ev` is copied by value at once below,
         // before any such call, and a `Client` is `!Sync`, so no other
         // thread calls into it meanwhile.
-        let rc = unsafe { sys::snd_seq_ump_event_input(self.raw(), &mut ev) };
+        let rc = unsafe { sys::snd_seq_ump_event_input(self.as_ptr(), &mut ev) };
         if rc == EAGAIN {
             return Ok(None);
         }

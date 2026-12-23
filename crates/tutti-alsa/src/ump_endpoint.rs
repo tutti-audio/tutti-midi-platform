@@ -9,8 +9,8 @@ use tutti_ump::stream::{EndpointName, ProductInstanceId};
 
 use crate::client::{Client, c_name};
 use crate::endpoint_info::{
-    BlockFields, IdentityNumbers, c_name_of, endpoint_flags, protocol_bits, protocol_caps_bits,
-    version_word,
+    BlockFields, IdentityNumbers, c_name_or_empty, endpoint_flags, protocol_bits,
+    protocol_caps_bits, version_word,
 };
 use crate::error::{Error, Operation, check};
 use crate::ports::PortId;
@@ -44,9 +44,9 @@ impl Client {
         let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
         let p = info.as_ptr();
         let says = endpoint.endpoint_info();
-        let cname = c_name_of(endpoint.name().map(EndpointName::as_str))?;
+        let cname = c_name_or_empty(endpoint.name().map(EndpointName::as_str))?;
         let words = endpoint.identity().map(IdentityNumbers::from_device);
-        let product_id = c_name_of(
+        let product_id = c_name_or_empty(
             endpoint
                 .product_instance_id()
                 .map(ProductInstanceId::as_str),
@@ -57,7 +57,7 @@ impl Client {
             .zip(endpoint.blocks())
             .map(|(number, block)| {
                 Ok((
-                    BlockFields::of(number, block),
+                    BlockFields::from_block(number, block),
                     c_name(block.name().as_str())?,
                 ))
             })
@@ -89,10 +89,10 @@ impl Client {
                 sys::snd_ump_endpoint_info_set_sw_revision(p, words.revision.as_ptr());
             }
         }
-        // SAFETY: `self.raw()` is open and `info` is a live record, which alsa-lib
+        // SAFETY: `self.as_ptr()` is open and `info` is a live record, which alsa-lib
         // copies.
         let rc = unsafe {
-            sys::snd_seq_create_ump_endpoint(self.raw(), p.cast(), c_uint::from(num_groups))
+            sys::snd_seq_create_ump_endpoint(self.as_ptr(), p.cast(), c_uint::from(num_groups))
         };
         check(rc, Operation::CreateUmpEndpoint)?;
         for (fields, cname) in &blocks {
@@ -111,9 +111,9 @@ impl Client {
                 sys::snd_ump_block_info_set_sysex8_streams(p, fields.sysex8_streams);
                 sys::snd_ump_block_info_set_name(p, cname.as_ptr());
             }
-            // SAFETY: `self.raw()` is open and `info` is a live record.
+            // SAFETY: `self.as_ptr()` is open and `info` is a live record.
             let rc = unsafe {
-                sys::snd_seq_create_ump_block(self.raw(), fields.id.cast_signed(), p.cast())
+                sys::snd_seq_create_ump_block(self.as_ptr(), fields.id.cast_signed(), p.cast())
             };
             check(rc, Operation::CreateUmpBlock)?;
         }

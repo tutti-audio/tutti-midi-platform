@@ -17,7 +17,7 @@ use crate::client::Client;
 use crate::error::EAGAIN;
 use crate::error::{Error, Operation, check};
 use crate::notification::Notification;
-use crate::ports::{Address, PortId, route_of};
+use crate::ports::{Address, PortId, read_route};
 use crate::sys;
 use tutti_midi1::data_format::system_exclusive;
 
@@ -206,17 +206,19 @@ impl LegacyEvent {
         let timestamp = ev
             .real_time()
             .map(|t| Duration::new(u64::from(t.tv_sec), t.tv_nsec));
-        let (source, dest) = route_of(ev.source, ev.dest)?;
+        let (source, dest) = read_route(ev.source, ev.dest)?;
         // SAFETY: the caller's contract is `decode`'s.
         Ok(unsafe { decode(ev, timestamp, source, dest) }
             .or_else(|| {
-                Notification::of(ev.type_, [ev.data[0], ev.data[1], ev.data[2], ev.data[3]]).map(
-                    |notification| Self::Notification {
-                        notification,
-                        source,
-                        dest,
-                    },
+                Notification::from_event_data(
+                    ev.type_,
+                    [ev.data[0], ev.data[1], ev.data[2], ev.data[3]],
                 )
+                .map(|notification| Self::Notification {
+                    notification,
+                    source,
+                    dest,
+                })
             })
             .unwrap_or(Self::Other {
                 event_type: ev.type_,
@@ -240,7 +242,7 @@ struct NoteData {
 }
 
 impl NoteData {
-    fn read(data: &[u8; 12]) -> Self {
+    fn from_data(data: &[u8; 12]) -> Self {
         Self {
             channel: data[0],
             note: data[1],
@@ -259,7 +261,7 @@ struct CtrlData {
 }
 
 impl CtrlData {
-    fn read(data: &[u8; 12]) -> Self {
+    fn from_data(data: &[u8; 12]) -> Self {
         Self {
             channel: data[0],
             param: u32::from_ne_bytes([data[4], data[5], data[6], data[7]]),
@@ -307,7 +309,7 @@ unsafe fn decode(
     };
     match ev.type_ {
         sys::SND_SEQ_EVENT_NOTEON | sys::SND_SEQ_EVENT_NOTEOFF | sys::SND_SEQ_EVENT_KEYPRESS => {
-            let data = NoteData::read(&ev.data);
+            let data = NoteData::from_data(&ev.data);
             let note = NoteNumber::new(data.note)?;
             let velocity = U7::new(data.velocity)?;
             let message = match ev.type_ {
@@ -328,7 +330,7 @@ unsafe fn decode(
             })
         }
         sys::SND_SEQ_EVENT_NOTE => {
-            let data = NoteData::read(&ev.data);
+            let data = NoteData::from_data(&ev.data);
             Some(LegacyEvent::Note {
                 channel: MidiChannel::new(data.channel)?,
                 note: NoteNumber::new(data.note)?,
@@ -344,7 +346,7 @@ unsafe fn decode(
         | sys::SND_SEQ_EVENT_PGMCHANGE
         | sys::SND_SEQ_EVENT_CHANPRESS
         | sys::SND_SEQ_EVENT_PITCHBEND => {
-            let data = CtrlData::read(&ev.data);
+            let data = CtrlData::from_data(&ev.data);
             let message = match ev.type_ {
                 sys::SND_SEQ_EVENT_CONTROLLER => Voice::ControlChange {
                     controller: ControllerNumber::new(u8::try_from(data.param).ok()?)?,
@@ -363,7 +365,7 @@ unsafe fn decode(
             })
         }
         sys::SND_SEQ_EVENT_CONTROL14 => {
-            let data = CtrlData::read(&ev.data);
+            let data = CtrlData::from_data(&ev.data);
             Some(LegacyEvent::Control14 {
                 channel: MidiChannel::new(data.channel)?,
                 controller: ControllerNumber::new(u8::try_from(data.param).ok()?)?,
@@ -374,7 +376,7 @@ unsafe fn decode(
             })
         }
         sys::SND_SEQ_EVENT_NONREGPARAM | sys::SND_SEQ_EVENT_REGPARAM => {
-            let data = CtrlData::read(&ev.data);
+            let data = CtrlData::from_data(&ev.data);
             let channel = MidiChannel::new(data.channel)?;
             let parameter = U14::new(u16::try_from(data.param).ok()?)?;
             let value = u14(data.value)?;
@@ -399,13 +401,13 @@ unsafe fn decode(
             })
         }
         sys::SND_SEQ_EVENT_QFRAME => system(system::Message::Common(Common::QuarterFrame(
-            QuarterFrame::from_data(u7(CtrlData::read(&ev.data).value)?),
+            QuarterFrame::from_data(u7(CtrlData::from_data(&ev.data).value)?),
         ))),
         sys::SND_SEQ_EVENT_SONGPOS => system(system::Message::Common(Common::SongPositionPointer(
-            u14(CtrlData::read(&ev.data).value)?,
+            u14(CtrlData::from_data(&ev.data).value)?,
         ))),
         sys::SND_SEQ_EVENT_SONGSEL => system(system::Message::Common(Common::SongSelect(u7(
-            CtrlData::read(&ev.data).value,
+            CtrlData::from_data(&ev.data).value,
         )?))),
         sys::SND_SEQ_EVENT_TUNE_REQUEST => system(system::Message::Common(Common::TuneRequest)),
         sys::SND_SEQ_EVENT_CLOCK => system(system::Message::RealTime(RealTime::TimingClock)),
@@ -455,13 +457,13 @@ pub(crate) fn channel_voice_event(
     };
     match *message {
         Voice::NoteOn { note, velocity } => {
-            note_data(&mut ev, sys::SND_SEQ_EVENT_NOTEON, channel, note, velocity)
+            write_note_data(&mut ev, sys::SND_SEQ_EVENT_NOTEON, channel, note, velocity)
         }
         Voice::NoteOff { note, velocity } => {
-            note_data(&mut ev, sys::SND_SEQ_EVENT_NOTEOFF, channel, note, velocity)
+            write_note_data(&mut ev, sys::SND_SEQ_EVENT_NOTEOFF, channel, note, velocity)
         }
         Voice::PolyphonicKeyPressure { note, pressure } => {
-            note_data(
+            write_note_data(
                 &mut ev,
                 sys::SND_SEQ_EVENT_KEYPRESS,
                 channel,
@@ -494,7 +496,13 @@ pub(crate) fn channel_voice_event(
     ev
 }
 
-fn note_data(ev: &mut sys::snd_seq_event_t, kind: u8, channel: u8, note: NoteNumber, velocity: U7) {
+fn write_note_data(
+    ev: &mut sys::snd_seq_event_t,
+    kind: u8,
+    channel: u8,
+    note: NoteNumber,
+    velocity: U7,
+) {
     ev.type_ = kind;
     ev.data[..3].copy_from_slice(&[channel, note.get(), velocity.get()]);
 }
@@ -587,10 +595,10 @@ impl Client {
     /// lost"; the FIFO is cleared), which [`Error::is_overrun`] names.
     pub fn read_legacy_event(&self) -> Result<Option<LegacyEvent>, Error> {
         let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
-        // SAFETY: `self.raw()` is open; `ev` is a valid out-pointer. On
+        // SAFETY: `self.as_ptr()` is open; `ev` is a valid out-pointer. On
         // success alsa-lib points it at a buffer it owns, valid until the
         // next call on this client, and copied by value at once below.
-        let rc = unsafe { sys::snd_seq_event_input(self.raw(), &mut ev) };
+        let rc = unsafe { sys::snd_seq_event_input(self.as_ptr(), &mut ev) };
         if rc == EAGAIN {
             return Ok(None);
         }
@@ -658,11 +666,11 @@ impl Client {
             client: sys::SND_SEQ_ADDRESS_SUBSCRIBERS,
             port: 0,
         };
-        // SAFETY: `self.raw()` is open; `ev` is a fully initialised event of the
+        // SAFETY: `self.as_ptr()` is open; `ev` is a fully initialised event of the
         // measured layout (the compile-time asserts in `sys`), which alsa-lib
         // reads and does not retain; a variable-length event's bytes are the
         // caller's, alive for this call.
-        let rc = unsafe { sys::snd_seq_event_output_direct(self.raw(), &mut ev) };
+        let rc = unsafe { sys::snd_seq_event_output_direct(self.as_ptr(), &mut ev) };
         check(rc, Operation::EventOutputDirect).map(drop)
     }
 }

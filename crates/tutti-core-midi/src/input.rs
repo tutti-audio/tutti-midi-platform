@@ -136,7 +136,7 @@ mod coremidi {
             // its reference-constant argument.
             let status = unsafe {
                 MIDIInputPortCreateWithProtocol(
-                    client.get(),
+                    client.reference(),
                     name.as_concrete_TypeRef(),
                     protocol,
                     &mut port,
@@ -145,7 +145,7 @@ mod coremidi {
             };
             Error::check(Operation::MIDIInputPortCreateWithProtocol, status)?;
             // CoreMIDI holds a copy of the block from here.
-            receiver.handed_over();
+            receiver.mark_handed_over();
             // From here a failure drops the port, which disposes it.
             let port = Self {
                 port,
@@ -296,7 +296,7 @@ mod coremidi {
 
     impl Receiver {
         /// A receiver for callers that take only the messages.
-        pub(crate) fn ump<F>(mut on_ump: F) -> Self
+        pub(crate) fn for_messages<F>(mut on_ump: F) -> Self
         where
             F: FnMut(Message) + Send + 'static,
         {
@@ -337,7 +337,7 @@ mod coremidi {
         /// CoreMIDI holds a copy of the block. A receiver that was never handed over
         /// (the call failed, so CoreMIDI made no object that can call it) is dropped
         /// whole.
-        pub(crate) fn handed_over(&mut self) {
+        pub(crate) fn mark_handed_over(&mut self) {
             self.handed_over = true;
         }
 
@@ -470,7 +470,7 @@ mod coremidi {
             f(list.as_ptr());
         }
 
-        fn callback_of(mut on_ump: OnUmp) -> Callback {
+        fn callback_calling(mut on_ump: OnUmp) -> Callback {
             Callback {
                 on_event: Mutex::new(Some(Box::new(move |event| {
                     if let Event::Ump(time, ump) = event {
@@ -539,7 +539,7 @@ mod coremidi {
         fn a_truncated_packet_in_a_list_is_counted() {
             let calls = Arc::new(AtomicUsize::new(0));
             let seen = Arc::clone(&calls);
-            let callback = callback_of(Box::new(move |_, _| {
+            let callback = callback_calling(Box::new(move |_, _| {
                 seen.fetch_add(1, Ordering::Relaxed);
             }));
             with_list(&[0x2090_3C64, 0x4090_3C00], |list| {
@@ -571,7 +571,7 @@ mod coremidi {
             list.extend_from_slice(&words);
             let log = Arc::new(Mutex::new(Vec::new()));
             let seen = Arc::clone(&log);
-            let callback = callback_of(Box::new(move |_, ump| seen.lock().push(ump)));
+            let callback = callback_calling(Box::new(move |_, ump| seen.lock().push(ump)));
             // SAFETY: `list` is an event list of one packet of `words.len()` words,
             // laid out as `MIDIEventList` is (packed to four bytes).
             unsafe { receive(&callback, list.as_ptr().cast::<MIDIEventList>()) };
@@ -616,7 +616,7 @@ mod coremidi {
             drop(failed);
             assert_eq!(Arc::strong_count(&counts.0), 1, "nothing is left behind");
             let mut made = Receiver::new(|_| {});
-            made.handed_over();
+            made.mark_handed_over();
             let counts = made.counts().clone();
             drop(made);
             assert_eq!(

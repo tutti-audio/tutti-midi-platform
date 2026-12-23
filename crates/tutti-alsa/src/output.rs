@@ -92,12 +92,12 @@ impl Client {
         let words = ump.words();
         ev.ump[..words.len()].copy_from_slice(words);
 
-        // SAFETY: `self.raw()` is open; `ev` is a fully initialised event of the
+        // SAFETY: `self.as_ptr()` is open; `ev` is a fully initialised event of the
         // measured layout (the compile-time asserts in `sys`), which alsa-lib
         // reads and does not retain. `output_direct` hands it to the kernel
         // without buffering, and the kernel holds it until `ev.time` on the
         // queue named in `ev.queue`.
-        let rc = unsafe { sys::snd_seq_ump_event_output_direct(self.raw(), &mut ev) };
+        let rc = unsafe { sys::snd_seq_ump_event_output_direct(self.as_ptr(), &mut ev) };
         check(rc, operation).map(drop)
     }
 
@@ -114,8 +114,8 @@ impl Client {
     /// `snd_seq_get_client_pool`'s code.
     pub fn output_free(&self) -> Result<usize, Error> {
         let pool = Record::<sys::snd_seq_client_pool_t>::new()?;
-        // SAFETY: `self.raw()` is open and `pool` is a live record.
-        let rc = unsafe { sys::snd_seq_get_client_pool(self.raw(), pool.as_ptr()) };
+        // SAFETY: `self.as_ptr()` is open and `pool` is a live record.
+        let rc = unsafe { sys::snd_seq_get_client_pool(self.as_ptr(), pool.as_ptr()) };
         check(rc, Operation::GetClientPool)?;
         // SAFETY: `pool` was just filled and is live.
         Ok(unsafe { sys::snd_seq_client_pool_get_output_free(pool.as_ptr()) })

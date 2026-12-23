@@ -78,7 +78,7 @@ impl Operation {
     }
 
     /// Whether the function's code is an `MMRESULT`, not a `GetLastError` code.
-    const fn returns_mmresult(self) -> bool {
+    const fn has_mmresult(self) -> bool {
         !matches!(
             self,
             Self::CreateEvent | Self::SetEvent | Self::WaitForSingleObject
@@ -100,7 +100,7 @@ pub enum Error {
     /// to `i32` as std does for a Windows error: an `MMRESULT` for a `midi*`
     /// function, `GetLastError`'s value for the others. Its text is winmm's
     /// own for an `MMRESULT` and the system's for a Win32 code.
-    #[error("winmm error: {operation} failed: {}", text(*operation, *code))]
+    #[error("winmm error: {operation} failed: {}", error_text(*operation, *code))]
     Os {
         /// The function that failed.
         operation: Operation,
@@ -192,7 +192,7 @@ impl Error {
         matches!(
             self,
             Self::Os { operation, code: got }
-                if operation.returns_mmresult() && *got == code as i32
+                if operation.has_mmresult() && *got == code as i32
         )
     }
 
@@ -219,7 +219,7 @@ impl Error {
 impl From<Error> for std::io::Error {
     fn from(error: Error) -> Self {
         match error {
-            Error::Os { operation, code } if !operation.returns_mmresult() => {
+            Error::Os { operation, code } if !operation.has_mmresult() => {
                 Self::from_raw_os_error(code)
             }
             other => Self::other(other),
@@ -238,8 +238,8 @@ pub(crate) fn utf16_text(field: &[u16]) -> String {
 
 /// The OS's text for `code` as `operation` returns it, or the code when it has
 /// none.
-fn text(operation: Operation, code: i32) -> String {
-    if !operation.returns_mmresult() {
+fn error_text(operation: Operation, code: i32) -> String {
+    if !operation.has_mmresult() {
         return std::io::Error::from_raw_os_error(code).to_string();
     }
     let mut buffer = [0u16; TEXT_UNITS];
@@ -266,7 +266,7 @@ pub(crate) fn check(operation: Operation, code: u32) -> Result<(), Error> {
 }
 
 /// The calling thread's `GetLastError` as the failure of `operation`.
-pub(crate) fn last_os(operation: Operation) -> Error {
+pub(crate) fn last_os_error_of(operation: Operation) -> Error {
     Error::Os {
         operation,
         code: std::io::Error::last_os_error().raw_os_error().unwrap_or(0),

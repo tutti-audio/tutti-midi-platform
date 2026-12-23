@@ -64,7 +64,7 @@ impl BlockNumbers {
     /// [`Error::OsValue`] for a direction or MIDI 1.0 port number that is no byte, and for a
     /// UI hint the spec's two-bit field does not hold: CoreMIDI's `UIHint`
     /// (`kMIDIUMPFunctionBlockUIHint*`) is the two bits the wire carries.
-    fn info(self) -> Result<Info, Error> {
+    fn to_info(self) -> Result<Info, Error> {
         let ui_hint =
             UserInterfaceHint::try_from(byte("UI hint", self.ui_hint)?).map_err(|_| {
                 Error::OsValue {
@@ -230,9 +230,9 @@ mod coremidi {
             number_of_function_blocks: block_count(blocks.len())?,
             rx_jr,
             tx_jr,
-            source_unique_id: UniqueId::of(source),
-            destination_unique_id: UniqueId::of(destination),
-            identity: identity_of(&device),
+            source_unique_id: UniqueId::from_object(source),
+            destination_unique_id: UniqueId::from_object(destination),
+            identity: identity_from_device_info(&device),
             product_instance_id: product_instance_id(&instance),
             blocks,
         })
@@ -240,7 +240,7 @@ mod coremidi {
 
     /// The Device Identity `info` holds, or `None` when a byte is not 7 bits or the
     /// manufacturer bytes are no id.
-    fn identity_of(info: &MIDI2DeviceInfo) -> Option<IdentityReply> {
+    fn identity_from_device_info(info: &MIDI2DeviceInfo) -> Option<IdentityReply> {
         // SAFETY: plain getters on a live device info object.
         let (manufacturer, family, model, revision) = unsafe {
             (
@@ -299,7 +299,7 @@ mod coremidi {
                 ui_hint,
                 sysex8_streams,
             }
-            .info()?,
+            .to_info()?,
             name: (!name.is_empty()).then_some(name),
         })
     }
@@ -352,7 +352,7 @@ mod tests {
     /// port, with no MIDI-CI version (`MIDIUMPFunctionBlock` has none).
     #[test]
     fn a_blocks_numbers_read_as_the_specs_values() {
-        let info = numbers().info().unwrap();
+        let info = numbers().to_info().unwrap();
         assert_eq!(
             info.direction,
             MaybeReserved::Value(Direction::Bidirectional)
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(info.user_interface_hint, UserInterfaceHint::Sender);
         assert_eq!(info.midi1, None);
         assert_eq!(info.midi_ci_version, None);
-        let port = |midi1| BlockNumbers { midi1, ..numbers() }.info().unwrap().midi1;
+        let port = |midi1| BlockNumbers { midi1, ..numbers() }.to_info().unwrap().midi1;
         assert_eq!(
             port(1),
             Some(MaybeReserved::Value(Midi1Bandwidth::Unrestricted))
@@ -380,7 +380,7 @@ mod tests {
             let read = |edit: fn(&mut BlockNumbers, i32)| {
                 let mut block = numbers();
                 edit(&mut block, value);
-                block.info()
+                block.to_info()
             };
             let v = i64::from(value);
             assert_eq!(read(|b, v| b.direction = v), Err(os_value("direction", v)));
@@ -403,7 +403,7 @@ mod tests {
                 ui_hint,
                 ..numbers()
             }
-            .info()
+            .to_info()
             .map(|info| info.user_interface_hint)
         };
         assert_eq!(

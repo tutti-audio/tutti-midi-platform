@@ -558,9 +558,9 @@ mod coremidi {
             let protocol = protocol_id(protocol);
             // Declared before the endpoint, so it drops after the endpoint is taken
             // down: the endpoint's callback reads it.
-            let mut receiver = Receiver::ump(on_ump);
+            let mut receiver = Receiver::for_messages(on_ump);
             let endpoint = catch_in_pool(|| allocate(name, protocol, device, instance, &receiver))?;
-            receiver.handed_over();
+            receiver.mark_handed_over();
             Ok(VirtualEndpoint {
                 endpoint: ManuallyDrop::new(endpoint),
                 protocol,
@@ -695,7 +695,7 @@ mod coremidi {
             catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setEnabled_error(enabled) }
-                    .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetEnabled, &e))?;
+                    .map_err(|e| objc_error(Operation::MIDIUMPMutableEndpointSetEnabled, &e))?;
                 *source = if enabled {
                     // SAFETY: a plain getter on the live endpoint.
                     Some(unsafe { endpoint.MIDISource() })
@@ -717,7 +717,7 @@ mod coremidi {
             catch_in_pool(|| {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setName_error(&NSString::from_str(name)) }
-                    .map_err(|e| objc(Operation::MIDIUMPMutableEndpointSetName, &e))
+                    .map_err(|e| objc_error(Operation::MIDIUMPMutableEndpointSetName, &e))
             })
         }
 
@@ -756,7 +756,8 @@ mod coremidi {
             let endpoint = &*self.endpoint;
             // SAFETY: a plain getter on the live endpoint.
             let source = catch_in_pool(|| Ok(unsafe { endpoint.MIDISource() }))?;
-            Endpoint::of(source).ok_or(Error::NoObject(Operation::MIDIUMPMutableEndpointMIDISource))
+            Endpoint::from_reference(source)
+                .ok_or(Error::NoObject(Operation::MIDIUMPMutableEndpointMIDISource))
         }
 
         /// The endpoint's destination (`MIDIUMPMutableEndpoint`'s `MIDIDestination`), as
@@ -778,7 +779,7 @@ mod coremidi {
             let endpoint = &*self.endpoint;
             // SAFETY: a plain getter on the live endpoint.
             let destination = catch_in_pool(|| Ok(unsafe { endpoint.MIDIDestination() }))?;
-            Endpoint::of(destination).ok_or(Error::NoObject(
+            Endpoint::from_reference(destination).ok_or(Error::NoObject(
                 Operation::MIDIUMPMutableEndpointMIDIDestination,
             ))
         }
@@ -850,7 +851,7 @@ mod coremidi {
             self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setEnabled_error(enabled) }
-                    .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetEnabled, &e))
+                    .map_err(|e| objc_error(Operation::MIDIUMPMutableFunctionBlockSetEnabled, &e))
             })
         }
 
@@ -887,7 +888,7 @@ mod coremidi {
             self.call(|| {
                 // SAFETY: a plain message to the live block.
                 unsafe { self.block.setName_error(&NSString::from_str(name)) }
-                    .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockSetName, &e))
+                    .map_err(|e| objc_error(Operation::MIDIUMPMutableFunctionBlockSetName, &e))
             })
         }
 
@@ -931,7 +932,7 @@ mod coremidi {
                             MIDIUMPFunctionBlockUIHint(ui_hint_number(ui_hint)),
                         )
                 }
-                .map_err(|e| objc(Operation::MIDIUMPMutableFunctionBlockReconfigure, &e))
+                .map_err(|e| objc_error(Operation::MIDIUMPMutableFunctionBlockReconfigure, &e))
             })
         }
     }
@@ -1055,7 +1056,7 @@ mod coremidi {
     }
 
     /// `operation` failed with `error`. Called inside [`catch`].
-    fn objc(operation: Operation, error: &NSError) -> Error {
+    fn objc_error(operation: Operation, error: &NSError) -> Error {
         Error::from_ns_error(
             operation,
             error.code(),

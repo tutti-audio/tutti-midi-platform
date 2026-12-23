@@ -28,9 +28,13 @@ impl Queue {
     /// `snd_seq_get_queue_status`'s code, or [`Error::NoRealTime`] when the
     /// sequencer will not say.
     pub fn now(&mut self, client: &Client) -> Result<Duration, Error> {
-        // SAFETY: `client.raw()` is open and `status` is a live record.
+        // SAFETY: `client.as_ptr()` is open and `status` is a live record.
         let rc = unsafe {
-            sys::snd_seq_get_queue_status(client.raw(), i32::from(self.queue), self.status.as_ptr())
+            sys::snd_seq_get_queue_status(
+                client.as_ptr(),
+                i32::from(self.queue),
+                self.status.as_ptr(),
+            )
         };
         check(rc, Operation::GetQueueStatus)?;
         // SAFETY: `status` was just filled; the pointer is into it and read at
@@ -49,9 +53,13 @@ impl Queue {
     ///
     /// `snd_seq_get_queue_status`'s code.
     pub fn events(&mut self, client: &Client) -> Result<usize, Error> {
-        // SAFETY: `client.raw()` is open and `status` is a live record.
+        // SAFETY: `client.as_ptr()` is open and `status` is a live record.
         let rc = unsafe {
-            sys::snd_seq_get_queue_status(client.raw(), i32::from(self.queue), self.status.as_ptr())
+            sys::snd_seq_get_queue_status(
+                client.as_ptr(),
+                i32::from(self.queue),
+                self.status.as_ptr(),
+            )
         };
         check(rc, Operation::GetQueueStatus)?;
         // SAFETY: `status` was just filled and is live.
@@ -70,26 +78,26 @@ impl Client {
     ///
     /// The code of the call that failed; the queue it had allocated is freed.
     pub fn start_queue(&self) -> Result<Queue, Error> {
-        // SAFETY: `self.raw()` is open.
-        let rc = unsafe { sys::snd_seq_alloc_queue(self.raw()) };
+        // SAFETY: `self.as_ptr()` is open.
+        let rc = unsafe { sys::snd_seq_alloc_queue(self.as_ptr()) };
         let id = check(rc, Operation::AllocQueue)?;
         let started = address_byte("queue", id).and_then(|queue| self.start_allocated(queue));
         if started.is_err() {
             // The queue is the sequencer's (the kernel frees it at close at the latest);
             // freeing it now keeps one failed call from taking a slot of the 32.
-            // SAFETY: `self.raw()` is open; `id` is the queue just allocated.
-            let _ = unsafe { sys::snd_seq_free_queue(self.raw(), id) };
+            // SAFETY: `self.as_ptr()` is open; `id` is the queue just allocated.
+            let _ = unsafe { sys::snd_seq_free_queue(self.as_ptr(), id) };
         }
         started
     }
 
     /// Starts the allocated queue `queue` and wraps it.
     fn start_allocated(&self, queue: u8) -> Result<Queue, Error> {
-        // SAFETY: `self.raw()` is open; a NULL event is the call's documented
+        // SAFETY: `self.as_ptr()` is open; a NULL event is the call's documented
         // "send directly".
         let rc = unsafe {
             sys::snd_seq_control_queue(
-                self.raw(),
+                self.as_ptr(),
                 i32::from(queue),
                 i32::from(sys::SND_SEQ_EVENT_START),
                 0,
@@ -98,8 +106,8 @@ impl Client {
         };
         check(rc, Operation::ControlQueue)?;
         // The control event is buffered, not sent, until the buffer is drained.
-        // SAFETY: `self.raw()` is open.
-        let rc = unsafe { sys::snd_seq_drain_output(self.raw()) };
+        // SAFETY: `self.as_ptr()` is open.
+        let rc = unsafe { sys::snd_seq_drain_output(self.as_ptr()) };
         check(rc, Operation::DrainOutput)?;
         Ok(Queue {
             queue,
@@ -146,9 +154,9 @@ impl Client {
     /// `snd_seq_free_queue`'s code, such as `-EPERM` for a queue another client owns.
     /// The queue is consumed either way.
     pub fn free_queue(&self, queue: Queue) -> Result<(), Error> {
-        // SAFETY: `self.raw()` is open; the queue is a plain integer the sequencer
+        // SAFETY: `self.as_ptr()` is open; the queue is a plain integer the sequencer
         // validates.
-        let rc = unsafe { sys::snd_seq_free_queue(self.raw(), i32::from(queue.queue)) };
+        let rc = unsafe { sys::snd_seq_free_queue(self.as_ptr(), i32::from(queue.queue)) };
         check(rc, Operation::FreeQueue).map(drop)
     }
 }

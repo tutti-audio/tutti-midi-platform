@@ -73,8 +73,8 @@ impl VirtualDestination {
         F: FnMut(Message) + Send + 'static,
     {
         let protocol = protocol_id(protocol);
-        let client = client.get();
-        let mut receiver = Receiver::ump(on_ump);
+        let client = client.reference();
+        let mut receiver = Receiver::for_messages(on_ump);
         let name = CFString::new(name);
         let mut endpoint: MIDIEndpointRef = 0;
         // SAFETY: `client` is a live client, `name` outlives the call, `endpoint`
@@ -91,8 +91,8 @@ impl VirtualDestination {
             )
         };
         Error::check(Operation::MIDIDestinationCreateWithProtocol, status)?;
-        receiver.handed_over();
-        let Some(listed) = Endpoint::of(endpoint) else {
+        receiver.mark_handed_over();
+        let Some(listed) = Endpoint::from_reference(endpoint) else {
             // SAFETY: `endpoint` was created above and is disposed once, here; the
             // receiver, dropped on return, then empties the callback as `Drop` does.
             unsafe { MIDIEndpointDispose(endpoint) };

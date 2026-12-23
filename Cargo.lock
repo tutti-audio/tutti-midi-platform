@@ -566,12 +566,12 @@ dependencies = [
 [[package]]
 name = "tutti-midi-set"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=5f4081f15191a7af46fb764277928e85781ad3dc#5f4081f15191a7af46fb764277928e85781ad3dc"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=b222a99ec66130fb30a66e6e11054e9ed5af6aad#b222a99ec66130fb30a66e6e11054e9ed5af6aad"
 
 [[package]]
 name = "tutti-midi1"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=5f4081f15191a7af46fb764277928e85781ad3dc#5f4081f15191a7af46fb764277928e85781ad3dc"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=b222a99ec66130fb30a66e6e11054e9ed5af6aad#b222a99ec66130fb30a66e6e11054e9ed5af6aad"
 dependencies = [
  "bytemuck",
  "libm",
@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "tutti-ump"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=5f4081f15191a7af46fb764277928e85781ad3dc#5f4081f15191a7af46fb764277928e85781ad3dc"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=b222a99ec66130fb30a66e6e11054e9ed5af6aad#b222a99ec66130fb30a66e6e11054e9ed5af6aad"
 dependencies = [
  "bytemuck",
  "libm",

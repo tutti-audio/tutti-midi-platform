@@ -87,20 +87,26 @@ impl From<Address> for u64 {
     }
 }
 
+/// A number that [`From<Address> for u64`](Address) does not make, so it is no
+/// address. It holds the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("{0:#x} is no sequencer address")]
+pub struct TryFromU64Error(pub u64);
+
 /// The number [`From<Address> for u64`](Address) makes, back to its address.
 /// A number that is not one of those (a bit above either byte, or a pair past the
 /// tables) is refused rather than truncated to whichever port its low bits name.
 impl TryFrom<u64> for Address {
-    type Error = u64;
+    type Error = TryFromU64Error;
 
-    fn try_from(raw: u64) -> Result<Self, u64> {
+    fn try_from(raw: u64) -> Result<Self, TryFromU64Error> {
         let (client, port) = (raw >> 32, raw & 0xFFFF_FFFF);
         let (Ok(client), Ok(port)) = (u8::try_from(client), u8::try_from(port)) else {
-            return Err(raw);
+            return Err(TryFromU64Error(raw));
         };
         match (ClientId::new(client), PortId::new(port)) {
             (Some(client), Some(port)) => Ok(Self::new(client, port)),
-            _ => Err(raw),
+            _ => Err(TryFromU64Error(raw)),
         }
     }
 }
@@ -860,7 +866,11 @@ mod tests {
             0xDEAD_BEEF,
             u64::MAX,
         ] {
-            assert_eq!(Address::try_from(raw), Err(raw), "{raw:#x}");
+            assert_eq!(
+                Address::try_from(raw),
+                Err(TryFromU64Error(raw)),
+                "{raw:#x}"
+            );
         }
     }
 

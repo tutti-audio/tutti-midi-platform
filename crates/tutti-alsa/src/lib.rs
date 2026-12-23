@@ -107,7 +107,9 @@ pub use error::{Error, Operation};
 pub use input::Event;
 pub use legacy::LegacyEvent;
 pub use notification::Notification;
-pub use ports::{Address, ClientInfo, Clients, PortCaps, PortId, PortInfo, PortType, Ports};
+pub use ports::{
+    Address, ClientInfo, Clients, PortCaps, PortId, PortInfo, PortType, Ports, TryFromU64Error,
+};
 
 #[cfg(test)]
 mod tests {
@@ -128,6 +130,7 @@ mod tests {
         send_sync::<LegacyEvent>();
         send_sync::<Notification>();
         send_sync::<Address>();
+        send_sync::<TryFromU64Error>();
         send_sync::<PortCaps>();
         send_sync::<PortType>();
         send_sync::<ClientInfo>();

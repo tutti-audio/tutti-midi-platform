@@ -4,6 +4,7 @@
 //! this crate sees the position or opens by it.
 
 use std::marker::PhantomData;
+use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -132,6 +133,34 @@ impl Support {
 impl From<u32> for Support {
     fn from(raw: u32) -> Self {
         Self(raw)
+    }
+}
+
+impl From<Support> for u32 {
+    fn from(support: Support) -> Self {
+        support.bits()
+    }
+}
+
+impl BitOr for Support {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl BitOrAssign for Support {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+impl BitAnd for Support {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
     }
 }
 
@@ -545,6 +574,12 @@ mod tests {
         assert!(both.contains(Support::VOLUME) && both.contains(Support::STREAM));
         assert!(!both.contains(Support::CACHE));
         assert_eq!(both.bits(), 9);
+        assert_eq!(u32::from(both), 9);
+        assert_eq!(Support::VOLUME | Support::STREAM, both);
+        assert_eq!(both & Support::STREAM, Support::STREAM);
+        let mut built = Support::VOLUME;
+        built |= Support::STREAM;
+        assert_eq!(built, both);
     }
 
     #[test]

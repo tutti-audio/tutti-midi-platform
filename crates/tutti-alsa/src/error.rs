@@ -164,7 +164,7 @@ impl std::fmt::Display for Operation {
 /// `snd_seq_open` answers `SND_ERROR_INCOMPATIBLE_VERSION` (-500000) for a kernel
 /// with another sequencer protocol) are not `errno`s and have no OS text.
 /// [`raw_os_error`](Self::raw_os_error) hands back the code either way.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// An alsa-lib call returned a negative code.

@@ -31,6 +31,18 @@ pub enum GroupTerminalBlockDirection {
     Other(i32),
 }
 
+/// The service's `MidiGroupTerminalBlockDirection` number.
+impl From<i32> for GroupTerminalBlockDirection {
+    fn from(raw: i32) -> Self {
+        match raw {
+            0 => Self::Bidirectional,
+            1 => Self::BlockInput,
+            2 => Self::BlockOutput,
+            other => Self::Other(other),
+        }
+    }
+}
+
 /// The protocol a Group Terminal Block uses (`MidiGroupTerminalBlockProtocol`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -53,6 +65,22 @@ pub enum GroupTerminalBlockProtocol {
     Midi2WithJitterReduction,
     /// A number the service defines no name for.
     Other(i32),
+}
+
+/// The service's `MidiGroupTerminalBlockProtocol` number.
+impl From<i32> for GroupTerminalBlockProtocol {
+    fn from(raw: i32) -> Self {
+        match raw {
+            0 => Self::Unknown,
+            1 => Self::Midi1Message64,
+            2 => Self::Midi1Message64WithJitterReduction,
+            3 => Self::Midi1Message128,
+            4 => Self::Midi1Message128WithJitterReduction,
+            17 => Self::Midi2,
+            18 => Self::Midi2WithJitterReduction,
+            other => Self::Other(other),
+        }
+    }
 }
 
 /// One Group Terminal Block a USB device declares (`MidiGroupTerminalBlock`, from the USB
@@ -298,22 +326,8 @@ pub(crate) fn group_terminal_block(block: &PlatformGroupTerminalBlock) -> GroupT
     GroupTerminalBlock {
         number: block.number,
         name: (!block.name.is_empty()).then(|| block.name.clone()),
-        direction: match block.direction {
-            0 => GroupTerminalBlockDirection::Bidirectional,
-            1 => GroupTerminalBlockDirection::BlockInput,
-            2 => GroupTerminalBlockDirection::BlockOutput,
-            other => GroupTerminalBlockDirection::Other(other),
-        },
-        protocol: match block.protocol {
-            0 => GroupTerminalBlockProtocol::Unknown,
-            1 => GroupTerminalBlockProtocol::Midi1Message64,
-            2 => GroupTerminalBlockProtocol::Midi1Message64WithJitterReduction,
-            3 => GroupTerminalBlockProtocol::Midi1Message128,
-            4 => GroupTerminalBlockProtocol::Midi1Message128WithJitterReduction,
-            17 => GroupTerminalBlockProtocol::Midi2,
-            18 => GroupTerminalBlockProtocol::Midi2WithJitterReduction,
-            other => GroupTerminalBlockProtocol::Other(other),
-        },
+        direction: block.direction.into(),
+        protocol: block.protocol.into(),
         first_group: MaybeReserved::from_raw(block.first_group),
         group_count: MaybeReserved::from_raw(block.group_count),
         max_device_input_bandwidth_in_4k_bits_per_second_units: block.max_input_bandwidth,

@@ -93,7 +93,7 @@ impl EndpointDeviceMonitor {
     /// - If unsure, pass the data to a worker thread and return from the handler quickly.
     ///
     /// A panic out of it is contained at the handler's `extern` boundary and ends the
-    /// delivery ([`panicked`](Self::panicked)).
+    /// delivery ([`has_panicked`](Self::has_panicked)).
     /// A change that cannot be read, and the monitor stopping on its own
     /// (`Error::MonitorStopped`), is the `Err` it receives in its place: the list it is
     /// keeping is then out of date.
@@ -254,7 +254,7 @@ fn deliver<F: FnMut(Result<Notification, Error>)>(
     state: &HandlerState<F>,
     change: Result<Notification, Error>,
 ) {
-    // A panic of the handler is read off the fuse (`EndpointDeviceMonitor::panicked`).
+    // A panic of the handler is read off the fuse (`EndpointDeviceMonitor::has_panicked`).
     let delivered = state.fuse.run(|| {
         let mut handler = state.handler.lock();
         (*handler)(change);
@@ -286,7 +286,7 @@ impl EndpointDeviceMonitor {
     /// Whether the change handler panicked. The panic was contained, and the handler is not
     /// called again.
     #[must_use]
-    pub fn panicked(&self) -> bool {
+    pub fn has_panicked(&self) -> bool {
         self.fuse.is_blown()
     }
 }

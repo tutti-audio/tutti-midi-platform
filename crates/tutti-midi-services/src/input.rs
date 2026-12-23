@@ -158,7 +158,7 @@ impl Connection {
     /// Whether a handler panicked. The panic was contained, and the handlers are not called
     /// again.
     #[must_use]
-    pub fn panicked(&self) -> bool {
+    pub fn has_panicked(&self) -> bool {
         self.fuse.is_blown()
     }
 
@@ -477,7 +477,7 @@ where
         TypedEventHandler::<IMidiMessageReceivedEventSource, MidiMessageReceivedEventArgs>::new(
             move |_, args: Ref<MidiMessageReceivedEventArgs>| {
                 // A panic of the handler ends the delivery and is read off the fuse
-                // (`Connection::panicked`); it never unwinds into the service.
+                // (`Connection::has_panicked`); it never unwinds into the service.
                 let delivered = fuse.run(|| {
                     if let Some(args) = args.as_ref() {
                         deliver(&handler, args);

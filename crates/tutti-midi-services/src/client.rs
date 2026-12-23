@@ -112,7 +112,7 @@ impl Session {
     ///   another thread.
     ///
     /// A panic out of it is contained at the handler's `extern` boundary and ends the
-    /// delivery ([`Connection::panicked`]). `on_message` is dropped on whichever thread
+    /// delivery ([`Connection::has_panicked`]). `on_message` is dropped on whichever thread
     /// releases the API's handler last, which can be the connection's own thread when the
     /// connection closes while a message is delivered.
     ///

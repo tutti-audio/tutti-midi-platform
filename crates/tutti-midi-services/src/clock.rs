@@ -42,10 +42,10 @@ impl TimestampFrequency {
         Duration::new(ticks / hz, nanos as u32)
     }
 
-    /// The fewest ticks that last at least `time`, so that `to_duration(ticks_of(t)) >= t`:
+    /// The fewest ticks that last at least `time`, so that `to_duration(to_ticks(t)) >= t`:
     /// a message timestamped with them is never timestamped before `t`. `None` past a `u64`.
     #[must_use]
-    pub fn ticks_of(self, time: Duration) -> Option<u64> {
+    pub fn to_ticks(self, time: Duration) -> Option<u64> {
         // A product past a `u128` is past a `u64` of ticks too.
         let scaled = time.as_nanos().checked_mul(u128::from(self.0.get()))?;
         u64::try_from(scaled.div_ceil(NANOS_PER_SECOND)).ok()
@@ -155,8 +155,8 @@ mod tests {
         let f = frequency(TEN_MHZ);
         assert_eq!(f.to_duration(TEN_MHZ), Duration::from_secs(1));
         assert_eq!(f.to_duration(1), Duration::from_nanos(100));
-        assert_eq!(f.ticks_of(Duration::from_secs(1)), Some(TEN_MHZ));
-        assert_eq!(f.ticks_of(Duration::from_nanos(100)), Some(1));
+        assert_eq!(f.to_ticks(Duration::from_secs(1)), Some(TEN_MHZ));
+        assert_eq!(f.to_ticks(Duration::from_nanos(100)), Some(1));
     }
 
     /// **A time to ticks rounds up and ticks to a time rounds down**: at 3 Hz a tick is
@@ -166,9 +166,9 @@ mod tests {
         let f = frequency(3);
         let ns = Duration::from_nanos;
         assert_eq!(f.to_duration(1), ns(333_333_333));
-        assert_eq!(f.ticks_of(ns(1)), Some(1));
-        assert_eq!(f.ticks_of(ns(333_333_333)), Some(1));
-        assert_eq!(f.ticks_of(ns(333_333_334)), Some(2));
+        assert_eq!(f.to_ticks(ns(1)), Some(1));
+        assert_eq!(f.to_ticks(ns(333_333_333)), Some(1));
+        assert_eq!(f.to_ticks(ns(333_333_334)), Some(2));
     }
 
     /// **A time survives the round trip no earlier than it was**, and a tick count survives
@@ -188,14 +188,14 @@ mod tests {
                 86_400_000_000_000,
             ] {
                 let time = Duration::from_nanos(nanos);
-                let back = f.to_duration(f.ticks_of(time).expect("in range"));
+                let back = f.to_duration(f.to_ticks(time).expect("in range"));
                 assert!(back >= time, "{hz} Hz: {time:?} came back as {back:?}");
             }
         }
         for hz in [1_000, TEN_MHZ, 1_000_000_000] {
             let f = frequency(hz);
             for ticks in [0, 1, 2, 1_000_001, 123_456_789_012] {
-                assert_eq!(f.ticks_of(f.to_duration(ticks)), Some(ticks));
+                assert_eq!(f.to_ticks(f.to_duration(ticks)), Some(ticks));
             }
         }
     }
@@ -210,11 +210,11 @@ mod tests {
             Duration::from_secs(u64::MAX)
         );
         assert_eq!(
-            frequency(1).ticks_of(Duration::from_secs(u64::MAX)),
+            frequency(1).to_ticks(Duration::from_secs(u64::MAX)),
             Some(u64::MAX)
         );
-        assert_eq!(frequency(2).ticks_of(Duration::from_secs(u64::MAX)), None);
-        assert_eq!(frequency(u64::MAX).ticks_of(Duration::MAX), None);
+        assert_eq!(frequency(2).to_ticks(Duration::from_secs(u64::MAX)), None);
+        assert_eq!(frequency(u64::MAX).to_ticks(Duration::MAX), None);
     }
 }
 

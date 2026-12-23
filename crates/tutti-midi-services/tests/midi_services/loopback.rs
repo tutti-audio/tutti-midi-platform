@@ -63,7 +63,7 @@ fn ahead(pair: &Pair, by: Duration) -> u64 {
     now + pair
         .session
         .timestamp_frequency()
-        .ticks_of(by)
+        .to_ticks(by)
         .expect("a time on the service's clock")
 }
 
@@ -366,7 +366,7 @@ fn an_endpoint_is_found_by_its_id() {
 }
 
 /// **A handler that panics loses its message and every later one, each counted one `lost`**,
-/// and `panicked` reads the blown fuse. The connection is fed three messages; the handler
+/// and `has_panicked` reads the blown fuse. The connection is fed three messages; the handler
 /// panics on the first.
 #[test]
 fn a_panicking_handler_loses_its_message_and_every_later_one() {
@@ -401,6 +401,6 @@ fn a_panicking_handler_loses_its_message_and_every_later_one() {
         );
         std::thread::yield_now();
     }
-    assert!(receiver.panicked());
+    assert!(receiver.has_panicked());
     session.close().expect("the session closes");
 }

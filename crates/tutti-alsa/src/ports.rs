@@ -632,12 +632,12 @@ impl Client {
         caps: PortCaps,
         port_type: PortType,
     ) -> Result<PortId, Error> {
-        let cname = c_name(name)?;
-        // SAFETY: `self.as_ptr()` is open; `cname` outlives the call.
+        let c_name = c_name(name)?;
+        // SAFETY: `self.as_ptr()` is open; `c_name` outlives the call.
         let rc = unsafe {
             sys::snd_seq_create_simple_port(
                 self.as_ptr(),
-                cname.as_ptr(),
+                c_name.as_ptr(),
                 caps.bits(),
                 port_type.bits(),
             )

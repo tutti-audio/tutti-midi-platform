@@ -439,22 +439,22 @@ impl Client {
             return Ok(None);
         }
         check(rc, Operation::GetUmpBlockInfo)?;
-        let p = info.as_ptr();
+        let record = info.as_ptr();
         // SAFETY: `info` is a live record the call just filled.
         let (fields, block_name) = unsafe {
             (
                 BlockFields {
-                    id: sys::snd_ump_block_info_get_block_id(p),
-                    active: sys::snd_ump_block_info_get_active(p) != 0,
-                    flags: sys::snd_ump_block_info_get_flags(p),
-                    direction: sys::snd_ump_block_info_get_direction(p),
-                    first_group: sys::snd_ump_block_info_get_first_group(p),
-                    num_groups: sys::snd_ump_block_info_get_num_groups(p),
-                    midi_ci_version: sys::snd_ump_block_info_get_midi_ci_version(p),
-                    sysex8_streams: sys::snd_ump_block_info_get_sysex8_streams(p),
-                    ui_hint: sys::snd_ump_block_info_get_ui_hint(p),
+                    id: sys::snd_ump_block_info_get_block_id(record),
+                    active: sys::snd_ump_block_info_get_active(record) != 0,
+                    flags: sys::snd_ump_block_info_get_flags(record),
+                    direction: sys::snd_ump_block_info_get_direction(record),
+                    first_group: sys::snd_ump_block_info_get_first_group(record),
+                    num_groups: sys::snd_ump_block_info_get_num_groups(record),
+                    midi_ci_version: sys::snd_ump_block_info_get_midi_ci_version(record),
+                    sysex8_streams: sys::snd_ump_block_info_get_sysex8_streams(record),
+                    ui_hint: sys::snd_ump_block_info_get_ui_hint(record),
                 },
-                name(sys::snd_ump_block_info_get_name(p)),
+                name(sys::snd_ump_block_info_get_name(record)),
             )
         };
         Ok(Some(FunctionBlockInfo {

@@ -681,7 +681,7 @@ mod tests {
     use crate::ClientId;
     use tutti_midi1::data_format::{Parser, system_exclusive};
 
-    fn ch(n: u8) -> MidiChannel {
+    fn midi_channel(n: u8) -> MidiChannel {
         MidiChannel::new(n).unwrap()
     }
     fn u7(n: u8) -> U7 {
@@ -750,29 +750,37 @@ mod tests {
 
     /// The alsa-lib event `ev` is the channel voice `message` on `channel` both ways, and
     /// `message` on `channel` is the MIDI 1.0 bytes `spec` (Table II: status, then data).
-    fn voice(ev: &sys::snd_seq_event_t, channel: u8, message: channel_voice::Message, spec: &[u8]) {
-        assert_eq!(message.to_bytes(ch(channel)).as_slice(), spec);
+    fn assert_voice(
+        ev: &sys::snd_seq_event_t,
+        channel: u8,
+        message: channel_voice::Message,
+        spec: &[u8],
+    ) {
+        assert_eq!(message.to_bytes(midi_channel(channel)).as_slice(), spec);
         assert_eq!(
             decoded(ev),
             LegacyEvent::ChannelVoice {
-                channel: ch(channel),
+                channel: midi_channel(channel),
                 message,
                 timestamp: None,
                 source: source(),
                 dest: dest()
             }
         );
-        let sent = channel_voice_event(ch(channel), &message);
+        let sent = channel_voice_event(midi_channel(channel), &message);
         assert_eq!((sent.type_, sent.data), (ev.type_, ev.data));
         let mut parser = Parser::new();
         assert_eq!(
             parser.push_all(spec).last(),
-            Some(tutti_midi1::Message::ChannelVoice(ch(channel), message))
+            Some(tutti_midi1::Message::ChannelVoice(
+                midi_channel(channel),
+                message
+            ))
         );
     }
 
     /// As [`voice`], for a system message.
-    fn system(ev: &sys::snd_seq_event_t, message: system::Message, spec: &[u8]) {
+    fn assert_system(ev: &sys::snd_seq_event_t, message: system::Message, spec: &[u8]) {
         assert_eq!(message.to_bytes().as_slice(), spec);
         assert_eq!(
             decoded(ev),
@@ -794,7 +802,7 @@ mod tests {
     /// `SND_SEQ_EVENT_NOTEON` is Note On (`9n kk vv`).
     #[test]
     fn noteon_is_note_on() {
-        voice(
+        assert_voice(
             &note_event(sys::SND_SEQ_EVENT_NOTEON, 3, 60, 100),
             3,
             channel_voice::Message::NoteOn {
@@ -808,7 +816,7 @@ mod tests {
     /// `SND_SEQ_EVENT_NOTEOFF` is Note Off (`8n kk vv`), its release velocity in `velocity`.
     #[test]
     fn noteoff_is_note_off() {
-        voice(
+        assert_voice(
             &note_event(sys::SND_SEQ_EVENT_NOTEOFF, 15, 127, 64),
             15,
             channel_voice::Message::NoteOff {
@@ -823,7 +831,7 @@ mod tests {
     /// `velocity`.
     #[test]
     fn keypress_is_polyphonic_key_pressure() {
-        voice(
+        assert_voice(
             &note_event(sys::SND_SEQ_EVENT_KEYPRESS, 0, 1, 33),
             0,
             channel_voice::Message::PolyphonicKeyPressure {
@@ -838,7 +846,7 @@ mod tests {
     /// `value` its value.
     #[test]
     fn controller_is_control_change() {
-        voice(
+        assert_voice(
             &ctrl_event(sys::SND_SEQ_EVENT_CONTROLLER, 9, 7, 99),
             9,
             channel_voice::Message::ControlChange {
@@ -852,7 +860,7 @@ mod tests {
     /// `SND_SEQ_EVENT_PGMCHANGE` is Program Change (`Cn pp`): `value` the program.
     #[test]
     fn pgmchange_is_program_change() {
-        voice(
+        assert_voice(
             &ctrl_event(sys::SND_SEQ_EVENT_PGMCHANGE, 2, 0, 127),
             2,
             channel_voice::Message::ProgramChange(u7(127)),
@@ -863,7 +871,7 @@ mod tests {
     /// `SND_SEQ_EVENT_CHANPRESS` is Channel Pressure (`Dn vv`): `value` the pressure.
     #[test]
     fn chanpress_is_channel_pressure() {
-        voice(
+        assert_voice(
             &ctrl_event(sys::SND_SEQ_EVENT_CHANPRESS, 5, 0, 12),
             5,
             channel_voice::Message::ChannelPressure(u7(12)),
@@ -877,26 +885,26 @@ mod tests {
     fn pitchbend_is_pitch_bend_centred_on_zero() {
         let bend = |value| ctrl_event(sys::SND_SEQ_EVENT_PITCHBEND, 1, 0, value);
         // The wheel at rest: value 0, data bytes `00 40`.
-        voice(
+        assert_voice(
             &bend(0),
             1,
             channel_voice::Message::PitchBend(U14::CENTER),
             &[0xE1, 0x00, 0x40],
         );
-        voice(
+        assert_voice(
             &bend(-8192),
             1,
             channel_voice::Message::PitchBend(u14(0)),
             &[0xE1, 0x00, 0x00],
         );
-        voice(
+        assert_voice(
             &bend(8191),
             1,
             channel_voice::Message::PitchBend(u14(0x3FFF)),
             &[0xE1, 0x7F, 0x7F],
         );
         // 0x0123 is `23 02` (LSB first), value 0x0123 - 0x2000.
-        voice(
+        assert_voice(
             &bend(0x0123 - 0x2000),
             1,
             channel_voice::Message::PitchBend(u14(0x0123)),
@@ -911,7 +919,7 @@ mod tests {
     #[test]
     fn qframe_is_quarter_frame() {
         let ev = ctrl_event(sys::SND_SEQ_EVENT_QFRAME, 0, 0, 0x35);
-        system(
+        assert_system(
             &ev,
             system::Message::Common(Common::QuarterFrame(QuarterFrame::from_data(u7(0x35)))),
             &[0xF1, 0x35],
@@ -923,7 +931,7 @@ mod tests {
     #[test]
     fn songpos_is_song_position_pointer() {
         let ev = ctrl_event(sys::SND_SEQ_EVENT_SONGPOS, 0, 0, 0x0123);
-        system(
+        assert_system(
             &ev,
             system::Message::Common(Common::SongPositionPointer(u14(0x0123))),
             &[0xF2, 0x23, 0x02],
@@ -934,7 +942,7 @@ mod tests {
     #[test]
     fn songsel_is_song_select() {
         let ev = ctrl_event(sys::SND_SEQ_EVENT_SONGSEL, 0, 0, 5);
-        system(
+        assert_system(
             &ev,
             system::Message::Common(Common::SongSelect(u7(5))),
             &[0xF3, 5],
@@ -985,7 +993,7 @@ mod tests {
         for (kind, message, status) in rows {
             let mut ev = blank_event();
             ev.type_ = kind;
-            system(&ev, message, &[status]);
+            assert_system(&ev, message, &[status]);
         }
     }
 
@@ -999,7 +1007,7 @@ mod tests {
         assert_eq!(
             decoded(&ev),
             LegacyEvent::Note {
-                channel: ch(4),
+                channel: midi_channel(4),
                 note: key(60),
                 velocity: u7(100),
                 off_velocity: u7(40),
@@ -1018,7 +1026,7 @@ mod tests {
         assert_eq!(
             decoded(&ctrl_event(sys::SND_SEQ_EVENT_CONTROL14, 2, 1, 0x3FFF)),
             LegacyEvent::Control14 {
-                channel: ch(2),
+                channel: midi_channel(2),
                 controller: ControllerNumber::new(1).unwrap(),
                 value: u14(0x3FFF),
                 timestamp: None,
@@ -1034,7 +1042,7 @@ mod tests {
                 0x0567
             )),
             LegacyEvent::NonRegParam {
-                channel: ch(2),
+                channel: midi_channel(2),
                 parameter: u14(0x1234),
                 value: u14(0x0567),
                 timestamp: None,
@@ -1045,7 +1053,7 @@ mod tests {
         assert_eq!(
             decoded(&ctrl_event(sys::SND_SEQ_EVENT_REGPARAM, 2, 0, 0x0200)),
             LegacyEvent::RegParam {
-                channel: ch(2),
+                channel: midi_channel(2),
                 parameter: u14(0),
                 value: u14(0x0200),
                 timestamp: None,

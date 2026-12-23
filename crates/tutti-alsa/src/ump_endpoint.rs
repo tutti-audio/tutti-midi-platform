@@ -33,7 +33,7 @@ impl Client {
     /// last one a block spans, at least one (ports 1 on, Group 1 first). A second Endpoint on
     /// the same client is refused with `-EBUSY` ([`Error::is_busy`]). alsa-lib marks every block
     /// it creates active whatever [`Block::active`](tutti_ump::function_block::Block::active)
-    /// says. A block that declares no MIDI-CI version is recorded with version 1, as seen with
+    /// endpoint_info. A block that declares no MIDI-CI version is recorded with version 1, as seen with
     /// alsa-lib 1.2.16; a declared version is recorded as given.
     ///
     /// # Errors
@@ -42,10 +42,10 @@ impl Client {
     /// of the call that failed.
     pub fn create_ump_endpoint(&self, endpoint: &Endpoint) -> Result<PortId, Error> {
         let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
-        let p = info.as_ptr();
-        let says = endpoint.endpoint_info();
+        let record = info.as_ptr();
+        let endpoint_info = endpoint.endpoint_info();
         let cname = c_name_or_empty(endpoint.name().map(EndpointName::as_str))?;
-        let words = endpoint.identity().map(IdentityNumbers::from_device);
+        let identity_numbers = endpoint.identity().map(IdentityNumbers::from_device);
         let product_id = c_name_or_empty(
             endpoint
                 .product_instance_id()
@@ -69,51 +69,66 @@ impl Client {
             .map(|block| block.groups().first().get() + block.groups().span().get())
             .max()
             .unwrap_or(GroupsSpanned::MIN.get());
-        // SAFETY: `info` is a live record; `cname`, `product_id` and `words.revision`
+        // SAFETY: `info` is a live record; `cname`, `product_id` and `identity_numbers.revision`
         // outlive the calls that copy them.
         unsafe {
-            sys::snd_ump_endpoint_info_set_protocol_caps(p, protocol_caps_bits(&says));
-            sys::snd_ump_endpoint_info_set_protocol(p, protocol_bits(endpoint.protocol()));
-            sys::snd_ump_endpoint_info_set_version(p, version_word(says.version));
-            sys::snd_ump_endpoint_info_set_flags(p, endpoint_flags(&says));
+            sys::snd_ump_endpoint_info_set_protocol_caps(
+                record,
+                protocol_caps_bits(&endpoint_info),
+            );
+            sys::snd_ump_endpoint_info_set_protocol(record, protocol_bits(endpoint.protocol()));
+            sys::snd_ump_endpoint_info_set_version(record, version_word(endpoint_info.version));
+            sys::snd_ump_endpoint_info_set_flags(record, endpoint_flags(&endpoint_info));
             sys::snd_ump_endpoint_info_set_num_blocks(
-                p,
+                record,
                 c_uint::from(endpoint.number_of_function_blocks().get()),
             );
-            sys::snd_ump_endpoint_info_set_name(p, cname.as_ptr());
-            sys::snd_ump_endpoint_info_set_product_id(p, product_id.as_ptr());
-            if let Some(words) = words {
-                sys::snd_ump_endpoint_info_set_manufacturer_id(p, words.manufacturer);
-                sys::snd_ump_endpoint_info_set_family_id(p, c_uint::from(words.family));
-                sys::snd_ump_endpoint_info_set_model_id(p, c_uint::from(words.model));
-                sys::snd_ump_endpoint_info_set_sw_revision(p, words.revision.as_ptr());
+            sys::snd_ump_endpoint_info_set_name(record, cname.as_ptr());
+            sys::snd_ump_endpoint_info_set_product_id(record, product_id.as_ptr());
+            if let Some(identity_numbers) = identity_numbers {
+                sys::snd_ump_endpoint_info_set_manufacturer_id(
+                    record,
+                    identity_numbers.manufacturer,
+                );
+                sys::snd_ump_endpoint_info_set_family_id(
+                    record,
+                    c_uint::from(identity_numbers.family),
+                );
+                sys::snd_ump_endpoint_info_set_model_id(
+                    record,
+                    c_uint::from(identity_numbers.model),
+                );
+                sys::snd_ump_endpoint_info_set_sw_revision(
+                    record,
+                    identity_numbers.revision.as_ptr(),
+                );
             }
         }
         // SAFETY: `self.as_ptr()` is open and `info` is a live record, which alsa-lib
         // copies.
         let rc = unsafe {
-            sys::snd_seq_create_ump_endpoint(self.as_ptr(), p.cast(), c_uint::from(num_groups))
+            sys::snd_seq_create_ump_endpoint(self.as_ptr(), record.cast(), c_uint::from(num_groups))
         };
         check(rc, Operation::CreateUmpEndpoint)?;
         for (fields, cname) in &blocks {
             let info = Record::<sys::snd_ump_block_info_t>::new()?;
-            let p = info.as_ptr();
+            let record = info.as_ptr();
             // SAFETY: `info` is a live record; `cname` outlives the call that copies it.
             unsafe {
-                sys::snd_ump_block_info_set_block_id(p, fields.id);
-                sys::snd_ump_block_info_set_active(p, u32::from(fields.active));
-                sys::snd_ump_block_info_set_direction(p, fields.direction);
-                sys::snd_ump_block_info_set_first_group(p, fields.first_group);
-                sys::snd_ump_block_info_set_num_groups(p, fields.num_groups);
-                sys::snd_ump_block_info_set_ui_hint(p, fields.ui_hint);
-                sys::snd_ump_block_info_set_flags(p, fields.flags);
-                sys::snd_ump_block_info_set_midi_ci_version(p, fields.midi_ci_version);
-                sys::snd_ump_block_info_set_sysex8_streams(p, fields.sysex8_streams);
-                sys::snd_ump_block_info_set_name(p, cname.as_ptr());
+                sys::snd_ump_block_info_set_block_id(record, fields.id);
+                sys::snd_ump_block_info_set_active(record, u32::from(fields.active));
+                sys::snd_ump_block_info_set_direction(record, fields.direction);
+                sys::snd_ump_block_info_set_first_group(record, fields.first_group);
+                sys::snd_ump_block_info_set_num_groups(record, fields.num_groups);
+                sys::snd_ump_block_info_set_ui_hint(record, fields.ui_hint);
+                sys::snd_ump_block_info_set_flags(record, fields.flags);
+                sys::snd_ump_block_info_set_midi_ci_version(record, fields.midi_ci_version);
+                sys::snd_ump_block_info_set_sysex8_streams(record, fields.sysex8_streams);
+                sys::snd_ump_block_info_set_name(record, cname.as_ptr());
             }
             // SAFETY: `self.as_ptr()` is open and `info` is a live record.
             let rc = unsafe {
-                sys::snd_seq_create_ump_block(self.as_ptr(), fields.id.cast_signed(), p.cast())
+                sys::snd_seq_create_ump_block(self.as_ptr(), fields.id.cast_signed(), record.cast())
             };
             check(rc, Operation::CreateUmpBlock)?;
         }

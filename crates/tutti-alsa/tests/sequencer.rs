@@ -88,7 +88,7 @@ fn wait_input(client: &Client) -> bool {
 }
 
 /// The name `looker` finds for client `id` (`snd_seq_query_next_client`).
-fn client_name_of(looker: &Client, id: ClientId) -> Option<String> {
+fn listed_client_name(looker: &Client, id: ClientId) -> Option<String> {
     looker
         .clients()
         .expect("the client query")
@@ -98,7 +98,7 @@ fn client_name_of(looker: &Client, id: ClientId) -> Option<String> {
 }
 
 /// The ports `looker` finds for client `id` (`snd_seq_query_next_port`).
-fn ports_of(looker: &Client, id: ClientId) -> Vec<PortInfo> {
+fn listed_ports(looker: &Client, id: ClientId) -> Vec<PortInfo> {
     looker
         .ports(id)
         .expect("the port query")
@@ -550,7 +550,7 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
 
     let sender = Client::open(&unique("device-peer"), MidiVersion::Midi2).expect("peer");
-    let ports = ports_of(&sender, device.id());
+    let ports = listed_ports(&sender, device.id());
     assert_eq!(
         ports
             .iter()
@@ -569,7 +569,7 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
         record.blocks,
         description.function_block_infos().collect::<Vec<_>>()
     );
-    assert_eq!(client_name_of(&sender, device.id()), Some(name));
+    assert_eq!(listed_client_name(&sender, device.id()), Some(name));
     assert_ne!(ports[0].caps.bits() & PortCaps::UMP_ENDPOINT.bits(), 0);
     assert_ne!(ports[0].port_type.bits() & PortType::MIDI_UMP.bits(), 0);
     assert!(ports[0].caps.can_write_to());
@@ -641,7 +641,7 @@ fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
             .create_ump_endpoint(&description.build().expect("an Endpoint"))
             .expect("an Endpoint");
         assert_eq!(
-            ports_of(&looker, device.id())
+            listed_ports(&looker, device.id())
                 .iter()
                 .map(|entry| entry.address.port().get())
                 .collect::<Vec<_>>(),
@@ -678,12 +678,12 @@ fn a_client_name_is_kept_and_a_longer_one_is_refused() {
         )
         .expect("a port");
     assert!(
-        ports_of(&peer, client.id())
+        listed_ports(&peer, client.id())
             .iter()
             .any(|entry| entry.address == Address::new(client.id(), port)),
         "the port is listed"
     );
-    assert_eq!(client_name_of(&peer, client.id()), Some(renamed));
+    assert_eq!(listed_client_name(&peer, client.id()), Some(renamed));
 }
 
 /// The queries list what the sequencer has, unfiltered and in its order: the system client 0 with
@@ -719,7 +719,7 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
             .any(|found| found.id == client.id() && found.name == name)
     );
 
-    let system = ports_of(&client, ClientId::new(0).unwrap());
+    let system = listed_ports(&client, ClientId::new(0).unwrap());
     assert_eq!(
         system.iter().map(|port| port.address).collect::<Vec<_>>(),
         [
@@ -732,7 +732,7 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
         ("Timer", "Announce")
     );
 
-    let own = ports_of(&client, client.id());
+    let own = listed_ports(&client, client.id());
     assert_eq!(
         own,
         [
@@ -986,7 +986,7 @@ fn a_deleted_port_is_announced_and_unlisted() {
     listener.drain();
     client.delete_simple_port(gone).expect("a deletion");
     listener.until(|n| n == Notification::PortExit(address));
-    let listed: Vec<_> = ports_of(&client, client.id())
+    let listed: Vec<_> = listed_ports(&client, client.id())
         .iter()
         .map(|port| port.address.port())
         .collect();

@@ -33,10 +33,10 @@ mod tests {
     use super::*;
 
     /// A 32-bit, a 64-bit and a 128-bit message, as `Ump`s of one, two and four words.
-    fn one() -> Ump {
+    fn one_word_ump() -> Ump {
         Ump::masked([0x10F8_0000, 0, 0, 0])
     }
-    fn two() -> Ump {
+    fn two_word_ump() -> Ump {
         Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])
     }
     fn four() -> Ump {
@@ -47,7 +47,7 @@ mod tests {
     /// words fill a call and the 4-word message that follows starts the next.
     #[test]
     fn a_call_is_filled_with_whole_messages() {
-        let umps = [one(), two(), four(), one()];
+        let umps = [one_word_ump(), two_word_ump(), four(), one_word_ump()];
         assert_eq!(transmissions(&umps, 4), Some(vec![0..3, 3..7, 7..8]));
     }
 
@@ -56,8 +56,8 @@ mod tests {
     fn the_calls_cover_every_word_once_and_stay_within_the_limit() {
         let umps: Vec<Ump> = (0..40)
             .map(|i| match i % 3 {
-                0 => one(),
-                1 => two(),
+                0 => one_word_ump(),
+                1 => two_word_ump(),
                 _ => four(),
             })
             .collect();
@@ -74,7 +74,7 @@ mod tests {
     /// **A message longer than the limit has no call.**
     #[test]
     fn a_message_longer_than_the_limit_is_refused() {
-        assert_eq!(transmissions(&[one(), four()], 3), None);
+        assert_eq!(transmissions(&[one_word_ump(), four()], 3), None);
     }
 
     /// **No message is no call.**

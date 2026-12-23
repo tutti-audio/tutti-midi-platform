@@ -224,9 +224,9 @@ impl Client {
             id: ClientId::new(0).unwrap(),
         };
 
-        let cname = client_name(name)?;
-        // SAFETY: `client.seq` is open; `cname` outlives the call.
-        let rc = unsafe { sys::snd_seq_set_client_name(client.seq, cname.as_ptr()) };
+        let c_name = client_name(name)?;
+        // SAFETY: `client.seq` is open; `c_name` outlives the call.
+        let rc = unsafe { sys::snd_seq_set_client_name(client.seq, c_name.as_ptr()) };
         check(rc, Operation::SetClientName)?;
 
         // SAFETY: `client.seq` is open.
@@ -359,9 +359,9 @@ impl Client {
     /// longer than 63 bytes, both before anything is renamed; else
     /// `snd_seq_set_client_name`'s code.
     pub fn rename(&self, name: &str) -> Result<(), Error> {
-        let cname = client_name(name)?;
-        // SAFETY: `self.seq` is open; `cname` outlives the call.
-        let rc = unsafe { sys::snd_seq_set_client_name(self.seq, cname.as_ptr()) };
+        let c_name = client_name(name)?;
+        // SAFETY: `self.seq` is open; `c_name` outlives the call.
+        let rc = unsafe { sys::snd_seq_set_client_name(self.seq, c_name.as_ptr()) };
         check(rc, Operation::SetClientName).map(drop)
     }
 

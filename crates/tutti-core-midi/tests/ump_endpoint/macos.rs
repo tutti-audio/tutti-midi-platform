@@ -78,7 +78,7 @@ fn not_permitted_wait<T>(call: impl FnMut() -> Result<T, Error>) -> Result<T, Er
 /// step's refusal with `kMIDINotPermitted` for a bounded time, as CoreMIDI accepts the
 /// same call a few milliseconds later: the endpoint, the blocks' registration (static
 /// or not), and the enable. Returns the endpoint and a handle to each block.
-fn create_with(
+fn new_endpoint_with(
     name: &str,
     instance: &ProductInstanceId,
     blocks: &[FunctionBlockInfo],
@@ -97,14 +97,14 @@ fn create_with(
     Ok((endpoint, handles))
 }
 
-/// [`create_with`] for the static blocks of most cases.
-fn create(
+/// [`new_endpoint_with`] for the static blocks of most cases.
+fn new_endpoint(
     name: &str,
     instance: &ProductInstanceId,
     blocks: &[FunctionBlockInfo],
     on_ump: impl FnMut(Message) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
-    create_with(name, instance, blocks, true, on_ump)
+    new_endpoint_with(name, instance, blocks, true, on_ump)
 }
 
 fn named(info: Info, name: &str) -> FunctionBlockInfo {
@@ -161,7 +161,7 @@ fn identity() -> IdentityReply {
 
 /// A JR Timestamp of 0x1234 ticks (M2-104 §7.2.2.2: "The JR Timestamp message defines the time
 /// of the following message(s)").
-fn jr() -> Ump {
+fn jr_timestamp() -> Ump {
     Ump::masked([0x0020_1234, 0, 0, 0])
 }
 
@@ -172,7 +172,7 @@ fn endpoint_unannounced(
     on_ump: impl FnMut(Message) + Send + 'static,
 ) -> (VirtualEndpoint, Vec<FunctionBlock>, String) {
     let id = format!("{:x<42}", crate::support::unique_name("t"));
-    let (endpoint, blocks) = create(
+    let (endpoint, blocks) = new_endpoint(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&id),
         &[named(keys(), KEYS), named(port(), PORT)],
@@ -310,7 +310,7 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
         midi_ci_version: 2,
         ..base(0)
     });
-    let refused = create(
+    let refused = new_endpoint(
         "tutti-core-midi-test-ci",
         &instance("tutti-core-midi-test-ci"),
         &[FunctionBlockInfo {
@@ -347,12 +347,12 @@ pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {
     .expect("the destination is listed");
     let client = client();
     let mut out = Output::new(client, "tutti-core-midi-test-out").expect("an output port");
-    out.send(&destination, Protocol::Midi2, &[jr()])
+    out.send(&destination, Protocol::Midi2, &[jr_timestamp()])
         .expect("the destination accepts the list");
     while rx
         .recv_timeout(HANG_GUARD)
         .expect("the message sent to the destination arrives")
-        != jr()
+        != jr_timestamp()
     {}
     drop(endpoint);
 }
@@ -383,12 +383,12 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
     .expect("an input port connected to the source");
     endpoint
         .sender()
-        .send_at(HostTime::now(), &jr())
+        .send_at(HostTime::now(), &jr_timestamp())
         .expect("the source accepts the send");
     while rx
         .recv_timeout(HANG_GUARD)
         .expect("the message published on the source arrives")
-        != jr()
+        != jr_timestamp()
     {}
 }
 
@@ -414,7 +414,7 @@ pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
     let stamped = HostTime::now();
     for at in [stamped, HostTime::new(0)] {
         source
-            .send_at(at, &jr())
+            .send_at(at, &jr_timestamp())
             .expect("the source accepts the send");
         let message = rx
             .recv_timeout(HANG_GUARD)
@@ -423,7 +423,7 @@ pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
             message,
             Message {
                 timestamp: at,
-                ump: jr()
+                ump: jr_timestamp()
             }
         );
     }
@@ -488,12 +488,12 @@ pub(crate) fn a_dropped_virtual_destination_calls_back_no_more() {
     .expect("a virtual destination");
     let listed = made.endpoint();
     let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
-    out.send(&listed, Protocol::Midi2, &[jr()])
+    out.send(&listed, Protocol::Midi2, &[jr_timestamp()])
         .expect("the destination accepts the list");
     while rx
         .recv_timeout(HANG_GUARD)
         .expect("the message sent to the destination arrives")
-        != jr()
+        != jr_timestamp()
     {}
     assert!(
         dropped_rx.try_recv().is_err(),
@@ -508,9 +508,9 @@ pub(crate) fn a_dropped_virtual_destination_calls_back_no_more() {
     let seen = calls.load(Ordering::SeqCst);
     // The removed destination refuses or ignores the send; the live one shows the
     // port is still delivering.
-    let _ = out.send(&listed, Protocol::Midi2, &[jr()]);
+    let _ = out.send(&listed, Protocol::Midi2, &[jr_timestamp()]);
     let (alive, alive_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
-    out.send(&alive.endpoint(), Protocol::Midi2, &[jr()])
+    out.send(&alive.endpoint(), Protocol::Midi2, &[jr_timestamp()])
         .expect("the live destination accepts the list");
     alive_rx
         .recv_timeout(HANG_GUARD)
@@ -556,10 +556,10 @@ pub(crate) fn a_dropped_input_port_calls_back_no_more() {
     )
     .expect("a second input port connected to the source");
     source
-        .send_at(HostTime::now(), &jr())
+        .send_at(HostTime::now(), &jr_timestamp())
         .expect("the source accepts the send");
-    assert_eq!(rx.recv_timeout(HANG_GUARD), Ok(jr()));
-    assert_eq!(kept_rx.recv_timeout(HANG_GUARD), Ok(jr()));
+    assert_eq!(rx.recv_timeout(HANG_GUARD), Ok(jr_timestamp()));
+    assert_eq!(kept_rx.recv_timeout(HANG_GUARD), Ok(jr_timestamp()));
     drop(dropping);
     assert_eq!(
         dropped_rx.try_recv(),
@@ -568,11 +568,11 @@ pub(crate) fn a_dropped_input_port_calls_back_no_more() {
     );
     let seen = calls.load(Ordering::SeqCst);
     source
-        .send_at(HostTime::now(), &jr())
+        .send_at(HostTime::now(), &jr_timestamp())
         .expect("the source accepts the send");
     assert_eq!(
         kept_rx.recv_timeout(HANG_GUARD),
-        Ok(jr()),
+        Ok(jr_timestamp()),
         "the port still connected receives it"
     );
     assert_eq!(calls.load(Ordering::SeqCst), seen, "no call after the drop");
@@ -589,22 +589,22 @@ pub(crate) fn a_virtual_destination_receives_what_an_output_port_sends() {
     let listed = made.endpoint();
     let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
     let at = HostTime::now();
-    out.send_at(&listed, Protocol::Midi2, at, &[jr()])
+    out.send_at(&listed, Protocol::Midi2, at, &[jr_timestamp()])
         .expect("the destination accepts the list");
     assert_eq!(
         rx.recv_timeout(HANG_GUARD),
         Ok(Message {
             timestamp: at,
-            ump: jr()
+            ump: jr_timestamp()
         })
     );
-    out.send(&listed, Protocol::Midi2, &[jr()])
+    out.send(&listed, Protocol::Midi2, &[jr_timestamp()])
         .expect("the destination accepts the list");
     assert_eq!(
         rx.recv_timeout(HANG_GUARD),
         Ok(Message {
             timestamp: HostTime::new(0),
-            ump: jr()
+            ump: jr_timestamp()
         })
     );
 }
@@ -630,11 +630,11 @@ pub(crate) fn an_event_list_past_65536_bytes_is_refused_and_the_port_still_sends
         out.send_messages(&listed, Protocol::Midi2, &many),
         Err(Error::EventListFull)
     );
-    out.send(&listed, Protocol::Midi2, &[jr()])
+    out.send(&listed, Protocol::Midi2, &[jr_timestamp()])
         .expect("a list that fits is sent");
     assert_eq!(
         rx.recv_timeout(HANG_GUARD).map(|message| message.ump),
-        Ok(jr())
+        Ok(jr_timestamp())
     );
 }
 
@@ -665,7 +665,7 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
     .expect("a virtual destination");
     let listed = made.endpoint();
     let mut out = Output::new(client(), "tutti-core-midi-test-out").expect("an output port");
-    out.send(&listed, Protocol::Midi2, &[jr()])
+    out.send(&listed, Protocol::Midi2, &[jr_timestamp()])
         .expect("the destination accepts the list");
     // The panic is contained by the block, which then returns to CoreMIDI: the state it
     // leaves is read, polling it, since the block's return is the event.
@@ -675,9 +675,9 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
         std::thread::yield_now();
     }
     let (alive, alive_rx) = destination(&crate::support::unique_name("tutti-core-midi-test-alive"));
-    out.send(&listed, Protocol::Midi2, &[jr()])
+    out.send(&listed, Protocol::Midi2, &[jr_timestamp()])
         .expect("the destination still accepts the list");
-    out.send(&alive.endpoint(), Protocol::Midi2, &[jr()])
+    out.send(&alive.endpoint(), Protocol::Midi2, &[jr_timestamp()])
         .expect("the live destination accepts the list");
     alive_rx
         .recv_timeout(HANG_GUARD)
@@ -711,7 +711,7 @@ pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
             let mut started = false;
             loop {
                 let after_drop = dropped.load(Ordering::SeqCst);
-                let sent = sender.send_at(HostTime::now(), &jr());
+                let sent = sender.send_at(HostTime::now(), &jr_timestamp());
                 if !started {
                     started = true;
                     let _ = started_tx.send(());
@@ -741,10 +741,10 @@ pub(crate) fn a_sender_on_another_thread_sees_the_endpoint_go_by_name() {
 pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
     let (endpoint, _, _) = endpoint(|_| {});
     let sender = endpoint.sender();
-    assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
+    assert_eq!(sender.send_at(HostTime::now(), &jr_timestamp()), Ok(()));
     drop(endpoint);
     assert_eq!(
-        sender.send_at(HostTime::now(), &jr()),
+        sender.send_at(HostTime::now(), &jr_timestamp()),
         Err(Error::EndpointGone)
     );
     assert_eq!(sender.losses(), Losses::ZERO);
@@ -757,7 +757,7 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
 /// does not change, stay what `info` read before. A handle's `number` is the number
 /// `info` reads, before and after, and the two blocks' numbers differ.
 pub(crate) fn a_changed_non_static_block_reads_back_what_was_written() {
-    let (endpoint, blocks) = create_with(
+    let (endpoint, blocks) = new_endpoint_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&crate::support::unique_name("tutti-core-midi")),
         &[named(keys(), KEYS), named(port(), PORT)],
@@ -822,7 +822,7 @@ pub(crate) fn a_changed_non_static_block_reads_back_what_was_written() {
 /// dropped, a call on the block it registered is `EndpointGone`, and the block's
 /// number still reads.
 pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
-    let (endpoint, blocks) = create_with(
+    let (endpoint, blocks) = new_endpoint_with(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&crate::support::unique_name("tutti-core-midi")),
         &[named(keys(), KEYS)],
@@ -856,22 +856,22 @@ pub(crate) fn a_block_outlives_its_endpoint_and_refuses_by_name() {
 pub(crate) fn a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_when_shown() {
     let (endpoint, _blocks, _id) = endpoint(|_| {});
     let before = endpoint.sender();
-    assert_eq!(before.send_at(HostTime::now(), &jr()), Ok(()));
+    assert_eq!(before.send_at(HostTime::now(), &jr_timestamp()), Ok(()));
     not_permitted_wait(|| endpoint.set_enabled(false)).expect("the endpoint is hidden");
     let while_hidden = endpoint.sender();
     for sender in [&before, &while_hidden] {
         assert_eq!(
-            sender.send_at(HostTime::now(), &jr()),
+            sender.send_at(HostTime::now(), &jr_timestamp()),
             Err(Error::EndpointDisabled)
         );
     }
     not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published again");
     for sender in [&before, &while_hidden] {
-        assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
+        assert_eq!(sender.send_at(HostTime::now(), &jr_timestamp()), Ok(()));
     }
     drop(endpoint);
     assert_eq!(
-        before.send_at(HostTime::now(), &jr()),
+        before.send_at(HostTime::now(), &jr_timestamp()),
         Err(Error::EndpointGone)
     );
 }
@@ -888,11 +888,11 @@ pub(crate) fn a_sender_of_an_endpoint_never_enabled_is_refused_by_name() {
     .expect("macOS 15 creates the endpoint");
     let sender = endpoint.sender();
     assert_eq!(
-        sender.send_at(HostTime::now(), &jr()),
+        sender.send_at(HostTime::now(), &jr_timestamp()),
         Err(Error::EndpointDisabled)
     );
     not_permitted_wait(|| endpoint.set_enabled(true)).expect("the endpoint is published");
-    assert_eq!(sender.send_at(HostTime::now(), &jr()), Ok(()));
+    assert_eq!(sender.send_at(HostTime::now(), &jr_timestamp()), Ok(()));
 }
 
 /// **The UMP Endpoint manager announces an endpoint as it is published and as it goes**
@@ -982,12 +982,12 @@ pub(crate) fn the_endpoints_source_and_destination_are_the_listed_ones() {
     .expect("an input port connected to the source");
     endpoint
         .sender()
-        .send_at(HostTime::now(), &jr())
+        .send_at(HostTime::now(), &jr_timestamp())
         .expect("the source accepts the send");
     while rx
         .recv_timeout(HANG_GUARD)
         .expect("the message published on the source arrives")
-        != jr()
+        != jr_timestamp()
     {}
 }
 

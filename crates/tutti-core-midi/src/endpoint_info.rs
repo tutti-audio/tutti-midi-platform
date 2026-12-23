@@ -183,7 +183,7 @@ mod coremidi {
                     .collect::<Result<Vec<_>, Error>>()
             })
         })
-        .and_then(|inner| inner)
+        .flatten()
     }
 
     fn endpoint_info(endpoint: &MIDIUMPEndpoint) -> Result<EndpointInfo, Error> {

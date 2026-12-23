@@ -506,7 +506,7 @@ mod coremidi {
     /// Runs one CoreMIDI call in a pool and a [`catch`]: nothing autoreleased escapes
     /// the pool, and an Objective-C exception is [`Error::Exception`].
     fn catch_in_pool<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-        autoreleasepool(|_| catch(f)).and_then(|inner| inner)
+        autoreleasepool(|_| catch(f)).flatten()
     }
 
     /// The options of a [`VirtualEndpoint`], made by [`VirtualEndpoint::builder`]: its
@@ -696,12 +696,8 @@ mod coremidi {
                 // SAFETY: a plain message to the live endpoint.
                 unsafe { endpoint.setEnabled_error(enabled) }
                     .map_err(|e| objc_error(Operation::MIDIUMPMutableEndpointSetEnabled, &e))?;
-                *source = if enabled {
-                    // SAFETY: a plain getter on the live endpoint.
-                    Some(unsafe { endpoint.MIDISource() })
-                } else {
-                    None
-                };
+                // SAFETY: a plain getter on the live endpoint.
+                *source = enabled.then(|| unsafe { endpoint.MIDISource() });
                 Ok(())
             })
         }

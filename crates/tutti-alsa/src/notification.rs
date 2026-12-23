@@ -57,32 +57,32 @@ impl Notification {
     /// client and block (`snd_seq_ev_ump_notify_t`) for a UMP change. Data that is no
     /// address, or no block, is no announcement.
     pub(crate) fn from_event_data(kind: u8, data: [u8; 4]) -> Option<Self> {
-        let client = ClientId::new(data[0]);
-        let address = |at: usize| {
-            Some(Address::new(
-                ClientId::new(data[at])?,
-                PortId::new(data[at + 1])?,
-            ))
-        };
+        // `snd_seq_addr_t`s, client then port: the sender's or the announced
+        // port's, then the destination's.
+        let [first_client, first_port, second_client, second_port] = data;
+        let client = ClientId::new(first_client);
+        let address = |client, port| Some(Address::new(ClientId::new(client)?, PortId::new(port)?));
+        let first = || address(first_client, first_port);
+        let second = || address(second_client, second_port);
         match kind {
             sys::SND_SEQ_EVENT_CLIENT_START => client.map(Self::ClientStart),
             sys::SND_SEQ_EVENT_CLIENT_EXIT => client.map(Self::ClientExit),
             sys::SND_SEQ_EVENT_CLIENT_CHANGE => client.map(Self::ClientChange),
-            sys::SND_SEQ_EVENT_PORT_START => address(0).map(Self::PortStart),
-            sys::SND_SEQ_EVENT_PORT_EXIT => address(0).map(Self::PortExit),
-            sys::SND_SEQ_EVENT_PORT_CHANGE => address(0).map(Self::PortChange),
+            sys::SND_SEQ_EVENT_PORT_START => first().map(Self::PortStart),
+            sys::SND_SEQ_EVENT_PORT_EXIT => first().map(Self::PortExit),
+            sys::SND_SEQ_EVENT_PORT_CHANGE => first().map(Self::PortChange),
             sys::SND_SEQ_EVENT_PORT_SUBSCRIBED => Some(Self::PortSubscribed {
-                sender: address(0)?,
-                dest: address(2)?,
+                sender: first()?,
+                dest: second()?,
             }),
             sys::SND_SEQ_EVENT_PORT_UNSUBSCRIBED => Some(Self::PortUnsubscribed {
-                sender: address(0)?,
-                dest: address(2)?,
+                sender: first()?,
+                dest: second()?,
             }),
             sys::SND_SEQ_EVENT_UMP_EP_CHANGE => client.map(Self::UmpEpChange),
             sys::SND_SEQ_EVENT_UMP_BLOCK_CHANGE => Some(Self::UmpBlockChange {
                 client: client?,
-                block: Number::new(data[1])?,
+                block: Number::new(first_port)?,
             }),
             _ => None,
         }

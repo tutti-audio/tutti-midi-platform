@@ -71,7 +71,7 @@ pub(crate) fn direction_number(direction: Direction) -> i32 {
 
 /// `MIDIUMPFunctionBlockMIDI1Info` of `midi1` (`None`: not a MIDI 1.0 port).
 pub(crate) fn midi1_number(midi1: Option<Midi1Bandwidth>) -> i32 {
-    Midi1Bandwidth::raw(midi1.map(MaybeReserved::Value)).into()
+    Midi1Bandwidth::to_raw(midi1.map(MaybeReserved::Value)).into()
 }
 
 /// `MIDIUMPFunctionBlockUIHint` of `hint`.

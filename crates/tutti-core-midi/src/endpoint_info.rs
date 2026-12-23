@@ -77,7 +77,7 @@ impl BlockNumbers {
             number: MaybeReserved::from_raw(self.id),
             direction: MaybeReserved::from_raw(byte("direction", self.direction)?),
             user_interface_hint: ui_hint,
-            midi1: Midi1Bandwidth::read(byte("MIDI 1.0 port status", self.midi1)?),
+            midi1: Midi1Bandwidth::from_raw(byte("MIDI 1.0 port status", self.midi1)?),
             first_group: MaybeReserved::from_raw(self.first_group),
             groups_spanned: MaybeReserved::from_raw(self.groups),
             midi_ci_version: None,

@@ -206,7 +206,10 @@ impl BlockFields {
             groups_spanned: MaybeReserved::from_raw(byte("Group span", self.num_groups)?),
             // The record's number as the kernel holds it, read as the wire does: `0` is
             // none and a byte above 0x1F is reserved.
-            midi_ci_version: MidiCiVersion::read(byte("MIDI-CI version", self.midi_ci_version)?),
+            midi_ci_version: MidiCiVersion::from_raw(byte(
+                "MIDI-CI version",
+                self.midi_ci_version,
+            )?),
             max_sysex8_streams: MaxStreams::new(byte("SysEx 8 streams", self.sysex8_streams)?),
         })
     }
@@ -225,7 +228,7 @@ impl BlockFields {
             direction: u32::from(u8::from(block.direction())),
             first_group: u32::from(block.groups().first().get()),
             num_groups: u32::from(block.groups().span().get()),
-            midi_ci_version: u32::from(MidiCiVersion::raw(
+            midi_ci_version: u32::from(MidiCiVersion::to_raw(
                 block.midi_ci().map(MaybeReserved::Value),
             )),
             sysex8_streams: u32::from(block.max_sysex8_streams().get()),

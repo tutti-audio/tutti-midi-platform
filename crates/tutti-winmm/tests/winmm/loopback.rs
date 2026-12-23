@@ -116,11 +116,19 @@ fn open_unstarted(name: &str) -> (Input, Receiver<(Got, Duration)>) {
             Event::ChannelVoice {
                 channel,
                 message,
-                at,
+                timestamp: at,
             } => (Got::ChannelVoice(channel, message), at),
-            Event::System { message, at } => (Got::System(message), at),
-            Event::Long { data, at } => (Got::Long(data.to_vec()), at),
-            Event::Error { at, .. } | Event::LongError { at, .. } => (Got::Other, at),
+            Event::System {
+                message,
+                timestamp: at,
+            } => (Got::System(message), at),
+            Event::Long {
+                data,
+                timestamp: at,
+            } => (Got::Long(data.to_vec()), at),
+            Event::Error { timestamp: at, .. } | Event::LongError { timestamp: at, .. } => {
+                (Got::Other, at)
+            }
             _ => (Got::Other, Duration::ZERO),
         };
         // The test may have ended: a send to a dropped receiver is the end.
@@ -388,7 +396,7 @@ fn a_panicking_handler_loses_its_event_and_every_later_one() {
         );
         std::thread::yield_now();
     }
-    assert!(input.panicked());
+    assert!(input.has_panicked());
     drop(out);
     input.close(CLOSE_BOUND).expect("the input closes");
 }

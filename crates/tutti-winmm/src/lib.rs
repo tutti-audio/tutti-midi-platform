@@ -9,7 +9,7 @@
 //! A message crosses the crate as a `tutti_midi1` type. winmm's own forms stay inside: a short
 //! message is a `DWORD` with the status byte in the low byte, a port is a device index, and a
 //! timestamp is the `DWORD` of milliseconds since [`midiInStart`] that wraps after 49.7 days. An
-//! `Event`'s `at` is that time as a [`Duration`](std::time::Duration), with the wraps counted.
+//! `Event`'s `timestamp` is that time as a [`Duration`](std::time::Duration), with the wraps counted.
 //!
 //! # Threads
 //!

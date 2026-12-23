@@ -46,7 +46,7 @@ pub(crate) fn unpack(packed: u32) -> Option<Message> {
 ///
 /// The timestamp is a `DWORD` of milliseconds that wraps after 49.7 days. A
 /// message that follows the one before it by more than 49.7 days aliases: its
-/// `at` is short by a whole number of wraps, because a wrap is not seen. A
+/// `timestamp` is short by a whole number of wraps, because a wrap is not seen. A
 /// timestamp up to ten seconds before the last (a SysEx buffer that finishes
 /// after a short message that came later) keeps the time where it was.
 #[cfg_attr(
@@ -68,7 +68,7 @@ pub enum Event<'a> {
         /// The message.
         message: channel_voice::Message,
         /// The time since the input started ([`Input::start`]).
-        at: Duration,
+        timestamp: Duration,
     },
     /// A system common or real time short message (`MIM_DATA`). A status that is
     /// not a message is an [`Event::Error`].
@@ -76,7 +76,7 @@ pub enum Event<'a> {
         /// The message.
         message: system::Message,
         /// The time since the input started.
-        at: Duration,
+        timestamp: Duration,
     },
     /// A short message the driver reports invalid (`MIM_ERROR`: "an invalid MIDI
     /// message is received"), as winmm gives it: the packed `DWORD`, status byte
@@ -88,7 +88,7 @@ pub enum Event<'a> {
         /// The invalid message.
         message: u32,
         /// The time since the input started.
-        at: Duration,
+        timestamp: Duration,
     },
     /// Bytes of a System Exclusive message (`MIM_LONGDATA`): a message that
     /// fills a buffer continues in the next event, with no `0xF7` between.
@@ -96,7 +96,7 @@ pub enum Event<'a> {
         /// The bytes winmm recorded, valid for the call only.
         data: &'a [u8],
         /// The time since the input started.
-        at: Duration,
+        timestamp: Duration,
     },
     /// An invalid or incomplete System Exclusive message (`MIM_LONGERROR`): the bytes
     /// winmm recorded of it, which may be none.
@@ -104,7 +104,7 @@ pub enum Event<'a> {
         /// The bytes winmm recorded, valid for the call only.
         data: &'a [u8],
         /// The time since the input started.
-        at: Duration,
+        timestamp: Duration,
     },
     /// The port was closed (`MIM_CLOSE`, "sent ... when a MIDI input device is closed"). The
     /// handle is no longer valid after this message. Nothing is delivered after it. Closing or
@@ -114,34 +114,34 @@ pub enum Event<'a> {
     Closed,
 }
 
-/// The event of a `MIM_DATA` word `packed` at `at`: its message, or [`Event::Error`]
+/// The event of a `MIM_DATA` word `packed` at `timestamp`: its message, or [`Event::Error`]
 /// when the word is not one.
-pub(crate) fn data_event(packed: u32, at: Duration) -> Event<'static> {
+pub(crate) fn data_event(packed: u32, timestamp: Duration) -> Event<'static> {
     match unpack(packed) {
         Some(Message::ChannelVoice(channel, message)) => Event::ChannelVoice {
             channel,
             message,
-            at,
+            timestamp,
         },
-        Some(Message::System(message)) => Event::System { message, at },
-        Some(Message::SysEx(_)) | None => error_event(packed, at),
+        Some(Message::System(message)) => Event::System { message, timestamp },
+        Some(Message::SysEx(_)) | None => error_event(packed, timestamp),
     }
 }
 
-/// The event of a `MIM_ERROR` word `packed` at `at`.
-pub(crate) fn error_event(packed: u32, at: Duration) -> Event<'static> {
+/// The event of a `MIM_ERROR` word `packed` at `timestamp`.
+pub(crate) fn error_event(packed: u32, timestamp: Duration) -> Event<'static> {
     Event::Error {
         message: packed,
-        at,
+        timestamp,
     }
 }
 
 /// The event of a `MIM_LONGDATA` buffer, or of a `MIM_LONGERROR` one when `error`.
-pub(crate) fn long_event(data: &[u8], error: bool, at: Duration) -> Event<'_> {
+pub(crate) fn long_event(data: &[u8], error: bool, timestamp: Duration) -> Event<'_> {
     if error {
-        Event::LongError { data, at }
+        Event::LongError { data, timestamp }
     } else {
-        Event::Long { data, at }
+        Event::Long { data, timestamp }
     }
 }
 
@@ -380,7 +380,7 @@ mod call {
         /// to winmm by a worker thread the input starts and joins when it drops,
         /// never by the callback. A panic out of the handler is contained at the
         /// callback's `extern` boundary: it ends the delivery to the handler, and
-        /// [`panicked`](Self::panicked) reports it.
+        /// [`has_panicked`](Self::has_panicked) reports it.
         ///
         /// `handler` is dropped when the last reference to the input's state goes,
         /// which can be on winmm's thread after the `Input` has been dropped (a
@@ -543,7 +543,7 @@ mod call {
         /// Whether the handler panicked. The panic was contained, and the handler is
         /// not called again.
         #[must_use]
-        pub fn panicked(&self) -> bool {
+        pub fn has_panicked(&self) -> bool {
             self.owner
                 .as_ref()
                 .is_some_and(|owner| owner.fuse.is_blown())
@@ -841,15 +841,19 @@ mod call {
         dispatch(shared, message, param1, param2);
     }
 
-    /// Hands the handler `event(at)`, `at` being the time since the input started
+    /// Hands the handler `event(timestamp)`, `timestamp` being the time since the input started
     /// of the timestamp `millis`.
     fn deliver<'a>(shared: &Slot<Shared>, millis: u32, event: &dyn Fn(Duration) -> Event<'a>) {
         let mut state = shared.handler.lock();
-        let at = state.timestamps.since_start(millis);
-        // A panic of the handler is read off the fuse (`Input::panicked`); the buffer
+        let timestamp = state.timestamps.since_start(millis);
+        // A panic of the handler is read off the fuse (`Input::has_panicked`); the buffer
         // still goes back to the worker. The event a blown fuse does not hand over is
         // counted (`Input::losses`).
-        if !shared.fuse.run(|| (state.handler)(event(at))).is_ran() {
+        if !shared
+            .fuse
+            .run(|| (state.handler)(event(timestamp)))
+            .is_ran()
+        {
             shared.losses.add(Losses::lost(1));
         }
     }
@@ -857,10 +861,14 @@ mod call {
     fn dispatch(shared: &Slot<Shared>, message: u32, param1: usize, param2: usize) {
         match message {
             MM_MIM_DATA => {
-                deliver(shared, param2 as u32, &|at| data_event(param1 as u32, at));
+                deliver(shared, param2 as u32, &|timestamp| {
+                    data_event(param1 as u32, timestamp)
+                });
             }
             MM_MIM_ERROR => {
-                deliver(shared, param2 as u32, &|at| error_event(param1 as u32, at));
+                deliver(shared, param2 as u32, &|timestamp| {
+                    error_event(param1 as u32, timestamp)
+                });
             }
             // A bad SysEx message (`MIM_LONGERROR`) comes back with its buffer too:
             // it is delivered as an error, and the buffer is given back like any.
@@ -888,7 +896,9 @@ mod call {
                     unsafe { std::slice::from_raw_parts(buffer.data.get().cast::<u8>(), recorded) };
                 let error = message == MM_MIM_LONGERROR;
                 if long_is_event(error, recorded) {
-                    deliver(shared, param2 as u32, &|at| long_event(bytes, error, at));
+                    deliver(shared, param2 as u32, &|timestamp| {
+                        long_event(bytes, error, timestamp)
+                    });
                 }
             }
             MM_MIM_CLOSE => {
@@ -1081,13 +1091,13 @@ mod tests {
     /// A `MIM_DATA` word that is a message is that message's event.
     #[test]
     fn a_valid_data_word_is_its_message() {
-        let Event::ChannelVoice { at, .. } = data_event(0x0064_3C90, AT) else {
+        let Event::ChannelVoice { timestamp, .. } = data_event(0x0064_3C90, AT) else {
             panic!("a Note On is a channel voice event");
         };
-        assert_eq!(at, AT);
+        assert_eq!(timestamp, AT);
         assert!(matches!(
             data_event(0x0000_00F8, AT),
-            Event::System { at: AT, .. }
+            Event::System { timestamp: AT, .. }
         ));
     }
 
@@ -1100,7 +1110,7 @@ mod tests {
                 data_event(word, AT),
                 Event::Error {
                     message: word,
-                    at: AT
+                    timestamp: AT
                 },
                 "{word:#010x}"
             );
@@ -1114,7 +1124,7 @@ mod tests {
             error_event(0x0064_3C90, AT),
             Event::Error {
                 message: 0x0064_3C90,
-                at: AT
+                timestamp: AT
             }
         );
     }
@@ -1131,14 +1141,14 @@ mod tests {
             long_event(&[0xF0, 0x01], true, AT),
             Event::LongError {
                 data: &[0xF0, 0x01],
-                at: AT
+                timestamp: AT
             }
         );
         assert_eq!(
             long_event(&[0xF0, 0x01], false, AT),
             Event::Long {
                 data: &[0xF0, 0x01],
-                at: AT
+                timestamp: AT
             }
         );
     }

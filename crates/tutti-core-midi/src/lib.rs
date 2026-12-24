@@ -101,6 +101,13 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![warn(unsafe_op_in_unsafe_fn)]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-core-midi needs native 64-bit atomics: it counts what its CoreMIDI threads \
+     lose. The pure form of MIDI is tutti-midi-spec, whose messages and machines need no \
+     atomics."
+);
+
 // The README's example compiles where the crate has its API.
 #[cfg(all(doctest, target_os = "macos"))]
 #[doc = include_str!("../README.md")]

@@ -95,6 +95,13 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![warn(unsafe_op_in_unsafe_fn)]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-winmm needs native 64-bit atomics: it counts what the winmm callbacks lose. \
+     The pure form of MIDI is tutti-midi-spec, whose messages and machines need no \
+     atomics."
+);
+
 // The open-callback-close protocol: no OS call, tested and modelled everywhere.
 #[cfg(any(windows, test))]
 mod lifetime;

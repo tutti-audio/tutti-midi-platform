@@ -96,6 +96,13 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![warn(unsafe_op_in_unsafe_fn)]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-midi-services needs native 64-bit atomics: it counts what its Windows MIDI \
+     Services threads lose. The pure form of MIDI is tutti-midi-spec, whose messages and \
+     machines need no atomics."
+);
+
 // The generated bindings of `Windows.Devices.Midi2`.
 #[cfg(windows)]
 #[allow(

@@ -14,7 +14,7 @@ use std::os::raw::c_char;
 use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
 use tutti_midi1::sysex::ManufacturerId;
 use tutti_midi1::{U7, U14};
-use tutti_ump::discovery::Protocols;
+use tutti_ump::discovery::{EndpointReport, Protocols};
 #[cfg(alsa_ump_create)]
 use tutti_ump::function_block::Block;
 use tutti_ump::function_block::{
@@ -62,46 +62,6 @@ pub(crate) fn c_name_or_empty(name: Option<&str>) -> Result<CString, Error> {
 /// `ENOENT` for a client that has exited among them, is a failure.
 fn is_absent(rc: i32) -> bool {
     matches!(rc.checked_neg(), Some(libc::ENODEV | libc::EBADFD))
-}
-
-/// What the sequencer records of a client's UMP Endpoint and its Function Blocks.
-///
-/// An *Endpoint* is a MIDI 2.0 device as it describes itself, and a *Function Block* is one part
-/// of it, such as a keyboard or a synthesizer, on some of its 16 Groups. The fields are those of
-/// the specification's notifications (M2-104 §7.1.2 to §7.1.5).
-///
-/// For a USB MIDI 2.0 device the kernel asks the device when it is plugged in and keeps the
-/// answer. A program publishes its own with `Client::create_ump_endpoint`.
-///
-/// Read one with [`Client::endpoint_info`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct EndpointInfo {
-    /// The protocol in use now. A record that names neither MIDI protocol, or
-    /// both, is reserved, with the raw protocol bits as read.
-    pub protocol: MaybeReserved<Protocol>,
-    /// What the Endpoint offers, as its Endpoint Info Notification: the UMP
-    /// version, whether its blocks are static, how many it has, and the
-    /// protocols and JR Timestamp directions it supports. Publishing writes the
-    /// version, the static flag and the protocols and JR directions; the count is
-    /// that of [`blocks`](Self::blocks).
-    pub info: stream::EndpointInfo,
-    /// The Endpoint's name, when it has one.
-    pub name: Option<String>,
-    /// Its Device Identity (M2-104 §7.1.3), when the record holds one: a record
-    /// whose manufacturer bytes are no id (the kernel's zero before a device
-    /// answers) has none.
-    pub identity: Option<IdentityReply>,
-    /// Its Product Instance Id (§7.1.5), when the record holds a valid one. The
-    /// record's field is 128 bytes and the Id at most 42, so every Id fits. An
-    /// empty field is the record's "no Id", so an empty Id reads as `None`.
-    pub product_instance_id: Option<ProductInstanceId>,
-    /// Its blocks, by number, as many as the sequencer answered for. A value the record has
-    /// that the spec does not define is the field's reserved raw, as read, except where the
-    /// kernel has already changed it when it filled the record from a device's Function Block
-    /// Info Notification (Linux `sound/core/ump.c`, `fill_fb_info`): a MIDI 1.0 field of 2 or
-    /// more is stored as MIDI 1.0 at the restricted bandwidth (`midi1` is never a reserved
-    /// value there), and a MIDI 1.0 block's Group span is forced to 1.
-    pub blocks: Vec<FunctionBlockInfo>,
 }
 
 /// The numbers of a `snd_ump_endpoint_info_t`'s Device Identity, as alsa-lib gets
@@ -351,6 +311,18 @@ fn name(ptr: *const c_char) -> Option<String> {
 impl Client {
     /// Returns the UMP Endpoint of `client` and its blocks, or `None` if the sequencer has none.
     ///
+    /// The report's fields are the sequencer's record: the protocol in use is always there,
+    /// reserved with the raw protocol bits for a record that names neither MIDI protocol or both,
+    /// and the Device Identity is `None` where the manufacturer bytes are no id (the kernel's
+    /// zero before a device answers).
+    ///
+    /// The blocks are by number, as many as the sequencer answered for. A value the record has
+    /// that the specification does not define is the field's reserved raw, except where the
+    /// kernel has already changed it when it filled the record from a device's Function Block
+    /// Info Notification (Linux `sound/core/ump.c`, `fill_fb_info`): a MIDI 1.0 field of 2 or
+    /// more is stored as MIDI 1.0 at the restricted bandwidth (`midi1` is never a reserved
+    /// value there), and a MIDI 1.0 block's Group span is forced to 1.
+    ///
     /// A legacy client has none, and neither has a UMP client that never published one.
     ///
     /// # Errors
@@ -370,7 +342,7 @@ impl Client {
     /// }
     /// # Ok::<(), tutti_alsa::Error>(())
     /// ```
-    pub fn endpoint_info(&self, client: ClientId) -> Result<Option<EndpointInfo>, Error> {
+    pub fn endpoint_info(&self, client: ClientId) -> Result<Option<EndpointReport>, Error> {
         let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
         // SAFETY: `self.as_ptr()` is open and `info` is a live record; the call's
         // `info` is typed `void *` in alsa-lib's header.
@@ -425,10 +397,16 @@ impl Client {
         for number in (0..count).map_while(|id| Number::new(u8::try_from(id).ok()?)) {
             blocks.extend(self.function_block_info(client, number)?);
         }
-        Ok(Some(EndpointInfo {
-            protocol: protocol_from_bits(protocol),
-            info: endpoint_info_from_words(version, flags, count, caps)?,
+        let info = endpoint_info_from_words(version, flags, count, caps)?;
+        Ok(Some(EndpointReport {
             name: ep_name,
+            version: Some(info.version),
+            static_function_blocks: info.static_function_blocks,
+            number_of_function_blocks: info.number_of_function_blocks,
+            protocols: info.protocols,
+            rx_jr: info.rx_jr,
+            tx_jr: info.tx_jr,
+            protocol: Some(protocol_from_bits(protocol)),
             identity: words.to_identity_reply(),
             product_instance_id: instance
                 .as_deref()

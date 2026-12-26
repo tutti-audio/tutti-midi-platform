@@ -141,7 +141,6 @@ mod ump_endpoint;
 
 pub use client::{Client, ClientId, MAX_CLIENT_NAME, MidiVersion};
 pub use clock::Queue;
-pub use endpoint_info::EndpointInfo;
 pub use error::{Error, Operation};
 pub use input::Event;
 pub use legacy::LegacyEvent;
@@ -179,6 +178,5 @@ mod tests {
         send_sync::<PortType>();
         send_sync::<ClientInfo>();
         send_sync::<PortInfo>();
-        send_sync::<EndpointInfo>();
     }
 }

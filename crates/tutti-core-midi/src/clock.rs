@@ -8,32 +8,49 @@ mod coremidi {
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    /// A host clock time (`MIDITimeStamp`): the Mach host clock's ticks, as
-    /// `mach_absolute_time` reads them, which is what CoreMIDI timestamps its packets
-    /// with. A tick is not a nanosecond: [`Timebase`] holds the ratio.
+    /// A time on the Mach host clock, in ticks: what Core MIDI stamps its packets with.
     ///
-    /// On receive the value is the packet's own timestamp, and 0 is a time like any
-    /// other (`MIDIServices.h` for `MIDIReceivedEventList`: a timestamp of 0 is not
-    /// "now"). Only [`Output::send`](crate::Output::send) reads "now": it sends with the
-    /// timestamp 0, which `MIDISendEventList` reads that way.
+    /// It is a `MIDITimeStamp`, the value of `mach_absolute_time`. A tick is not a nanosecond:
+    /// [`Timebase`] holds the ratio.
+    ///
+    /// On receive, the value is the packet's own timestamp, and 0 is a time like any other
+    /// (`MIDIReceivedEventList` does not read it as "now"). Only
+    /// [`Output::send`](crate::Output::send) reads "now": it sends with 0, which `MIDISendEventList`
+    /// reads that way.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_core_midi::HostTime;
+    ///
+    /// let before = HostTime::now();
+    /// assert!(HostTime::now() >= before);
+    /// assert_eq!(HostTime::new(480).get(), 480);
+    /// ```
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct HostTime(u64);
 
     impl HostTime {
-        /// The host time of `ticks` ticks.
+        /// Creates the host time of `ticks` ticks.
+        ///
+        /// See [`HostTime`](Self) for an example.
         #[must_use]
         pub const fn new(ticks: u64) -> Self {
             Self(ticks)
         }
 
-        /// The ticks.
+        /// Returns the ticks.
+        ///
+        /// See [`HostTime`](Self) for an example.
         #[must_use]
         pub const fn get(self) -> u64 {
             self.0
         }
 
-        /// The host clock now (`mach_absolute_time`). Allocation-free, so it runs in
-        /// CoreMIDI's callback.
+        /// Returns the host clock's time now (`mach_absolute_time`).
+        ///
+        /// It does not allocate, so you can call it in a Core MIDI callback. See [`HostTime`] for an
+        /// example.
         #[must_use]
         pub fn now() -> Self {
             // SAFETY: no arguments, no state.
@@ -59,11 +76,28 @@ mod coremidi {
         }
     }
 
-    /// The host clock's tick as a ratio of nanoseconds: `nanos = ticks * numer / denom`.
+    /// The length of a host clock tick, as a ratio: `nanos = ticks * numer / denom`.
     ///
-    /// Both conversions round down, so a time read from a packet and converted
-    /// forth and back can come out earlier by up to one tick: at Apple Silicon's 125/3
-    /// a tick is 41.67 ns, and a duration of 1 ns is 0 ticks.
+    /// Both conversions round down, so a time converted forth and back can come out earlier by up to
+    /// one tick. At Apple Silicon's ratio of 125/3 a tick is 41.67 ns, and 1 ns is 0 ticks.
+    ///
+    /// # Examples
+    ///
+    /// A time half a second from now, to send a message later:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use tutti_core_midi::{HostTime, Timebase};
+    ///
+    /// # fn main() -> Result<(), tutti_core_midi::Error> {
+    /// let timebase = Timebase::current()?;
+    /// let half = Duration::from_millis(500);
+    /// let at = HostTime::new(HostTime::now().get() + timebase.to_host_time(half).get());
+    /// // Rounding goes down, never up.
+    /// assert!(timebase.to_duration(timebase.to_host_time(half)) <= half);
+    /// # Ok(())
+    /// # }
+    /// ```
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Timebase {
         numer: u32,
@@ -77,15 +111,16 @@ mod coremidi {
             (denom != 0).then_some(Self { numer, denom })
         }
 
-        /// The machine's, read once (`mach_timebase_info`), the first result kept for the
-        /// life of the process. The first read is a system call, so [`Client::new`](crate::Client::new)
-        /// makes it once the client exists, before any callback of the client's ports can run.
+        /// Returns this machine's ratio (`mach_timebase_info`).
+        ///
+        /// It is read once and kept for the life of the process. The first read is a system call, which
+        /// [`Client::new`](crate::Client::new) makes, so a callback of the client's ports does not.
         ///
         /// # Errors
         ///
-        /// [`Error::Os`] with `mach_timebase_info`'s `kern_return_t` when it is not
-        /// `KERN_SUCCESS`, and [`Error::NoObject`] when it succeeds with a denominator
-        /// of 0. No ratio is assumed in their place.
+        /// Returns [`Error::Os`] with `mach_timebase_info`'s `kern_return_t` when it is not
+        /// `KERN_SUCCESS`, and [`Error::NoObject`] when it reports a denominator of 0. No ratio is assumed
+        /// instead.
         pub fn current() -> Result<Self, Error> {
             static BASE: OnceLock<Result<Timebase, Error>> = OnceLock::new();
             BASE.get_or_init(|| {
@@ -108,17 +143,19 @@ mod coremidi {
             Self::new(numer, denom).ok_or(Error::NoObject(Operation::MachTimebaseInfo))
         }
 
-        /// `time` as a duration since the host clock's origin, rounded down to a
-        /// nanosecond; `u128` so a machine's uptime times `numer` cannot overflow.
+        /// Returns `time` as the duration since the host clock's zero, rounded down to a nanosecond.
+        ///
+        /// A result past `u64::MAX` nanoseconds saturates. See [`Timebase`] for an example.
         #[must_use]
         pub fn to_duration(self, time: HostTime) -> Duration {
             let nanos = u128::from(time.get()) * u128::from(self.numer) / u128::from(self.denom);
             Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
         }
 
-        /// `duration` since the host clock's origin as host time, rounded down to a
-        /// tick: the inverse of [`to_duration`](Self::to_duration) only where a tick is a
-        /// whole number of nanoseconds. Saturates at `u64::MAX` ticks.
+        /// Returns the host time `duration` after the clock's zero, rounded down to a tick.
+        ///
+        /// It undoes [`to_duration`](Self::to_duration) exactly only where a tick is a whole number of
+        /// nanoseconds. It saturates at `u64::MAX` ticks. See [`Timebase`] for an example.
         #[must_use]
         pub fn to_host_time(self, duration: Duration) -> HostTime {
             let ticks =

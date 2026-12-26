@@ -135,18 +135,14 @@ mod coremidi {
     /// The creation state of the process's one client.
     static CLIENT_ONCE: ClientOnce = ClientOnce::new();
 
-    /// The process's CoreMIDI client (`MIDIClientRef`): the object that owns ports and
-    /// virtual endpoints and receives the setup's notifications.
+    /// The process's Core MIDI client: ports and virtual devices are made on it.
     ///
-    /// There is one per process: [`new`](Self::new) makes it, and a clone names the
-    /// same client. Nothing disposes it. Apple's `MIDIClientDispose` documentation
-    /// says not to dispose a client: the system disposes a process's clients when the
-    /// app exits, and disposing the last client may make the MIDI server exit, after
-    /// which creating a client fails.
+    /// A process has one. [`new`](Self::new) makes it, a clone is the same client, and nothing
+    /// disposes it. Apple's `MIDIClientDispose` documentation says not to dispose a client: the system
+    /// does when the app exits, and disposing the last one may make the MIDI server exit, after which
+    /// creating a client fails.
     ///
-    /// `Send` and `Sync` without an `unsafe impl`: the client is an opaque `u32`
-    /// reference into CoreMIDI, whose objects are internally synchronised, and a shared
-    /// reference to a count.
+    /// It is `Send`, `Sync` and `Copy`.
     #[derive(Clone, Copy, Debug)]
     pub struct Client {
         reference: MIDIClientRef,
@@ -171,44 +167,61 @@ mod coremidi {
     }
 
     impl Client {
-        /// Creates the process's client, named `name`, with one `MIDIClientCreate` call,
-        /// delivering each notification it receives to `on_notification`.
+        /// Creates the process's client, named `name`, calling `on_notification` for each change in the
+        /// MIDI setup.
         ///
-        /// The closure is given here, once, because the client is made once and never
-        /// disposed: it receives the notifications for the life of the process. It runs
-        /// inside CoreMIDI, on the run loop that was current where `MIDIClientCreate` was
-        /// first called in the process (`MIDIServices.h`, `MIDINotifyProc`). That is
-        /// this call's thread unless another library in the process created a CoreMIDI
-        /// client before it; then the notifications arrive on that library's run loop
-        /// and not on this thread. [`RunLoop::current`](crate::RunLoop::current) names the
-        /// calling thread's loop, and [`RunLoop::run`](crate::RunLoop::run) runs it. The closure must not wait on a call into CoreMIDI. A panic out of it is contained: the notification is lost and
-        /// [`panic_count`](Self::panic_count) counts it.
+        /// Keep the returned client, or a copy, for as long as the process lives: once this has succeeded
+        /// it cannot be done again. The closure is given here, once, and receives notifications for the
+        /// life of the process.
         ///
-        /// The closure also receives the four notifications of
-        /// `MIDIUMPEndpointManager` ([`UmpEndpointAdded`](Notification::UmpEndpointAdded),
+        /// # Platform-specific behavior
+        ///
+        /// It runs on the run loop that was current where `MIDIClientCreate` was first called in the
+        /// process (`MIDIServices.h`, `MIDINotifyProc`). That is this call's thread, unless another
+        /// library created a Core MIDI client first. [`RunLoop::current`](crate::RunLoop::current) names
+        /// the calling thread's loop and [`RunLoop::run`](crate::RunLoop::run) runs it.
+        ///
+        /// The closure also receives the four notifications of `MIDIUMPEndpointManager`
+        /// ([`UmpEndpointAdded`](Notification::UmpEndpointAdded),
         /// [`UmpEndpointRemoved`](Notification::UmpEndpointRemoved),
         /// [`UmpEndpointUpdated`](Notification::UmpEndpointUpdated) and
         /// [`UmpFunctionBlockUpdated`](Notification::UmpFunctionBlockUpdated)).
-        /// `MIDIUMPEndpointManager.h` names no thread for them: each is
-        /// delivered on the thread that posts it, and on macOS 26.6 that was the thread the
-        /// client's notifications arrive on, with the client's own notification for the same
-        /// change beside it (a UMP Endpoint's change also arrives as a
-        /// [`PropertyChanged`](Notification::PropertyChanged) of an object of type
-        /// [`Other`](crate::ObjectType::Other)). The same closure runs in both, so it is
-        /// called from more than one thread when another thread posts. Creating the client
-        /// reads the host clock's [`Timebase`](crate::Timebase), so a receive callback does
-        /// not make its first read.
+        /// `MIDIUMPEndpointManager.h` names no thread for them: each is delivered on the thread that posts
+        /// it. So the closure can be called from more than one thread.
         ///
-        /// Keep the returned client (or a clone) for the process's life: this call is
-        /// not repeatable once it has succeeded.
+        /// On macOS 26.6 that was the thread of the client's own notifications, and a UMP Endpoint's change
+        /// also arrived as a [`PropertyChanged`](Notification::PropertyChanged) of an object of type
+        /// [`Other`](crate::ObjectType::Other).
+        ///
+        /// The closure must not wait on a call into Core MIDI. A panic out of it is contained: that
+        /// notification is lost and [`panic_count`](Self::panic_count) counts it.
+        ///
+        /// Creating the client also reads the host clock's [`Timebase`](crate::Timebase), so that no
+        /// receive callback makes the first read, which is a system call.
         ///
         /// # Errors
         ///
-        /// [`Error::ClientExists`] when the process's client was made, or another thread
-        /// is making it. [`Error::Os`] with `MIDIClientCreate`'s status when it fails;
-        /// (`MIDIServices.h` has `kMIDIServerStartErr` for a server that cannot be
-        /// started); this call makes no second attempt. A failed call leaves the process without a client, so a call
-        /// may follow it.
+        /// Returns [`Error::ClientExists`] when the client was made, or another thread is making it.
+        /// Returns [`Error::Os`] with `MIDIClientCreate`'s status when it fails, such as
+        /// `kMIDIServerStartErr` for a server that cannot be started. The call is not repeated for you,
+        /// and after a failure you may call again.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Client, Error, RunLoop};
+        ///
+        /// let client = Client::new("my app", |notification| {
+        ///     if notification.is_endpoint_change() {
+        ///         println!("list the devices again");
+        ///     }
+        /// })?;
+        /// // There is only one.
+        /// assert_eq!(Client::new("second", |_| {}).err(), Some(Error::ClientExists));
+        /// // Delivers notifications until the loop is stopped.
+        /// RunLoop::current().run();
+        /// # Ok::<(), Error>(())
+        /// ```
         pub fn new<F>(name: &str, on_notification: F) -> Result<Self, Error>
         where
             F: Fn(Notification) + Send + Sync + 'static,
@@ -240,9 +253,9 @@ mod coremidi {
             })
         }
 
-        /// How many calls of the notification closure panicked. Each panic was
-        /// contained and the notification it was for was lost; the next notification
-        /// reaches the closure as usual.
+        /// Returns how many calls of the notification closure panicked.
+        ///
+        /// Each panic was contained and lost its notification. The next one reaches the closure as usual.
         #[must_use]
         pub fn panic_count(&self) -> u64 {
             self.context.panics.get()
@@ -280,8 +293,9 @@ mod coremidi {
     ///
     /// # Safety
     ///
-    /// CoreMIDI calls it with a `message` valid for the call and the `context` that
-    /// [`Client::new`] made.
+    /// - `message` must point to a `MIDINotification` that is valid for the call.
+    /// - `context` must be the pointer that [`Client::new`] gave `MIDIClientCreate`, for a client
+    ///   that was made.
     unsafe extern "C" fn notify(message: *const MIDINotification, context: *mut c_void) {
         // SAFETY: `message` is valid for the call (CoreMIDI's contract), and `context`
         // is the leaked `Context` of `Client::new`, never freed once a client

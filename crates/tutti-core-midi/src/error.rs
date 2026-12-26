@@ -6,7 +6,7 @@ use std::fmt;
 use tutti_ump::function_block::MidiCiVersion;
 use tutti_ump::reserved::MaybeReserved;
 
-/// The CoreMIDI (or, for the host clock, Mach) function that failed, by its own name.
+/// The Core MIDI function (or, for the clock, the Mach one) that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Operation {
@@ -55,7 +55,16 @@ pub enum Operation {
 }
 
 impl Operation {
-    /// The function's name, or for an Objective-C call its class and method.
+    /// Returns the function's name, or for an Objective-C call its class and method.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_core_midi::Operation;
+    ///
+    /// assert_eq!(Operation::MIDIClientCreate.name(), "MIDIClientCreate");
+    /// assert_eq!(Operation::MachTimebaseInfo.to_string(), "mach_timebase_info");
+    /// ```
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -111,11 +120,21 @@ const _: () = assert!(
         && NOT_PERMITTED == objc2_core_midi::kMIDINotPermitted
 );
 
-/// A CoreMIDI call that failed, or a check this crate makes on what CoreMIDI gave
-/// or was given.
+/// The error of this crate's calls: a Core MIDI call that failed, or a check on what it gave or was
+/// given.
 ///
-/// [`raw_os_error`](Self::raw_os_error) is the `OSStatus` of the failure when it
-/// carries one.
+/// It converts into [`std::io::Error`] as `ErrorKind::Other`. An `OSStatus` is not an `errno`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_core_midi::{Error, Operation};
+///
+/// let error = Error::Os { operation: Operation::MIDIClientCreate, code: -304 };
+/// assert!(error.is_server_gone());
+/// assert_eq!(error.operation(), Some(Operation::MIDIClientCreate));
+/// assert_eq!(error.to_string(), "MIDIClientCreate failed: OSStatus -304");
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -141,12 +160,10 @@ pub enum Error {
         /// `NSError.localizedDescription`.
         description: String,
     },
-    /// CoreMIDI raised an Objective-C exception, which has no code.
+    /// Core MIDI raised an Objective-C exception, which has no code.
     ///
-    /// Catching one leaks: unwinding skips the releases of the objects that the
-    /// Objective-C and CoreMIDI frames (not Rust's) between the `@throw` and the
-    /// catch retained, and `objc2`'s `exception::catch` does not give them back.
-    /// Each catch costs that small, unrecoverable leak.
+    /// Catching one leaks a little: unwinding skips the releases that the Objective-C and Core MIDI
+    /// frames between the throw and the catch would have made, and this cannot be undone.
     #[error("Objective-C exception {name}: {reason}")]
     Exception {
         /// The exception's `name`, or its class name when it is not an `NSException`.
@@ -162,8 +179,8 @@ pub enum Error {
     /// one, and it is never disposed (see [`Client`](crate::Client)).
     #[error("the process's CoreMIDI client is already made")]
     ClientExists,
-    /// The packets do not fit one event list: CoreMIDI's list holds at most 65 536
-    /// bytes (`MIDIEventListAdd`).
+    /// The messages do not fit one event list: Core MIDI's holds at most 65 536 bytes
+    /// (`MIDIEventListAdd`).
     #[error("the packets do not fit one event list of at most 65536 bytes")]
     EventListFull,
     /// The endpoint a send was for has been dropped.
@@ -211,9 +228,18 @@ impl From<Error> for std::io::Error {
 }
 
 impl Error {
-    /// The `OSStatus` of the failure when it carries one: a call's status, or an
-    /// `NSError` code that fits one. `None` for the failures this crate finds itself
-    /// and for an exception.
+    /// Returns the `OSStatus` of the failure, if it has one.
+    ///
+    /// That is a call's status, or an `NSError` code that fits one. It is `None` for failures this
+    /// crate finds itself and for an exception.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_core_midi::Error;
+    ///
+    /// assert_eq!(Error::EndpointGone.raw_os_error(), None);
+    /// ```
     #[must_use]
     pub fn raw_os_error(&self) -> Option<i32> {
         match self {
@@ -223,8 +249,10 @@ impl Error {
         }
     }
 
-    /// The call that failed, when a call did: `None` for the failures this crate finds itself
-    /// and for an exception.
+    /// Returns the call that failed, or `None` for a failure this crate finds itself and for an
+    /// exception.
+    ///
+    /// See [`Error`] for an example.
     #[must_use]
     pub fn operation(&self) -> Option<Operation> {
         match self {
@@ -235,23 +263,46 @@ impl Error {
         }
     }
 
-    /// Whether the object asked for is not there: CoreMIDI's `kMIDIObjectNotFound`, or the
-    /// object found under the id is of another kind ([`WrongObjectType`](Self::WrongObjectType))
-    /// or reads another id ([`ObjectChanged`](Self::ObjectChanged)).
+    /// Returns `true` if the object asked for is not there.
+    ///
+    /// That is Core MIDI's `kMIDIObjectNotFound`, or an object found under the id that is of another
+    /// kind ([`WrongObjectType`](Self::WrongObjectType)) or reads another id
+    /// ([`ObjectChanged`](Self::ObjectChanged)).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_core_midi::{Error, Operation};
+    ///
+    /// let gone = Error::Os { operation: Operation::MIDIObjectFindByUniqueID, code: -10842 };
+    /// assert!(gone.is_object_not_found());
+    /// assert!(!Error::EndpointGone.is_object_not_found());
+    /// ```
     #[must_use]
     pub fn is_object_not_found(&self) -> bool {
         matches!(self, Self::WrongObjectType(_) | Self::ObjectChanged { .. })
             || self.raw_os_error() == Some(OBJECT_NOT_FOUND)
     }
 
-    /// Whether CoreMIDI refused the call with `kMIDINotPermitted`, given as a status or as an
-    /// `NSError` code.
+    /// Returns `true` if Core MIDI refused with `kMIDINotPermitted`, as a status or an `NSError`
+    /// code.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_core_midi::{Error, Operation};
+    ///
+    /// let refused = Error::Os { operation: Operation::MIDIClientCreate, code: -10844 };
+    /// assert!(refused.is_not_permitted());
+    /// ```
     #[must_use]
     pub fn is_not_permitted(&self) -> bool {
         self.raw_os_error() == Some(NOT_PERMITTED)
     }
 
-    /// Whether the call's connection to the MIDI server was exiting (status -304).
+    /// Returns `true` if the call's connection to the MIDI server was exiting (status -304).
+    ///
+    /// See [`Error`] for an example.
     #[must_use]
     pub fn is_server_gone(&self) -> bool {
         self.raw_os_error() == Some(SERVER_GONE)
@@ -318,7 +369,7 @@ impl core::fmt::Display for BlockField {
     }
 }
 
-/// Why a Function Block cannot be created on a CoreMIDI endpoint.
+/// Why a Function Block cannot be made on a Core MIDI endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum BlockRefusal {

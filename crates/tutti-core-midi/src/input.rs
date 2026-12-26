@@ -25,37 +25,43 @@ mod coremidi {
     use tutti_ump::{Ump, packets as split_stream};
     use tutti_units::Losses;
 
-    /// One UMP message a port or endpoint received, with the time of its packet.
+    /// One UMP message that a port or endpoint received, with the time of its packet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Message {
-        /// The packet's own timestamp (`MIDIEventPacket.timeStamp`), as the sender stamped
-        /// it: a stamp of 0 is the time 0, not "now" (`MIDIReceivedEventList`), and a
-        /// list [`Output::send`](crate::Output::send) sent with no time arrives stamped 0.
+        /// The packet's own timestamp (`MIDIEventPacket.timeStamp`), as the sender stamped it.
+        ///
+        /// A stamp of 0 is the time 0, not "now" (`MIDIReceivedEventList`). A message that
+        /// [`Output::send`](crate::Output::send) sent arrives stamped 0.
         pub timestamp: HostTime,
         /// The message.
         pub ump: Ump,
     }
 
-    /// A CoreMIDI input port (`MIDIPortRef` made by `MIDIInputPortCreateWithProtocol`)
-    /// connected to one source, in the UMP protocol it was
-    /// created with. Every UMP message the source sends is handed to the callback given
-    /// at creation, on CoreMIDI's delivery thread, as a [`VirtualDestination`](crate::VirtualDestination)
-    /// hands it: one call per message of each packet, in order, as a [`Message`]
-    /// with its packet's time, the packet's own timestamp. Each
-    /// delivered list first makes a state with `new_list`, which every message of the
-    /// list is handed, so what a list shares (a reading of a clock) is made once for it. A packet
-    /// that ends inside a message drops that tail and counts it
-    /// ([`losses`](Self::losses)). Owns its port: the drop disconnects its source
-    /// (`MIDIPortDisconnectSource`), then disposes the port.
+    /// A Core MIDI input port connected to one source.
     ///
-    /// A panic out of the callback is contained and ends the delivery: the callback
-    /// is not called again ([`has_panicked`](Self::has_panicked)). Dropping the port
-    /// waits for a call in progress, so it must not run inside the callback. The
-    /// port's block is never freed, so a call CoreMIDI still has in flight after the
-    /// drop finds no callback: each port keeps a few dozen bytes for the life of the
-    /// process.
+    /// It calls your closure for each UMP message the source sends, on Core MIDI's delivery thread,
+    /// in the protocol it was made with. Use it to read a device. To be a device that others send to,
+    /// use [`VirtualDestination`](crate::VirtualDestination).
     ///
-    /// `Send` and not `Sync`: it owns the block CoreMIDI calls.
+    /// Dropping it disconnects the source (`MIDIPortDisconnectSource`), disposes the port and waits
+    /// for a callback in progress. So do not drop it inside the callback.
+    ///
+    /// See [`connect`](Self::connect) for an example.
+    ///
+    /// # A panic in the callback
+    ///
+    /// A panic out of the callback is contained and ends the delivery: the callback is not called
+    /// again. [`has_panicked`](Self::has_panicked) reports it and [`losses`](Self::losses) counts what
+    /// was not delivered.
+    ///
+    /// # Memory
+    ///
+    /// The port's block is never freed, so that a call Core MIDI still has in flight after the drop
+    /// finds no callback. Each port keeps a few dozen bytes for the life of the process.
+    ///
+    /// # Threads
+    ///
+    /// It is `Send` and not `Sync`: it owns the block Core MIDI calls.
     ///
     /// ```compile_fail,E0277
     /// fn sync<T: Sync>() {}
@@ -79,16 +85,44 @@ mod coremidi {
     }
 
     impl Input {
-        /// Creates a port named `name` on `client` that receives UMP in `protocol` and
-        /// connects it to `source`; `new_list` makes the state of each delivered list
-        /// and `on_ump` gets it with each message of the list.
+        /// Creates an input port named `name` that receives `protocol`, and connects it to `source`.
+        ///
+        /// `on_ump` gets each [`Message`] in order. Core MIDI delivers messages in lists: before a list's
+        /// messages, `new_list` makes a state that each of them is handed. Use it for what one list
+        /// shares, such as a single reading of a clock, or pass `|| ()`.
+        ///
+        /// A packet that ends inside a message loses that tail, which [`losses`](Self::losses) counts.
         ///
         /// # Errors
         ///
-        /// [`Error::Os`]
-        /// when CoreMIDI refuses the port or the connection (the source went away).
+        /// Returns [`Error::Os`] when Core MIDI refuses the port or the connection, as when the source has
+        /// gone.
         ///
-        /// Only a source connects; a destination is another type:
+        /// # Examples
+        ///
+        /// Numbering each message within its list:
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Client, Endpoint, Input, Source};
+        /// use tutti_ump::stream::Protocol;
+        ///
+        /// fn read(client: Client, source: &Endpoint<Source>) -> Result<Input, tutti_core_midi::Error> {
+        ///     Input::connect(
+        ///         client,
+        ///         "in",
+        ///         Protocol::Midi2,
+        ///         source,
+        ///         // A fresh count for each list.
+        ///         || 0,
+        ///         |count, message| {
+        ///             *count += 1;
+        ///             println!("{count}: {:?}", message.ump);
+        ///         },
+        ///     )
+        /// }
+        /// ```
+        ///
+        /// Only a source connects. A destination is another type:
         ///
         /// ```compile_fail,E0308
         /// use tutti_core_midi::{Destination, Endpoint, Input, Client};
@@ -161,16 +195,29 @@ mod coremidi {
             Ok(port)
         }
 
-        /// The events this port lost: each packet that ended inside a message, whose tail
-        /// was dropped, counts one [`lost`](Losses::lost), and so does the message whose
-        /// callback panicked and each message after it (one per UMP message).
+        /// Returns how much this port has lost.
+        ///
+        /// Each packet that ended inside a message counts one [`lost`](Losses::lost). After a panic in the
+        /// callback, so does the message it panicked on and each one after it.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::Input;
+        ///
+        /// fn check(input: &Input) {
+        ///     if input.has_panicked() || input.losses().total() > 0 {
+        ///         println!("lost: {:?}", input.losses());
+        ///     }
+        /// }
+        /// ```
         #[must_use]
         pub fn losses(&self) -> Losses {
             self.receiver.counts().losses()
         }
 
-        /// Whether the callback panicked. The panic was contained, and the callback
-        /// is not called again.
+        /// Returns `true` if the callback panicked. The panic was contained, and the callback is not
+        /// called again. See [`losses`](Self::losses) for an example.
         #[must_use]
         pub fn has_panicked(&self) -> bool {
             self.receiver.counts().has_panicked()
@@ -373,7 +420,7 @@ mod coremidi {
     ///
     /// # Safety
     ///
-    /// `list` satisfies [`packets`]'s contract.
+    /// `list` must meet [`packets`]'s contract.
     unsafe fn receive(callback: &Callback, list: *const MIDIEventList) {
         let mut slot = callback.on_event.lock();
         let Some(on_event) = slot.as_mut() else {
@@ -419,7 +466,7 @@ mod coremidi {
     ///
     /// # Safety
     ///
-    /// `list` is null or points to a valid `MIDIEventList` whose `numPackets`
+    /// `list` must be null or point to a valid `MIDIEventList` whose `numPackets`
     /// packets each hold `wordCount` words, as CoreMIDI delivers it.
     unsafe fn packets(
         list: *const MIDIEventList,

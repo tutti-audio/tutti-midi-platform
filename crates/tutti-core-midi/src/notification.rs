@@ -2,7 +2,7 @@
 
 use crate::unique_id::UniqueId;
 
-/// A `MIDIObjectType` of `MIDIServices.h`: what kind of object a notification names.
+/// What kind of object a notification names (`MIDIObjectType` of `MIDIServices.h`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ObjectType {
@@ -29,7 +29,16 @@ pub enum ObjectType {
 }
 
 impl ObjectType {
-    /// The type with `MIDIObjectType` value `raw`.
+    /// Returns the type with `MIDIObjectType` value `raw`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_core_midi::ObjectType;
+    ///
+    /// assert_eq!(ObjectType::from_raw(2), ObjectType::Source);
+    /// assert_eq!(ObjectType::from_raw(99), ObjectType::Unknown(99));
+    /// ```
     #[must_use]
     pub const fn from_raw(raw: i32) -> Self {
         match raw {
@@ -47,10 +56,9 @@ impl ObjectType {
     }
 }
 
-/// A CoreMIDI object a notification names: its `MIDIObjectRef` and its `MIDIObjectType`.
+/// An object that a notification names: its `MIDIObjectRef` and type.
 ///
-/// The reference is CoreMIDI's and valid only while the object exists: for a removed
-/// object it names nothing, so a property read through it fails.
+/// The reference is valid only while the object exists. For a removed object it names nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Object {
     /// The `MIDIObjectRef`.
@@ -103,9 +111,11 @@ pub struct UmpFunctionBlockUpdate {
     pub function_block_id: u8,
 }
 
-/// A notification of a CoreMIDI client: a `MIDINotification` by its `messageID` with the
-/// payload that message carries, or one of the four notifications of
-/// `MIDIUMPEndpointManager`.
+/// A change in the MIDI setup, as the client's closure receives it.
+///
+/// It is a `MIDINotification` with its payload, or one of the four notifications of
+/// `MIDIUMPEndpointManager`. To keep a device list current, see
+/// [`is_endpoint_change`](Self::is_endpoint_change).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Notification {
@@ -150,23 +160,37 @@ pub enum Notification {
 }
 
 impl Notification {
-    /// Whether the sources, the destinations or the UMP Endpoints, or what is reported of
-    /// one, may have changed, so that a list read before is out of date.
+    /// Returns `true` if a list of sources, destinations or UMP Endpoints read before may be out of
+    /// date.
     ///
-    /// That is an object added or removed where the object is a source or a destination
-    /// (`kMIDIObjectType_Source`, `kMIDIObjectType_Destination`), a property changed on a
-    /// source, a destination or an object of no type `MIDIServices.h` names, and each of the
-    /// four UMP notifications. On macOS 26.6 the UMP Endpoint and Function Block objects
-    /// are the objects of that last kind (`kMIDIObjectType_Other`, property "object
-    /// description"), and a Function Block's enabled state changed only that way, with no
-    /// UMP notification. An added or removed device or entity has its endpoints' own
-    /// notifications, and a property of a device or an entity is not one the listing reads
-    /// off it.
+    /// That is:
     ///
-    /// `SetupChanged` is not counted: `MIDIServices.h` says to "ignore this message if
-    /// messages 2-6 are handled", and a caller that handles the added, removed and
-    /// changed notices would list again for it a second time. A caller that does not
-    /// handle them reads [`SetupChanged`](Self::SetupChanged) itself.
+    /// - a source or destination added or removed;
+    /// - a property changed on a source, a destination or an object of no named type;
+    /// - any of the four UMP notifications.
+    ///
+    /// [`SetupChanged`](Self::SetupChanged) does not count: `MIDIServices.h` says to ignore it when
+    /// the added, removed and changed notices are handled. A caller that does not handle those reads
+    /// it itself. A device or entity added or removed has notices for its endpoints too.
+    ///
+    /// # Platform-specific behavior
+    ///
+    /// On macOS 26.6 the UMP Endpoint and Function Block objects are of type
+    /// [`Other`](ObjectType::Other), and a block's enabled state changed only that way, with no UMP
+    /// notification.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_core_midi::{Notification, Object, ObjectAddRemove, ObjectType};
+    ///
+    /// let plugged_in = Notification::ObjectAdded(ObjectAddRemove {
+    ///     parent: None,
+    ///     child: Object { reference: 1, object_type: ObjectType::Source },
+    /// });
+    /// assert!(plugged_in.is_endpoint_change());
+    /// assert!(!Notification::SetupChanged.is_endpoint_change());
+    /// ```
     #[must_use]
     pub const fn is_endpoint_change(&self) -> bool {
         match self {
@@ -307,9 +331,11 @@ mod coremidi {
         ///
         /// # Safety
         ///
-        /// `message` points to a `MIDINotification` of `messageSize` bytes that is
-        /// valid for the call, as `MIDINotifyProc` passes it, and in which a
-        /// `propertyName` that is not null is a live `CFStringRef`.
+        /// - `message` must point to a `MIDINotification` of `messageSize` bytes that stays valid for
+        ///   the call, as `MIDINotifyProc` passes it.
+        /// - A `propertyName` in it that is not null must be a live `CFStringRef`.
+        ///
+        /// Breaking either is undefined behavior.
         pub(crate) unsafe fn from_raw(message: *const MIDINotification) -> Self {
             // SAFETY: the caller's contract: the header is valid for the call.
             let MIDINotification {

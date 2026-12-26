@@ -2,19 +2,34 @@
 
 use std::fmt;
 
-/// A CoreMIDI object's `kMIDIPropertyUniqueID`: an `SInt32` that persists across
-/// restarts and device list refreshes.
+/// The number Core MIDI knows an object by (`kMIDIPropertyUniqueID`).
+///
+/// It persists across restarts and device list refreshes, so store this to find a device again.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_core_midi::UniqueId;
+///
+/// let id = UniqueId::new(-1_290_301);
+/// assert_eq!(i32::from(id), -1_290_301);
+/// assert_eq!(id.to_string(), "-1290301");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UniqueId(i32);
 
 impl UniqueId {
-    /// The id with value `raw`.
+    /// Creates the id with value `raw`.
+    ///
+    /// See [`UniqueId`](Self) for an example.
     #[must_use]
     pub const fn new(raw: i32) -> Self {
         Self(raw)
     }
 
-    /// The value.
+    /// Returns the value.
+    ///
+    /// See [`UniqueId`](Self) for an example.
     #[must_use]
     pub const fn get(self) -> i32 {
         self.0

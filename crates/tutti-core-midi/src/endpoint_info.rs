@@ -105,10 +105,11 @@ mod coremidi {
     use tutti_ump::reserved::MaybeReserved;
     use tutti_ump::stream::{ProductInstanceId, Protocol};
 
-    /// One UMP Endpoint as CoreMIDI reports it (`MIDIUMPEndpoint`): what an Endpoint
-    /// Info Notification (M2-104), a Device Identity Notification (§7.1.3), an
-    /// Endpoint Name Notification and a Product Instance Id Notification (§7.1.5)
-    /// carry, with the unique ids of its source and destination.
+    /// A MIDI 2.0 device as Core MIDI reports it (`MIDIUMPEndpoint`).
+    ///
+    /// It has what the specification's notifications carry (M2-104): the Endpoint's name, protocols,
+    /// identity and Function Blocks, and the ids of its source and destination. List them with
+    /// [`endpoints`].
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct EndpointInfo {
         /// Its name (`MIDIUMPEndpoint.name`, "the UTF-8 encoded name of the UMP
@@ -145,29 +146,33 @@ mod coremidi {
         pub blocks: Vec<FunctionBlockInfo>,
     }
 
-    /// Every UMP Endpoint now.
+    /// Returns every UMP Endpoint Core MIDI knows now.
     ///
-    /// On macOS 15 CoreMIDI's listing reports every Function Block's direction as 0,
-    /// so each listed block's direction reads as reserved `0`; the app that created
-    /// the endpoint holds the direction it registered. From macOS 26 the listing
-    /// carries the registered direction. A change made to a block afterwards
-    /// ([`FunctionBlock::reconfigure`](crate::FunctionBlock::reconfigure),
-    /// `set_name`, `set_enabled`) is not listed on macOS 26.6.
+    /// It needs no [`Client`](crate::Client) and no main thread. With no MIDI server Core MIDI raises an
+    /// exception, which comes back as [`Error::Exception`]. `MIDIUMPEndpointManager.h` says
+    /// nothing of which threads may read it, so that is not a guarantee, though it has worked from
+    /// another thread on macOS 26.6.
     ///
-    /// It takes no [`Client`](crate::Client): the listing is reached
-    /// where no client may be started, and the exception CoreMIDI raises here with
-    /// no MIDI server is one the crate's exception catch catches.
+    /// # Platform-specific behavior
     ///
-    /// It takes no [`MainThreadMarker`](tutti_rt_main_thread::MainThreadMarker) either,
-    /// but `MIDIUMPEndpointManager.h` documents the manager as a singleton and says
-    /// nothing of the threads that may read it, so that is not a guarantee: it has
-    /// been called from a non-main thread on macOS 26.6.
+    /// On macOS 15 every Function Block's direction reads as reserved `0`, and only the app that made
+    /// the endpoint knows it. From macOS 26 the listing has the registered direction. A block changed
+    /// afterwards is not listed on macOS 26.6 (see
+    /// [`FunctionBlock::reconfigure`](crate::FunctionBlock::reconfigure)).
     ///
     /// # Errors
     ///
-    /// [`Error::Exception`] when CoreMIDI raises an Objective-C
-    /// exception, and [`Error::OsValue`] for a number CoreMIDI reports that the spec's field
-    /// cannot hold.
+    /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
+    /// [`Error::OsValue`] for a number the spec's field cannot hold.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// for endpoint in tutti_core_midi::endpoints()? {
+    ///     println!("{:?}: {} blocks", endpoint.name, endpoint.blocks.len());
+    /// }
+    /// # Ok::<(), tutti_core_midi::Error>(())
+    /// ```
     pub fn endpoints() -> Result<Vec<EndpointInfo>, Error> {
         autoreleasepool(|_| {
             catch(|| {

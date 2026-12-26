@@ -128,16 +128,15 @@ mod coremidi {
         }
     }
 
-    /// Which end of a connection an [`Endpoint`] is: [`Source`] or [`Destination`].
-    /// Sealed.
+    /// Which way an [`Endpoint`] goes: [`Source`] or [`Destination`]. Sealed.
     pub trait EndpointKind: sealed::Sealed {}
 
-    /// The marker of a source: what a device sends from, which an
+    /// Marks an [`Endpoint`] as a source: what a device sends from, which an
     /// [`Input`](crate::Input) connects to.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Source;
 
-    /// The marker of a destination: what a device receives at, which an
+    /// Marks an [`Endpoint`] as a destination: what a device receives at, which an
     /// [`Output`](crate::Output) sends to.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Destination;
@@ -153,16 +152,27 @@ mod coremidi {
     impl EndpointKind for Source {}
     impl EndpointKind for Destination {}
 
-    /// A source or destination CoreMIDI listed or was asked for by id, as `K` says.
+    /// A source or a destination that Core MIDI listed, or found by its id.
     ///
-    /// It owns its object reference privately and has no list position. The
-    /// reference is CoreMIDI's, valid until the endpoint is removed; a read after
-    /// that returns `None`, or the value of another object if CoreMIDI reuses the
-    /// reference.
+    /// `K` says which. A source is what [`Input::connect`](crate::Input::connect) takes and a
+    /// destination is what [`Output::send`](crate::Output::send) takes, and the other does not
+    /// compile.
     ///
-    /// A source is what [`Input::connect`](crate::Input::connect) takes and a
-    /// destination is what [`Output::send`](crate::Output::send) takes; the
-    /// other kind does not compile.
+    /// It is valid until the endpoint is removed. After that a read returns `None`, or the value of
+    /// another object if Core MIDI reuses the reference.
+    ///
+    /// To keep an endpoint across restarts, store its [`id`](Self::id) and find it again with
+    /// [`find_source`] or [`find_destination`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_core_midi::destinations;
+    ///
+    /// for destination in destinations() {
+    ///     println!("{} {:?}", destination.id(), destination.display_name());
+    /// }
+    /// ```
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Endpoint<K: EndpointKind> {
         reference: MIDIEndpointRef,
@@ -186,34 +196,60 @@ mod coremidi {
             self.reference
         }
 
-        /// Its `kMIDIPropertyUniqueID`, read when it was listed or found.
+        /// Returns its `kMIDIPropertyUniqueID`, read when it was listed or found.
         #[must_use]
         pub fn id(&self) -> UniqueId {
             self.id
         }
 
-        /// The endpoint's name (`kMIDIPropertyName`); `None` when it is not a
-        /// non-empty string. `MIDIServices.h` recommends displaying only this name when
-        /// it is unique among the endpoints, and prepending the device's when it is not;
-        /// [`display_name`](Self::display_name) is that combination.
+        /// Returns the endpoint's name (`kMIDIPropertyName`), or `None` when it has none.
+        ///
+        /// `MIDIServices.h` recommends showing this name alone when no other endpoint has it, and adding
+        /// the device's when one does. [`display_name`](Self::display_name) is that combination.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::sources;
+        ///
+        /// for source in sources() {
+        ///     // "Port 1" may belong to two devices; the display name tells them apart.
+        ///     println!("{:?} / {:?}", source.name(), source.display_name());
+        /// }
+        /// ```
         #[must_use]
         pub fn name(&self) -> Option<String> {
             // SAFETY: the property name is a constant CFString CoreMIDI exports.
             string_property(self.reference, unsafe { kMIDIPropertyName })
         }
 
-        /// The user-visible name Apple recommends (`kMIDIPropertyDisplayName`: "by
-        /// combining the device and endpoint names"); `None` when it is not a non-empty
-        /// string.
+        /// Returns the name to show a user (`kMIDIPropertyDisplayName`, the device's and the endpoint's
+        /// combined), or `None` when there is none.
+        ///
+        /// See [`name`](Self::name) for an example.
         #[must_use]
         pub fn display_name(&self) -> Option<String> {
             // SAFETY: the property name is a constant CFString CoreMIDI exports.
             string_property(self.reference, unsafe { kMIDIPropertyDisplayName })
         }
 
-        /// The Protocol `kMIDIPropertyProtocolID` names: 1 (`kMIDIProtocol_1_0`) is
-        /// MIDI 1.0, 2 (`kMIDIProtocol_2_0`) is MIDI 2.0 and any other value is
-        /// reserved; `None` when the endpoint does not report one.
+        /// Returns the protocol the endpoint reports (`kMIDIPropertyProtocolID`), or `None` if it reports
+        /// none.
+        ///
+        /// 1 (`kMIDIProtocol_1_0`) is MIDI 1.0, 2 (`kMIDIProtocol_2_0`) is MIDI 2.0, and any other value
+        /// is reserved.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::destinations;
+        /// use tutti_ump::reserved::MaybeReserved;
+        /// use tutti_ump::stream::Protocol;
+        ///
+        /// let midi2 = destinations()
+        ///     .into_iter()
+        ///     .find(|endpoint| endpoint.protocol() == Some(MaybeReserved::Value(Protocol::Midi2)));
+        /// ```
         #[must_use]
         pub fn protocol(&self) -> Option<MaybeReserved<Protocol>> {
             let mut value: i32 = 0;
@@ -244,12 +280,19 @@ mod coremidi {
         (!text.is_empty()).then_some(text)
     }
 
-    /// The sources CoreMIDI lists now. A device that comes or goes while this runs
-    /// may be missing from the list, never paired with another's id.
+    /// Returns the sources Core MIDI lists now.
     ///
-    /// A source whose [`UniqueId`] cannot be read is left out. `MIDIServices.h` says
-    /// for `kMIDIPropertyUniqueID` that "the system assigns unique ID's to all objects",
-    /// so a failed read means the object was removed since `MIDIGetSource` returned it.
+    /// A device that comes or goes while this runs may be missing, but is never paired with another's
+    /// id. A source whose [`UniqueId`] cannot be read is left out: `MIDIServices.h` says every object
+    /// has one, so it was removed meanwhile.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// for source in tutti_core_midi::sources() {
+    ///     println!("{:?}", source.display_name());
+    /// }
+    /// ```
     #[must_use]
     pub fn sources() -> Vec<Endpoint<Source>> {
         // SAFETY: a plain query.
@@ -264,8 +307,9 @@ mod coremidi {
             .collect()
     }
 
-    /// The destinations CoreMIDI lists now, as [`sources`] lists sources, and a destination
-    /// whose [`UniqueId`] cannot be read is left out for the same reason.
+    /// Returns the destinations Core MIDI lists now, as [`sources`] does for sources.
+    ///
+    /// See [`Endpoint`] for an example.
     #[must_use]
     pub fn destinations() -> Vec<Endpoint<Destination>> {
         // SAFETY: a plain query.
@@ -279,22 +323,51 @@ mod coremidi {
             .collect()
     }
 
-    /// The source with unique id `id`.
+    /// Returns the source with unique id `id`.
     ///
     /// # Errors
     ///
-    /// [`Error::Os`] from `MIDIObjectFindByUniqueID` when no object has the id
-    /// (`kMIDIObjectNotFound`, -10842), [`Error::WrongObjectType`] when it is not a
-    /// source, and [`Error::ObjectChanged`] when the object reads another id.
+    /// Returns [`Error::Os`] from `MIDIObjectFindByUniqueID` when no object has the id
+    /// (`kMIDIObjectNotFound`, -10842), [`Error::WrongObjectType`] when the object is not a source,
+    /// and [`Error::ObjectChanged`] when it now reads another id.
+    ///
+    /// [`Error::is_object_not_found`] is `true` for all three.
+    ///
+    /// # Examples
+    ///
+    /// Connecting again to the device used last time:
+    ///
+    /// ```no_run
+    /// use tutti_core_midi::{Endpoint, Error, Source, UniqueId, find_source};
+    ///
+    /// fn last_used(stored: i32) -> Result<Option<Endpoint<Source>>, Error> {
+    ///     match find_source(UniqueId::new(stored)) {
+    ///         Ok(source) => Ok(Some(source)),
+    ///         // It is not plugged in.
+    ///         Err(error) if error.is_object_not_found() => Ok(None),
+    ///         Err(error) => Err(error),
+    ///     }
+    /// }
+    /// ```
     pub fn find_source(id: UniqueId) -> Result<Endpoint<Source>, Error> {
         find(id)
     }
 
-    /// The destination with unique id `id`.
+    /// Returns the destination with unique id `id`, as [`find_source`] does for a source.
     ///
     /// # Errors
     ///
     /// As [`find_source`], for a destination.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_core_midi::{UniqueId, find_destination};
+    ///
+    /// let synth = find_destination(UniqueId::new(-1_290_301))?;
+    /// println!("{:?}", synth.display_name());
+    /// # Ok::<(), tutti_core_midi::Error>(())
+    /// ```
     pub fn find_destination(id: UniqueId) -> Result<Endpoint<Destination>, Error> {
         find(id)
     }

@@ -7,20 +7,31 @@ const PACKET_HEADER_WORDS: usize = 3;
 /// The most bytes of an event list CoreMIDI takes (`MIDIEventListAdd`: "The maximum
 /// size of a event list is 65536 bytes").
 const EVENT_LIST_MAX_BYTES: usize = 65_536;
-/// The most words of one event list, headers included: its 65 536 bytes
-/// (`MIDIEventListAdd`). See [`event_list_words`].
+/// The most 32-bit words of one event list, headers included: 65 536 bytes (`MIDIEventListAdd`).
+///
+/// See [`event_list_words`].
 pub const EVENT_LIST_MAX_WORDS: usize = EVENT_LIST_MAX_BYTES / size_of::<u32>();
 /// Words kept past what the packets need, so a packet's end alignment never decides
 /// whether it fits.
 const SLACK_WORDS: usize = 3;
 
-/// The words an event list of `packets` messages holding `words` UMP words in all takes,
-/// its header, the header of each packet and a few words of slack included.
+/// Returns how many words an event list of `packets` messages with `words` UMP words in all takes.
 ///
-/// When this is at most [`EVENT_LIST_MAX_WORDS`], `Output::send`, `send_at` and
-/// `send_messages` take that many messages as one list: none answers
-/// `Error::EventListFull`. `packets` is the number of messages and `words` the sum of
-/// their `Ump::words` lengths, so a caller can cut a longer batch before a send.
+/// Use it to cut a long batch before sending: when the result is at most
+/// [`EVENT_LIST_MAX_WORDS`], `Output::send`, `send_at` and `send_messages` take that many
+/// messages as one list. `words` is the sum of the lengths of `Ump::words`.
+///
+/// The count includes the list's header, each packet's header and a few spare words.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_core_midi::{EVENT_LIST_MAX_WORDS, event_list_words};
+///
+/// // 100 MIDI 2.0 notes of two words each fit one list.
+/// assert!(event_list_words(100, 200) <= EVENT_LIST_MAX_WORDS);
+/// assert!(event_list_words(10_000, 20_000) > EVENT_LIST_MAX_WORDS);
+/// ```
 #[must_use]
 pub const fn event_list_words(packets: usize, words: usize) -> usize {
     packets
@@ -67,17 +78,30 @@ mod coremidi {
     use tutti_ump::Ump;
     use tutti_ump::stream::Protocol;
 
-    /// A CoreMIDI output port (`MIDIPortRef` made by `MIDIOutputPortCreate`). Owns its port, which is disposed on drop.
+    /// A Core MIDI output port, which sends to any destination.
     ///
-    /// It also owns the buffer each send builds its event list in: one of the most
-    /// CoreMIDI allows a list (65 536 bytes), made in [`new`](Self::new), so a send
-    /// allocates nothing and takes no lock. `send` takes `&mut self` for that buffer,
-    /// which fits CoreMIDI's model of an output port as one MIDI stream to each
-    /// destination (`MIDIOutputPortCreate`'s discussion); a second stream is a second
+    /// Make one with [`new`](Self::new) and send with [`send`](Self::send). Dropping it disposes the
     /// port.
     ///
-    /// `Send` without an `unsafe impl`: the port is an opaque `u32` reference into
-    /// CoreMIDI, whose objects are internally synchronised.
+    /// A send takes `&mut self`: Core MIDI treats a port as one MIDI stream to each destination
+    /// (`MIDIOutputPortCreate`), and the port builds each list in a buffer of its own. For a
+    /// second stream, make a second `Output`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_core_midi::{Client, Output, destinations};
+    /// use tutti_ump::Ump;
+    /// use tutti_ump::stream::Protocol;
+    ///
+    /// let client = Client::new("example", |_| {})?;
+    /// let mut output = Output::new(client, "out")?;
+    /// let note_on = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    /// for destination in destinations() {
+    ///     output.send(&destination, Protocol::Midi2, &[note_on])?;
+    /// }
+    /// # Ok::<(), tutti_core_midi::Error>(())
+    /// ```
     #[must_use = "dropping it disposes the port"]
     pub struct Output {
         port: MIDIPortRef,
@@ -92,11 +116,13 @@ mod coremidi {
     }
 
     impl Output {
-        /// Creates a port named `name` on `client`.
+        /// Creates an output port named `name` on `client`.
+        ///
+        /// See [`Output`] for an example.
         ///
         /// # Errors
         ///
-        /// [`Error::Os`] when CoreMIDI refuses the port.
+        /// Returns [`Error::Os`] when `MIDIOutputPortCreate` fails.
         pub fn new(client: Client, name: &str) -> Result<Self, Error> {
             let name = CFString::new(name);
             let mut port: MIDIPortRef = 0;
@@ -112,24 +138,26 @@ mod coremidi {
             })
         }
 
-        /// Sends `umps` to `destination` as one event list in `protocol`, to be delivered
-        /// now (`MIDISendEventList` reads a timestamp of 0 as "now"). CoreMIDI copies the
-        /// words before the call returns. A virtual destination reads the stamp as sent,
-        /// so a message sent here arrives stamped 0.
+        /// Sends `umps` to `destination` now, as one event list in `protocol`.
         ///
-        /// The list is built in the port's own buffer: the call allocates nothing and
-        /// takes no lock. A list is at most 65 536 bytes (`MIDIEventListAdd`: "Large
-        /// sysex messages must be sent in smaller event lists"); splitting a longer one
-        /// is the caller's choice, so it is refused.
+        /// Core MIDI copies the words before the call returns. "Now" is a timestamp of 0
+        /// (`MIDISendEventList`), and a virtual destination reads the stamp as sent, so a message sent
+        /// there arrives stamped 0.
+        ///
+        /// The list is built in the port's own buffer: the call allocates nothing and takes no lock.
+        ///
+        /// See [`Output`] for an example.
         ///
         /// # Errors
         ///
-        /// [`Error::EventListFull`] when the messages, with the headers CoreMIDI adds,
-        /// do not fit in 65 536 bytes (never when [`event_list_words`] of them is at most
-        /// [`EVENT_LIST_MAX_WORDS`]), and [`Error::Os`] when CoreMIDI refuses the
-        /// send (the destination went away).
+        /// Returns [`Error::EventListFull`] when the messages and Core MIDI's headers do not fit in
+        /// 65 536 bytes. It never does when [`event_list_words`] of them is at most
+        /// [`EVENT_LIST_MAX_WORDS`]. A longer batch is refused rather than split, so split it yourself
+        /// (`MIDIEventListAdd`: "Large sysex messages must be sent in smaller event lists").
         ///
-        /// Only a destination receives; a source is another type:
+        /// Returns [`Error::Os`] when Core MIDI refuses the send, as when the destination has gone.
+        ///
+        /// Only a destination receives. A source is another type:
         ///
         /// ```compile_fail,E0308
         /// use tutti_core_midi::{Endpoint, Output, Source};
@@ -153,12 +181,35 @@ mod coremidi {
             )
         }
 
-        /// Sends `umps` to `destination` as one event list in `protocol`, which CoreMIDI
-        /// holds until the host time `at`. As for [`send`](Self::send) otherwise.
+        /// Sends `umps` to `destination` as one event list, which Core MIDI delivers at the host time
+        /// `at`.
+        ///
+        /// It is otherwise as [`send`](Self::send).
         ///
         /// # Errors
         ///
         /// As [`send`](Self::send).
+        ///
+        /// # Examples
+        ///
+        /// A note that starts half a second from now:
+        ///
+        /// ```no_run
+        /// use std::time::Duration;
+        /// use tutti_core_midi::{Destination, Endpoint, HostTime, Output, Timebase};
+        /// use tutti_ump::Ump;
+        /// use tutti_ump::stream::Protocol;
+        ///
+        /// fn later(
+        ///     output: &mut Output,
+        ///     synth: &Endpoint<Destination>,
+        /// ) -> Result<(), tutti_core_midi::Error> {
+        ///     let delay = Timebase::current()?.to_host_time(Duration::from_millis(500));
+        ///     let at = HostTime::new(HostTime::now().get() + delay.get());
+        ///     let note_on = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+        ///     output.send_at(synth, Protocol::Midi2, at, &[note_on])
+        /// }
+        /// ```
         pub fn send_at(
             &mut self,
             destination: &Endpoint<Destination>,
@@ -174,16 +225,37 @@ mod coremidi {
             )
         }
 
-        /// Sends `messages` to `destination` as one event list in `protocol`, each delayed
-        /// until its own timestamp. As for [`send`](Self::send) otherwise.
+        /// Sends `messages` to `destination` as one event list, each at its own timestamp.
         ///
-        /// The timestamps of a list must be in ascending order (`MIDIServices.h`,
-        /// `MIDIEventList`); CoreMIDI's behaviour for a descending one is not
-        /// documented, and this call does not reorder or check.
+        /// The timestamps must be in ascending order (`MIDIServices.h`, `MIDIEventList`). What Core MIDI
+        /// does otherwise is not documented, and the call neither reorders nor checks. It is otherwise as
+        /// [`send`](Self::send).
         ///
         /// # Errors
         ///
         /// As [`send`](Self::send).
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Destination, Endpoint, HostTime, Message, Output};
+        /// use tutti_ump::Ump;
+        /// use tutti_ump::stream::Protocol;
+        ///
+        /// fn two_notes(
+        ///     output: &mut Output,
+        ///     synth: &Endpoint<Destination>,
+        ///     first: HostTime,
+        ///     second: HostTime,
+        /// ) -> Result<(), tutti_core_midi::Error> {
+        ///     let on = |key: u32| Ump::masked([0x4090_0000 | key << 8, 0x8000_0000, 0, 0]);
+        ///     let messages = [
+        ///         Message { timestamp: first, ump: on(60) },
+        ///         Message { timestamp: second, ump: on(64) },
+        ///     ];
+        ///     output.send_messages(synth, Protocol::Midi2, &messages)
+        /// }
+        /// ```
         pub fn send_messages(
             &mut self,
             destination: &Endpoint<Destination>,
@@ -224,22 +296,31 @@ mod coremidi {
     }
 
     impl Endpoint<Destination> {
-        /// Unschedules what was sent to this destination for a future host time
-        /// (`MIDIFlushOutput`: "All pending events scheduled to be sent to this
-        /// destination are unscheduled"), whichever [`Output`] sent it. A message whose
-        /// time has come is not affected.
+        /// Cancels what is still scheduled for this destination (`MIDIFlushOutput`), whichever [`Output`]
+        /// sent it.
         ///
-        /// It sits on the destination because the call takes a destination and no
-        /// port. [`flush_all_output`] does the same for every destination.
+        /// A message whose time has come is not affected. [`flush_all_output`] does the same for every
+        /// destination.
         ///
-        /// On a GitHub-hosted macOS 26 runner, a message sent through an [`Output`] for
-        /// a time 300 ms ahead to a virtual destination of this process still arrived
-        /// after this call: whether Core MIDI holds such a message for scheduling is its
-        /// own, and the header does not say.
+        /// # Platform-specific behavior
+        ///
+        /// On macOS 26 a message sent for 300 ms ahead to a virtual destination of
+        /// the same process still arrived after this call. Whether Core MIDI keeps such a message to
+        /// schedule is its own choice, and the header does not say.
         ///
         /// # Errors
         ///
-        /// [`Error::Os`] when `MIDIFlushOutput` returns a non-zero status.
+        /// Returns [`Error::Os`] when `MIDIFlushOutput` returns a non-zero status.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Destination, Endpoint};
+        ///
+        /// fn stop(synth: &Endpoint<Destination>) -> Result<(), tutti_core_midi::Error> {
+        ///     synth.flush_output()
+        /// }
+        /// ```
         pub fn flush_output(&self) -> Result<(), Error> {
             // SAFETY: a plain call on an endpoint reference; a removed endpoint returns
             // an error status.
@@ -248,13 +329,20 @@ mod coremidi {
         }
     }
 
-    /// Unschedules what was sent to any destination for a future host time
-    /// (`MIDIFlushOutput` with a NULL destination: "If NULL, the operation applies to
-    /// all destinations"). See [`Endpoint::flush_output`] for one destination.
+    /// Cancels what is still scheduled for any destination (`MIDIFlushOutput` with NULL).
+    ///
+    /// See [`Endpoint::flush_output`] for one destination.
     ///
     /// # Errors
     ///
-    /// [`Error::Os`] when `MIDIFlushOutput` returns a non-zero status.
+    /// Returns [`Error::Os`] when `MIDIFlushOutput` returns a non-zero status.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// tutti_core_midi::flush_all_output()?;
+    /// # Ok::<(), tutti_core_midi::Error>(())
+    /// ```
     pub fn flush_all_output() -> Result<(), Error> {
         // SAFETY: a plain call; the null reference is the documented "all destinations".
         let status = unsafe { MIDIFlushOutput(0) };

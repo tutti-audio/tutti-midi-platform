@@ -15,18 +15,30 @@ use coremidi_sys::{
 use tutti_ump::Ump;
 use tutti_ump::stream::Protocol;
 
-/// A CoreMIDI virtual source (`MIDISourceCreateWithProtocol`) that speaks the UMP protocol it was created with.
+/// A source that your program makes, for other apps to read from.
 ///
-/// It carries UMP words end to end, so JR Timestamps and other MIDI-2-only
-/// messages survive to the wire. Owns its endpoint, which is disposed on drop.
+/// Use it to send MIDI to whoever listens. It carries UMP words end to end, so JR Timestamps and
+/// other MIDI 2.0 messages reach them. To be a device that also receives, or that has Function
+/// Blocks, use [`VirtualEndpoint`](crate::VirtualEndpoint).
 ///
-/// Whether and when the source is listed ([`sources`](crate::sources)) is Core MIDI's:
-/// the binding disposes the endpoint (`MIDIEndpointDispose`) on drop, and a lookup by
-/// its id ([`find_source`](crate::find_source)) then fails with `kMIDIObjectNotFound`
-/// (-10842) on macOS 26.6.
+/// # Platform-specific behavior
 ///
-/// `Send` and `Sync` without an `unsafe impl`: the endpoint is an opaque `u32`
-/// handle into CoreMIDI, whose objects are internally synchronised.
+/// Dropping it disposes the endpoint (`MIDIEndpointDispose`). A lookup by its id then fails with
+/// `kMIDIObjectNotFound` (-10842) on macOS 26.6. Whether and when it is listed
+/// ([`sources`](crate::sources)) is Core MIDI's choice.
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_core_midi::{Client, HostTime, VirtualSource};
+/// use tutti_ump::Ump;
+/// use tutti_ump::stream::Protocol;
+///
+/// let client = Client::new("example", |_| {})?;
+/// let source = VirtualSource::new(client, "My sequencer", Protocol::Midi2)?;
+/// source.send_at(HostTime::now(), &Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]))?;
+/// # Ok::<(), tutti_core_midi::Error>(())
+/// ```
 #[derive(Debug)]
 #[must_use = "dropping it removes the virtual source"]
 pub struct VirtualSource {
@@ -35,12 +47,13 @@ pub struct VirtualSource {
 }
 
 impl VirtualSource {
-    /// Creates a virtual source named `name` carrying `protocol` on `client`,
-    /// visible to other apps as a UMP-capable MIDI source.
+    /// Creates a virtual source named `name` that carries `protocol`.
+    ///
+    /// See [`VirtualSource`] for an example.
     ///
     /// # Errors
     ///
-    /// [`Error::Os`] when CoreMIDI refuses the endpoint.
+    /// Returns [`Error::Os`] when Core MIDI refuses the endpoint.
     pub fn new(client: Client, name: &str, protocol: Protocol) -> Result<Self, Error> {
         let protocol = protocol_id(protocol);
         let source_name = CFString::new(name);
@@ -69,31 +82,39 @@ impl VirtualSource {
         })
     }
 
-    /// The endpoint `MIDISourceCreateWithProtocol` made, as the [`Endpoint`] a
-    /// listing or a find gives: its [`id`](Endpoint::id) is the key of
-    /// [`find_source`](crate::find_source). It stays valid until this source is
-    /// dropped; afterwards a read of it returns `None` and a find of its id fails.
+    /// Returns the source as an [`Endpoint`], as a listing gives it.
+    ///
+    /// Its [`id`](Endpoint::id) is what [`find_source`](crate::find_source) takes. It is valid until
+    /// this source is dropped. After that a read of it returns `None` and a lookup of its id fails.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_core_midi::{VirtualSource, find_source};
+    ///
+    /// fn check(source: &VirtualSource) -> Result<(), tutti_core_midi::Error> {
+    ///     let endpoint = source.endpoint();
+    ///     assert_eq!(find_source(endpoint.id())?, endpoint);
+    ///     Ok(())
+    /// }
+    /// ```
     #[must_use]
     pub fn endpoint(&self) -> Endpoint<Source> {
         self.source
     }
 
-    /// Publishes one UMP message to the endpoint's subscribers, stamped `at`.
+    /// Sends one message to those reading the source, stamped `at`.
     ///
-    /// A virtual source puts the time on what it publishes: a timestamp of 0 is
-    /// not "now" for `MIDIReceivedEventList`, and subscribers read it as the time
-    /// 0 (`MIDIServices.h`: "the driver or virtual source is responsible for
-    /// putting proper timestamps in the packets"). For "now" pass
-    /// [`HostTime::now`].
+    /// A virtual source puts the time on what it sends: 0 is not "now" here, and readers take it as
+    /// the time 0 (`MIDIServices.h`: "the driver or virtual source is responsible for putting proper
+    /// timestamps in the packets"). For "now", pass [`HostTime::now`].
     ///
-    /// The message's words are its type's length (`Ump::words`: a JR Timestamp
-    /// is 1 word, a note 1 to 2, SysEx8 4). CoreMIDI copies them, so no lifetime
-    /// escapes this call.
+    /// Core MIDI copies the message's words before the call returns. See [`VirtualSource`] for an
+    /// example.
     ///
     /// # Errors
     ///
-    /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status. A
-    /// message is at most 4 words, so it always fits an event list.
+    /// Returns [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status.
     pub fn send_at(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
         publish(self.source.reference(), self.protocol, at, ump)
     }

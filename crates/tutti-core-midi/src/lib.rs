@@ -1,79 +1,31 @@
-//! Safe bindings to Apple's CoreMIDI and the Mach host clock: MIDI 1.0 and MIDI 2.0 (UMP)
-//! ports, virtual endpoints and the UMP Endpoints CoreMIDI reports.
+//! Safe bindings to Core MIDI, the part of macOS that carries MIDI between programs and devices.
 //!
-//! The crate is empty off macOS, except for the parts that make no OS call. Every `unsafe`
-//! call into CoreMIDI is inside the crate, behind safe handles.
+//! Most programs want
+//! [`tutti-midi-os`](https://github.com/tutti-audio/tutti-midi/tree/main/crates/tutti-midi-os)
+//! instead: one API on Linux, macOS, Windows and the web. Use this crate when you write for macOS
+//! only, or need something that is Core MIDI's own, such as changing a Function Block while your
+//! virtual device is up.
 //!
-//! # Minimum macOS
+//! With it you can list the MIDI devices, send and receive MIDI 1.0 and MIDI 2.0 messages, learn
+//! when a device comes or goes, and publish your program as a device that other apps see.
 //!
-//! macOS 15 is the minimum. The crate links the UMP classes (`MIDIUMPEndpointManager`,
-//! `MIDIUMPMutableEndpoint`) and the notification constants directly, so a binary that
-//! uses it does not start on an older macOS. The build's deployment target is 15.0
-//! (`.cargo/config.toml`).
+//! # Quick start
 //!
-//! # The OS API and its units
-//!
-//! The API is CoreMIDI (`MIDIServices.h`: the `MIDIEventList` calls of macOS 11 and the
-//! `MIDIUMPMutableEndpoint` class) and the Mach host clock. Messages cross the
-//! crate as `tutti_ump` types. CoreMIDI's own forms stay: a `MIDITimeStamp` is `HostTime`, host
-//! ticks that `Timebase` converts to nanoseconds, rounding down both ways; a failure is an
-//! `OSStatus`; an object is named by its `MIDIUniqueID` (`UniqueId`).
-//!
-//! # Threads
-//!
-//! The crate starts no thread and retries nothing: each function makes the CoreMIDI call it
-//! names once and returns the `OSStatus` of a failure. CoreMIDI calls back on threads of its own:
-//! the receive callbacks of an `Input`, a `VirtualDestination` and a `VirtualEndpoint`,
-//! and the notification closure of the `Client`, which runs on the run loop where
-//! `MIDIClientCreate` was first called in the process (`MIDINotifyProc`: the thread of
-//! `Client::new`, unless another library in the process created a client before it).
-//! The same closure receives the four notifications of `MIDIUMPEndpointManager`, delivered on
-//! the thread that posts them (macOS 26.6: the client's own notification thread); see `Client::new`.
-//! `RunLoop::current` names the calling thread's loop, `RunLoop::run` runs it and `RunLoop::stop` ends it.
-//!
-//! `Client`, `Output`, `VirtualSource` and `UmpSender` are `Send` and `Sync`, as are the value
-//! types and the `Error`: a CoreMIDI object is an opaque reference, and CoreMIDI synchronises
-//! its own objects. `Input` and `VirtualDestination` are `Send` and not `Sync`: each owns the
-//! block CoreMIDI calls. `VirtualEndpoint` and `FunctionBlock` hold the `MainThreadMarker`
-//! they were made with, so they are neither.
-//!
-//! Dropping an `Input`, a `VirtualDestination` or a `VirtualEndpoint` waits for a callback
-//! in progress on CoreMIDI's thread, so a drop inside that callback deadlocks. A
-//! `UmpSender::send` waits for a drop of its endpoint in progress, and `RunLoop::run`
-//! waits until its loop is stopped.
-//!
-//! # What is here
-//!
-//! - `Client` is the process's CoreMIDI client. It delivers each `Notification` to a closure.
-//!   The ports and virtual endpoints are made on it.
-//! - `sources` and `destinations` list the endpoints CoreMIDI reports, as `Endpoint`s;
-//!   `find_source` and `find_destination` take one by `UniqueId`.
-//! - `Input` receives UMP from a source; `Output` sends UMP to a destination.
-//!   `Endpoint::flush_output` and `flush_all_output` (`MIDIFlushOutput`) unschedule what
-//!   an `Output` sent for a future host time.
-//! - `VirtualSource` and `VirtualDestination` are endpoints the process makes, with a
-//!   protocol of its choice.
-//! - `VirtualEndpoint` is a UMP Endpoint the process makes, with Function Blocks
-//!   (`FunctionBlock`) and an `UmpSender`.
-//! - `endpoints` lists the UMP Endpoints and Function Blocks CoreMIDI reports, as
-//!   `EndpointInfo` and `tutti-ump`'s `FunctionBlockInfo`.
-//! - `Error` names the CoreMIDI function that failed (`Operation`) and its status.
-//!
-//! # Examples
-//!
-//! Receiving from the first source and sending a Note On to the first destination:
+//! This prints what the first source sends for ten seconds, and sends a note to the first
+//! destination:
 //!
 //! ```no_run
 //! # #[cfg(target_os = "macos")]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use std::{thread, time::Duration};
 //! use tutti_core_midi::{Client, Input, Output, destinations, sources};
 //! use tutti_ump::Ump;
 //! use tutti_ump::stream::Protocol;
 //!
 //! let client = Client::new("example", |notification| println!("{notification:?}"))?;
 //!
-//! let sources = sources();
-//! let _input = match sources.first() {
+//! // A source is something you read from. The input stops when it is dropped.
+//! let _input = match sources().first() {
 //!     Some(source) => Some(Input::connect(
 //!         client,
 //!         "in",
@@ -85,17 +37,73 @@
 //!     None => None,
 //! };
 //!
+//! // A destination is something you send to.
 //! if let Some(destination) = destinations().first() {
 //!     let mut output = Output::new(client, "out")?;
+//!     // A MIDI 2.0 Note On for middle C.
 //!     let note_on = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
 //!     output.send(destination, Protocol::Midi2, &[note_on])?;
 //! }
+//! thread::sleep(Duration::from_secs(10));
 //! # Ok(())
 //! # }
 //! # #[cfg(not(target_os = "macos"))]
 //! # fn main() {}
 //! ```
 //!
+//! # The words Core MIDI uses
+//!
+//! A *source* sends MIDI to your program and a *destination* receives from it. A *virtual* one is
+//! made by a program instead of a device.
+//!
+//! Messages are *UMP* (Universal MIDI Packets), the format of MIDI 2.0, which also carries
+//! MIDI 1.0. A *UMP Endpoint* is a MIDI 2.0 device as a whole, and a *Function Block* is one part
+//! of it, such as a keyboard.
+//!
+//! # Which item do you need?
+//!
+//! **To begin**, make the process's `Client`. There is one per process, and it delivers each
+//! `Notification`.
+//!
+//! **To find a device**, call `sources` or `destinations`. `find_source` and
+//! `find_destination` take one by its `UniqueId`.
+//!
+//! **To receive**, connect an `Input` to a source. **To send**, use an `Output`.
+//!
+//! **To be a device yourself**, make a `VirtualSource`, a `VirtualDestination`, or a whole UMP
+//! Endpoint with `VirtualEndpoint`.
+//!
+//! **To read what MIDI 2.0 devices say of themselves**, call `endpoints`.
+//!
+//! **To time messages**, use `HostTime`, Core MIDI's clock, and `Timebase` to turn it into
+//! nanoseconds.
+//!
+//! A failure is an `Error`, which names the Core MIDI function and its status.
+//!
+//! # Threads
+//!
+//! The crate starts no thread and retries nothing. Core MIDI calls your closures on threads of
+//! its own.
+//!
+//! Input callbacks run on Core MIDI's delivery thread. The notification closure of the `Client`
+//! runs on a `RunLoop`, so a thread has to run that loop: see `Client::new`.
+//!
+//! | Types | May be |
+//! |---|---|
+//! | `Client`, `Output`, `VirtualSource`, `UmpSender`, values and `Error` | moved and shared |
+//! | `Input`, `VirtualDestination` | moved, not shared |
+//! | `VirtualEndpoint`, `FunctionBlock` | neither: they stay on the main thread |
+//!
+//! Dropping an `Input`, a `VirtualDestination` or a `VirtualEndpoint` waits for a callback in
+//! progress. So dropping one inside its own callback deadlocks.
+//!
+//! # Platform support
+//!
+//! macOS 15 or later. A program that uses the crate does not start on an older macOS, because the
+//! crate links the UMP classes and notification constants directly. The build's deployment target
+//! is 15.0.
+//!
+//! The crate is empty on other systems. It needs native 64-bit atomics.
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]

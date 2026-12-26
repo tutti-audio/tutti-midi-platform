@@ -383,36 +383,75 @@ mod coremidi {
     use tutti_ump::{Group, Ump};
     use tutti_units::Losses;
 
-    /// A CoreMIDI virtual UMP Endpoint (`MIDIUMPMutableEndpoint`).
+    /// A MIDI 2.0 device that your program makes: a UMP Endpoint with Function Blocks
+    /// (`MIDIUMPMutableEndpoint`).
     ///
-    /// The type is the OS's object and its steps are the OS's, each one CoreMIDI call
-    /// made once, returning that call's error:
+    /// Other apps see one device, with a source they read from and a destination they write to. For a
+    /// plain port without blocks, use [`VirtualSource`](crate::VirtualSource) or
+    /// [`VirtualDestination`](crate::VirtualDestination).
     ///
-    /// 1. [`build`](VirtualEndpointBuilder::build) makes the endpoint, disabled
-    ///    (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`);
-    /// 2. [`register_function_blocks`](Self::register_function_blocks) registers its
-    ///    Function Blocks (`registerFunctionBlocks:markAsStatic:error:`), which
-    ///    CoreMIDI accepts only while the endpoint is disabled;
-    /// 3. [`set_enabled`](Self::set_enabled) publishes it to other apps
-    ///    (`setEnabled:error:`); [`set_name`](Self::set_name) renames it.
+    /// Bringing one up takes three steps, each one Core MIDI call that returns its own error:
     ///
-    /// A caller that wants all three composes them, and retries a refusal with
-    /// `kMIDINotPermitted` (-10844), which CoreMIDI has been seen to give while
-    /// other processes create endpoints and to accept a few milliseconds later; no
-    /// step here tries again.
+    /// 1. [`build`](VirtualEndpointBuilder::build) makes the endpoint, disabled.
+    /// 2. [`register_function_blocks`](Self::register_function_blocks) adds its parts, which Core MIDI
+    ///    accepts only while it is disabled.
+    /// 3. [`set_enabled`](Self::set_enabled) shows it to other apps.
     ///
-    /// Once enabled, other apps see one UMP Endpoint with its blocks, a source they
-    /// read from and a destination they write to. Its [`sender`](Self::sender)
-    /// publishes on the source, and `on_ump` receives what is written to the
-    /// destination, as [`VirtualDestination`](crate::VirtualDestination)'s callback does (the
-    /// same receive block and drop order). Dropping it disables the
-    /// endpoint and then releases it. When the endpoint leaves Core MIDI's UMP listing
-    /// ([`endpoints`](crate::endpoints)) is the OS's; the binding promises only that a later
-    /// call on its handles ([`UmpSender`], [`FunctionBlock`]) returns
-    /// [`Error::EndpointGone`].
+    /// # Examples
     ///
-    /// Every call is a main-thread call, as Apple documents the class: the type holds
-    /// the [`MainThreadMarker`] given to [`builder`](Self::builder) and stays on that thread:
+    /// ```no_run
+    /// use tutti_core_midi::{Client, RunLoop, VirtualEndpoint};
+    /// use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
+    /// use tutti_midi1::sysex::ManufacturerId;
+    /// use tutti_midi1::{U7, U14};
+    /// use tutti_rt_main_thread::MainThreadMarker;
+    /// use tutti_ump::Group;
+    /// use tutti_ump::function_block::{Block, Direction, FunctionBlockInfo, GroupRange, Number};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let main = MainThreadMarker::new().ok_or("not on the main thread")?;
+    /// let client = Client::new("example", |_| {})?;
+    /// // Who the device is. 0x7D is the manufacturer id for non-commercial use.
+    /// let device = IdentityReply {
+    ///     manufacturer: ManufacturerId::new([0x7D, 0, 0]).ok_or("no id")?,
+    ///     family_code: U14::new(1).ok_or("no family")?,
+    ///     family_member_code: U14::new(1).ok_or("no model")?,
+    ///     software_revision_level: SoftwareRevisionLevel::from([U7::new(0).ok_or("no byte")?; 4]),
+    /// };
+    ///
+    /// let endpoint = VirtualEndpoint::builder(main, client, "Tutti Piano", &device)
+    ///     .build(|message| println!("{:?}", message.ump))?;
+    ///
+    /// // One part, in and out, on the first Group. Core MIDI numbers parts from 0.
+    /// let block = Block::new(Direction::Bidirectional, GroupRange::single(Group::MIN));
+    /// let number = Number::new(0).ok_or("no number")?;
+    /// let _blocks = endpoint.register_function_blocks(&[FunctionBlockInfo::from((number, &block))], false)?;
+    ///
+    /// endpoint.set_enabled(true)?;
+    /// RunLoop::current().run();
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Platform-specific behavior
+    ///
+    /// Core MIDI has been seen to refuse a step with `kMIDINotPermitted` (-10844) while other
+    /// processes create endpoints, and to accept it a few milliseconds later. No step here tries
+    /// again, so retry it yourself ([`Error::is_not_permitted`]).
+    ///
+    /// # Dropping
+    ///
+    /// Dropping it disables the endpoint and releases it. A later call on its [`UmpSender`] or
+    /// [`FunctionBlock`]s returns [`Error::EndpointGone`]. When it leaves the listing
+    /// ([`endpoints`](crate::endpoints)) is up to the system.
+    ///
+    /// Its callback and the drop order are those of [`VirtualDestination`](crate::VirtualDestination),
+    /// so do not drop it inside its callback.
+    ///
+    /// # Threads
+    ///
+    /// Apple documents the class as main-thread only, so it holds the [`MainThreadMarker`] given to
+    /// [`builder`](Self::builder) and stays on that thread:
     ///
     /// ```compile_fail,E0277
     /// fn send<T: Send>() {}
@@ -439,25 +478,20 @@ mod coremidi {
         }
     }
 
-    /// What may leave the main thread of an [`VirtualEndpoint`]: a send on its source and
-    /// its callback's counters.
+    /// A handle that sends on a [`VirtualEndpoint`]'s source from any thread.
+    ///
+    /// Make one with [`VirtualEndpoint::sender`]. It is `Clone`, `Send` and `Sync`:
     ///
     /// ```
     /// fn crosses_threads<T: Clone + Send + Sync>() {}
     /// crosses_threads::<tutti_core_midi::UmpSender>();
     /// ```
     ///
-    /// `Clone`, `Send` and `Sync` without an `unsafe impl`: the source is an opaque
-    /// `u32` handle into CoreMIDI, whose objects are internally synchronised, and the
-    /// rest is locks and atomics. A send holds a read lock on whether the endpoint is
-    /// live and another on its source for the whole call. Dropping the endpoint takes the
-    /// write lock on liveness before it disposes anything, so no send is in flight when
-    /// the endpoint goes and none that follows reaches CoreMIDI: it is
-    /// [`Error::EndpointGone`]. The source is the one CoreMIDI reports when the endpoint
-    /// was last enabled, and [`set_enabled`](VirtualEndpoint::set_enabled) `(false)` takes
-    /// it away, so a send while the endpoint is hidden is [`Error::EndpointDisabled`] and
-    /// never reaches a source CoreMIDI may have invalidated. A send blocks for a drop or
-    /// a disable only while it runs, and a sender is not used on the audio thread.
+    /// It follows the endpoint: a send fails while the endpoint is disabled or after it is dropped,
+    /// and nothing reaches Core MIDI then.
+    ///
+    /// A send takes two read locks, and waits for a drop or a disable in progress. So do not use it on
+    /// an audio thread.
     #[derive(Clone, Debug)]
     pub struct UmpSender {
         source: Arc<RwLock<Option<MIDIEndpointRef>>>,
@@ -467,17 +501,31 @@ mod coremidi {
     }
 
     impl UmpSender {
-        /// Publishes one UMP message to the endpoint's subscribers, stamped `at`, in
-        /// the protocol the endpoint was created with. As for
-        /// [`VirtualSource::send_at`](crate::VirtualSource::send_at), a stamp of 0 is not
-        /// "now": pass [`HostTime::now`].
+        /// Sends one message to those reading the endpoint, stamped `at`, in the endpoint's protocol.
+        ///
+        /// As for [`VirtualSource::send_at`](crate::VirtualSource::send_at), 0 is not "now": pass
+        /// [`HostTime::now`].
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped, [`Error::EndpointDisabled`]
-        /// while it is disabled (before its first enable, and after
-        /// [`set_enabled`](VirtualEndpoint::set_enabled) `(false)` until the next enable), and
-        /// [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status.
+        /// Returns [`Error::EndpointGone`] once the endpoint is dropped, [`Error::EndpointDisabled`] while
+        /// it is disabled, and [`Error::Os`] when `MIDIReceivedEventList` returns a non-zero status.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, HostTime, UmpSender};
+        /// use tutti_ump::Ump;
+        ///
+        /// fn play(sender: &UmpSender) -> Result<(), Error> {
+        ///     let note_on = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+        ///     match sender.send_at(HostTime::now(), &note_on) {
+        ///         // Hidden for now: nobody can be reading.
+        ///         Err(Error::EndpointDisabled) => Ok(()),
+        ///         other => other,
+        ///     }
+        /// }
+        /// ```
         pub fn send_at(&self, at: HostTime, ump: &Ump) -> Result<(), Error> {
             let live = self.live.read();
             if !*live {
@@ -488,15 +536,29 @@ mod coremidi {
             publish(source, self.protocol, at, ump)
         }
 
-        /// The events lost: each packet that ended inside a message, whose tail was
-        /// dropped, counts one [`lost`](Losses::lost).
+        /// Returns how much of what was sent to the endpoint has been lost.
+        ///
+        /// Each packet that ended inside a message counts one [`lost`](Losses::lost). After a panic in the
+        /// callback, so does the message it panicked on and each one after it.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::UmpSender;
+        ///
+        /// fn check(sender: &UmpSender) {
+        ///     if sender.has_panicked() || sender.losses().total() > 0 {
+        ///         println!("lost: {:?}", sender.losses());
+        ///     }
+        /// }
+        /// ```
         #[must_use]
         pub fn losses(&self) -> Losses {
             self.counts.losses()
         }
 
-        /// Whether the callback panicked. The panic was contained, and the callback
-        /// is not called again.
+        /// Returns `true` if the endpoint's callback panicked. It is not called again. See
+        /// [`losses`](Self::losses) for an example.
         #[must_use]
         pub fn has_panicked(&self) -> bool {
             self.counts.has_panicked()
@@ -509,9 +571,9 @@ mod coremidi {
         autoreleasepool(|_| catch(f)).flatten()
     }
 
-    /// The options of a [`VirtualEndpoint`], made by [`VirtualEndpoint::builder`]: its
-    /// protocol (MIDI 2.0 unless [`protocol`](Self::protocol) says otherwise) and its
-    /// Product Instance Id (none unless [`product_instance_id`](Self::product_instance_id) gives one).
+    /// The options of a [`VirtualEndpoint`], made by [`VirtualEndpoint::builder`].
+    ///
+    /// The protocol is MIDI 2.0 and there is no Product Instance Id, unless you set them.
     #[derive(Debug)]
     #[must_use = "a builder does nothing until it is created"]
     pub struct VirtualEndpointBuilder<'a> {
@@ -524,24 +586,52 @@ mod coremidi {
     }
 
     impl<'a> VirtualEndpointBuilder<'a> {
-        /// The protocol the endpoint carries.
+        /// Sets the protocol the endpoint carries. The default is MIDI 2.0.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, VirtualEndpoint, VirtualEndpointBuilder};
+        /// use tutti_ump::stream::Protocol;
+        ///
+        /// fn midi1(builder: VirtualEndpointBuilder<'_>) -> Result<VirtualEndpoint, Error> {
+        ///     builder.protocol(Protocol::Midi1).build(|_| {})
+        /// }
+        /// ```
         pub fn protocol(mut self, protocol: Protocol) -> Self {
             self.protocol = protocol;
             self
         }
 
-        /// The endpoint's Product Instance Id (M2-104 §7.1.5).
+        /// Sets the endpoint's Product Instance Id (M2-104 §7.1.5), which tells apart two units of one
+        /// product.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, VirtualEndpoint, VirtualEndpointBuilder};
+        /// use tutti_ump::stream::ProductInstanceId;
+        ///
+        /// fn serial<'a>(
+        ///     builder: VirtualEndpointBuilder<'a>,
+        ///     id: &'a ProductInstanceId,
+        /// ) -> Result<VirtualEndpoint, Error> {
+        ///     builder.product_instance_id(id).build(|_| {})
+        /// }
+        /// ```
         pub fn product_instance_id(mut self, instance: &'a ProductInstanceId) -> Self {
             self.instance = Some(instance);
             self
         }
 
-        /// Creates the endpoint. It starts disabled and has no Function Blocks. `on_ump`
-        /// gets each message sent to it, on CoreMIDI's delivery thread.
+        /// Creates the endpoint, disabled and with no Function Blocks, calling `on_ump` with each message
+        /// sent to it, on Core MIDI's delivery thread.
+        ///
+        /// See [`VirtualEndpoint`] for an example.
         ///
         /// # Errors
         ///
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
         /// [`Error::NoObject`] when it refuses to make the endpoint.
         pub fn build<F>(self, on_ump: F) -> Result<VirtualEndpoint, Error>
         where
@@ -574,16 +664,14 @@ mod coremidi {
     }
 
     impl VirtualEndpoint {
-        /// A builder for the endpoint `name` on `client`, identified as `device` (the Device
-        /// Identity, M2-104 §7.1.3). `main` proves the caller is on the main thread. Its
-        /// [`build`](VirtualEndpointBuilder::build) makes the endpoint
-        /// (`initWithName:deviceInfo:productInstanceID:MIDIProtocol:destinationCallback:`).
+        /// Returns a builder for an endpoint named `name` and identified as `device` (the Device Identity,
+        /// M2-104 §7.1.3).
         ///
-        /// `client` proves the process has a CoreMIDI client, so it has connected to the
-        /// MIDI server. The endpoint API takes no client, and with no connection and the
-        /// server gone, CoreMIDI raises an exception that the crate's exception catch
-        /// cannot catch: the process aborts. The proof does not cover a server that dies
-        /// after the client was made.
+        /// `main` proves you are on the main thread. `client` proves the process is connected to the MIDI
+        /// server: with no connection and the server gone, Core MIDI raises an exception that cannot be
+        /// caught, and the process aborts. It does not prove the server is still there.
+        ///
+        /// See [`VirtualEndpoint`] for an example.
         pub fn builder<'a>(
             main: MainThreadMarker,
             client: Client,
@@ -600,42 +688,37 @@ mod coremidi {
             }
         }
 
-        /// Registers `blocks` as the endpoint's Function Blocks
-        /// (`registerFunctionBlocks:markAsStatic:error:`) and returns a handle to each,
-        /// in the order given. With `is_static` the blocks cannot change afterwards, and
-        /// the OS refuses a disabled block; without it a block's
-        /// [`reconfigure`](FunctionBlock::reconfigure),
-        /// [`set_enabled`](FunctionBlock::set_enabled) and
-        /// [`set_name`](FunctionBlock::set_name) change it while the endpoint is up.
-        /// Other apps see the endpoint's blocks as the Function Block Info the spec
-        /// defines (M2-104 §7.1.8).
+        /// Gives the endpoint its Function Blocks and returns a handle to each, in the order given.
         ///
-        /// CoreMIDI accepts the registration only while the endpoint is disabled, and
-        /// numbers the blocks itself, in registration order. `blocks` are given in
-        /// number order with their numbers running from 0 without a gap, and each
-        /// handle's [`number`](FunctionBlock::number) is the number CoreMIDI gave the
-        /// block object passed to it: that is the number other apps read. On macOS 26.6
-        /// (25G70) the call returned `YES`, the endpoint's `mutableFunctionBlocks` contained the
-        /// very objects passed (the same pointers), and each read its `functionBlockID`
-        /// after the call, so the handles are those objects and nothing is matched by name
-        /// or order.
+        /// Core MIDI accepts this only while the endpoint is disabled, and numbers the blocks itself. So
+        /// give them in number order, numbered from 0 without a gap. Each handle's
+        /// [`number`](FunctionBlock::number) is the number Core MIDI gave, which other apps read.
         ///
-        /// On macOS 15.8.2 the registration has been seen to report failure without an
-        /// error after registering the blocks (`NO` and no `NSError`); that is accepted
-        /// when the endpoint holds as many blocks as were registered. macOS 26.6 was not seen
-        /// to do it, and whether 15 keeps the passed objects on that path is what the macOS
-        /// 15 leg of CI runs.
+        /// With `is_static`, the blocks cannot change afterwards, and a disabled block is refused.
+        /// Without it, a block can be changed while the endpoint is up, through its
+        /// [`FunctionBlock`]. Other apps see the blocks as the Function Block Info of M2-104 §7.1.8.
+        ///
+        /// See [`VirtualEndpoint`] for an example.
         ///
         /// # Errors
         ///
-        /// [`Error::Block`] for a block CoreMIDI cannot carry (checked before any
-        /// CoreMIDI call, so it is the same on every macOS), [`Error::Exception`] when
-        /// CoreMIDI raises an Objective-C exception, [`Error::Objc`] when it refuses
-        /// the registration (with the `NSError` code `kMIDINotPermitted`, -10844, in the
-        /// refusal it gives while other processes create endpoints),
-        /// [`Error::NoObject`] when it refuses to make a block or the registration
-        /// reports failure without an error, and [`Error::BlockNumber`] for a number the
-        /// spec cannot hold.
+        /// Returns [`Error::Block`] for a block Core MIDI cannot carry, checked before any Core MIDI call.
+        /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
+        /// [`Error::Objc`] when it refuses the registration (`kMIDINotPermitted`, -10844, while other
+        /// processes create endpoints). Returns [`Error::NoObject`] when it refuses to make a block or
+        /// reports failure without an error, and [`Error::BlockNumber`] for a number the spec cannot hold.
+        ///
+        /// # Platform-specific behavior
+        ///
+        /// On macOS 26.6 (25G70) the call returned `YES`, the endpoint's `mutableFunctionBlocks` were the
+        /// very objects passed, and each read its `functionBlockID` afterwards. So each handle is the
+        /// object passed, matched by neither name nor order.
+        ///
+        /// On macOS 15.8.2 the registration has been seen to report failure with no `NSError` after
+        /// registering the blocks. That is accepted when the endpoint has as many blocks as were
+        /// registered.
+        // Whether macOS 15 keeps the passed objects when the registration reports failure with no
+        // `NSError` is what the macOS 15 leg of CI runs.
         pub fn register_function_blocks(
             &self,
             blocks: &[FunctionBlockInfo],
@@ -655,7 +738,7 @@ mod coremidi {
                 function_blocks
                     .into_iter()
                     .map(|block| {
-                        // SAFETY: a plain getter on a live block.
+                        // SAFETY: `block` is the reference made above, on the main thread.
                         let id = unsafe { block.functionBlockID() };
                         Ok((Number::new(id).ok_or(Error::BlockNumber(id))?, block))
                     })
@@ -672,31 +755,49 @@ mod coremidi {
                 .collect())
         }
 
-        /// Enables or disables the endpoint (`setEnabled:error:`): an enabled endpoint is
-        /// visible to other apps (it is in the system-wide UMP endpoint cache); a
-        /// disabled one is not. Function Blocks are registered while it is disabled.
+        /// Shows the endpoint to other apps, or hides it (`setEnabled:error:`).
         ///
-        /// Enabling reads the endpoint's source (`MIDISource`) for its
-        /// [`sender`](Self::sender)s, and disabling takes it from them: the header does not
-        /// say the source survives a disable, so a sender never keeps one across it. The
-        /// call waits for the sends in flight. After `set_enabled(false)` then
-        /// `set_enabled(true)` the source's unique id is the same on macOS 26.6, which the
-        /// binding does not check. A failed call leaves the senders as they were.
+        /// Function Blocks are registered while it is hidden. While it is hidden, its
+        /// [`sender`](Self::sender)s return [`Error::EndpointDisabled`].
+        ///
+        /// The call waits for sends in progress, and a failed call leaves the senders as they were. On
+        /// macOS 26.6 the source keeps its unique id when the endpoint is hidden and shown again, which
+        /// this crate does not check.
         ///
         /// # Errors
         ///
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-        /// [`Error::Objc`] when it refuses (`kMIDINotPermitted`, -10844, in the refusal
-        /// it gives while other processes create endpoints).
+        /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
+        /// [`Error::Objc`] when it refuses (`kMIDINotPermitted`, -10844, while other processes create
+        /// endpoints).
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, VirtualEndpoint};
+        ///
+        /// fn publish(endpoint: &VirtualEndpoint) -> Result<(), Error> {
+        ///     for _ in 0..10 {
+        ///         match endpoint.set_enabled(true) {
+        ///             // Refused while other programs create endpoints: try again.
+        ///             Err(error) if error.is_not_permitted() => {
+        ///                 std::thread::sleep(std::time::Duration::from_millis(5));
+        ///             }
+        ///             other => return other,
+        ///         }
+        ///     }
+        ///     endpoint.set_enabled(true)
+        /// }
+        /// ```
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
             let endpoint = &*self.endpoint;
             // Kept across the call, so no send is in flight while the source changes.
             let mut source = self.source.write();
             catch_in_pool(|| {
-                // SAFETY: a plain message to the live endpoint.
+                // SAFETY: `self` owns a reference to the endpoint, and its `MainThreadMarker` keeps it
+                // on the main thread, where Apple documents the class is to be used.
                 unsafe { endpoint.setEnabled_error(enabled) }
                     .map_err(|e| objc_error(Operation::MIDIUMPMutableEndpointSetEnabled, &e))?;
-                // SAFETY: a plain getter on the live endpoint.
+                // SAFETY: as above.
                 *source = enabled.then(|| unsafe { endpoint.MIDISource() });
                 Ok(())
             })
@@ -706,24 +807,51 @@ mod coremidi {
         ///
         /// # Errors
         ///
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
+        /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
         /// [`Error::Objc`] when it refuses.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, VirtualEndpoint};
+        ///
+        /// fn rename(endpoint: &VirtualEndpoint) -> Result<(), Error> {
+        ///     endpoint.set_name("Tutti Organ")
+        /// }
+        /// ```
         pub fn set_name(&self, name: &str) -> Result<(), Error> {
             let endpoint = &*self.endpoint;
             catch_in_pool(|| {
-                // SAFETY: a plain message to the live endpoint.
+                // SAFETY: `self` owns a reference to the endpoint, and its `MainThreadMarker` keeps it
+                // on the main thread, where Apple documents the class is to be used.
                 unsafe { endpoint.setName_error(&NSString::from_str(name)) }
                     .map_err(|e| objc_error(Operation::MIDIUMPMutableEndpointSetName, &e))
             })
         }
 
-        /// A handle that sends on the endpoint's source from any thread. It publishes on the
-        /// source the endpoint had when [`set_enabled`](Self::set_enabled) last enabled it,
-        /// and while the endpoint is disabled (before the first enable, and after a disable)
-        /// its send is [`Error::EndpointDisabled`]: the handle may be taken at any time and
-        /// follows the endpoint. `MIDIUMPMutableEndpoint.h` does not say the source survives
-        /// a disable; on macOS 26.6 it keeps its reference and unique id when the endpoint is
-        /// hidden and shown again.
+        /// Returns a handle that sends on the endpoint's source from any thread.
+        ///
+        /// You may take it at any time: it follows the endpoint as it is enabled and disabled. It sends
+        /// on the source the endpoint had when last enabled.
+        ///
+        /// `MIDIUMPMutableEndpoint.h` does not say the source survives a disable. On macOS 26.6 it keeps
+        /// its reference and unique id.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use std::thread;
+        /// use tutti_core_midi::{HostTime, VirtualEndpoint};
+        /// use tutti_ump::Ump;
+        ///
+        /// fn play_elsewhere(endpoint: &VirtualEndpoint) {
+        ///     let sender = endpoint.sender();
+        ///     thread::spawn(move || {
+        ///         let note_on = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+        ///         sender.send_at(HostTime::now(), &note_on)
+        ///     });
+        /// }
+        /// ```
         pub fn sender(&self) -> UmpSender {
             UmpSender {
                 source: Arc::clone(&self.source),
@@ -733,47 +861,51 @@ mod coremidi {
             }
         }
 
-        /// The endpoint's source (`MIDIUMPMutableEndpoint`'s `MIDISource`), as the
-        /// [`Endpoint`] a listing gives: its [`id`](Endpoint::id) is the source's
-        /// `kMIDIPropertyUniqueID`, the key of [`find_source`](crate::find_source), read
-        /// from the endpoint's own reference and not from a listing. It is the source
-        /// [`sender`](Self::sender) publishes on.
+        /// Returns the endpoint's source as an [`Endpoint`], as a listing gives it.
         ///
-        /// It is the one CoreMIDI reports now: take it once the endpoint is enabled. It
-        /// stays valid until this endpoint is dropped; afterwards a read of it returns
-        /// `None` and a find of its id fails.
+        /// It is the source [`sender`](Self::sender) sends on, and its [`id`](Endpoint::id) is what
+        /// [`find_source`](crate::find_source) takes. It is the one Core MIDI reports now, so ask once the
+        /// endpoint is enabled. It is valid until this endpoint is dropped.
         ///
         /// # Errors
         ///
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-        /// [`Error::NoObject`] when the endpoint has no source or the source has no
-        /// unique id.
+        /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
+        /// [`Error::NoObject`] when there is no source or it has no unique id.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, VirtualEndpoint};
+        ///
+        /// fn ids(endpoint: &VirtualEndpoint) -> Result<(), Error> {
+        ///     println!("read from {}", endpoint.source()?.id());
+        ///     println!("write to {}", endpoint.destination()?.id());
+        ///     Ok(())
+        /// }
+        /// ```
         pub fn source(&self) -> Result<Endpoint<Source>, Error> {
             let endpoint = &*self.endpoint;
-            // SAFETY: a plain getter on the live endpoint.
+            // SAFETY: `self` owns a reference to the endpoint, and its `MainThreadMarker` keeps it
+            // on the main thread, where Apple documents the class is to be used.
             let source = catch_in_pool(|| Ok(unsafe { endpoint.MIDISource() }))?;
             Endpoint::from_reference(source)
                 .ok_or(Error::NoObject(Operation::MIDIUMPMutableEndpointMIDISource))
         }
 
-        /// The endpoint's destination (`MIDIUMPMutableEndpoint`'s `MIDIDestination`), as
-        /// the [`Endpoint`] a listing gives: its [`id`](Endpoint::id) is the destination's
-        /// `kMIDIPropertyUniqueID`, the key of
-        /// [`find_destination`](crate::find_destination). What other apps write to the
-        /// endpoint arrives from it at the callback given to
-        /// [`build`](VirtualEndpointBuilder::build).
+        /// Returns the endpoint's destination as an [`Endpoint`], as a listing gives it.
         ///
-        /// It is the one CoreMIDI reports now: take it once the endpoint is enabled. It
-        /// stays valid until this endpoint is dropped.
+        /// What other apps write to it arrives at the callback given to
+        /// [`build`](VirtualEndpointBuilder::build). It is the one Core MIDI reports now, so ask once the
+        /// endpoint is enabled. See [`source`](Self::source) for an example.
         ///
         /// # Errors
         ///
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-        /// [`Error::NoObject`] when the endpoint has no destination or the destination
-        /// has no unique id.
+        /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
+        /// [`Error::NoObject`] when there is no destination or it has no unique id.
         pub fn destination(&self) -> Result<Endpoint<Destination>, Error> {
             let endpoint = &*self.endpoint;
-            // SAFETY: a plain getter on the live endpoint.
+            // SAFETY: `self` owns a reference to the endpoint, and its `MainThreadMarker` keeps it
+            // on the main thread, where Apple documents the class is to be used.
             let destination = catch_in_pool(|| Ok(unsafe { endpoint.MIDIDestination() }))?;
             Endpoint::from_reference(destination).ok_or(Error::NoObject(
                 Operation::MIDIUMPMutableEndpointMIDIDestination,
@@ -781,17 +913,15 @@ mod coremidi {
         }
     }
 
-    /// A Function Block registered on a [`VirtualEndpoint`]
-    /// (`MIDIUMPMutableFunctionBlock`), by which the block is changed while the
-    /// endpoint is up. Each step is one CoreMIDI call and returns its error. A block
-    /// of a static registration cannot be changed, and the OS says so in the error.
+    /// A Function Block of a [`VirtualEndpoint`], through which you change it while the endpoint is
+    /// up.
     ///
-    /// A call after the endpoint is dropped is [`Error::EndpointGone`]: the block is no
-    /// longer the endpoint's, and `MIDIUMPMutableFunctionBlock.h` says a change of a
-    /// registered block is propagated to the system-wide cache. [`number`](Self::number)
-    /// still reads.
+    /// You get one from [`register_function_blocks`](VirtualEndpoint::register_function_blocks).
+    /// A block of a static registration cannot be changed, and the system says so in the error. Once
+    /// the endpoint is dropped, every change returns [`Error::EndpointGone`], though
+    /// [`number`](Self::number) still reads.
     ///
-    /// It stays on the main thread of the endpoint, as the class is documented to:
+    /// It stays on the endpoint's main thread:
     ///
     /// ```compile_fail,E0277
     /// fn send<T: Send>() {}
@@ -826,90 +956,117 @@ mod coremidi {
             catch_in_pool(f)
         }
 
-        /// The number CoreMIDI gave the block, which other apps read as its Function
-        /// Block number.
+        /// Returns the number Core MIDI gave the block, which other apps read.
         #[must_use]
         pub fn number(&self) -> Number {
             self.number
         }
 
-        /// Enables or disables the block (`setEnabled:error:`): the Active flag of its
-        /// Function Block Info (M2-104 §7.1.8). [`info`](Self::info) reads it back; the
-        /// system listing does not show it on macOS 26.6, see
-        /// [`reconfigure`](Self::reconfigure).
+        /// Marks the block active or not (`setEnabled:error:`), the Active flag of M2-104 §7.1.8.
+        ///
+        /// [`info`](Self::info) reads it back. On macOS 26.6 the system listing does not show the change:
+        /// see [`reconfigure`](Self::reconfigure).
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped,
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-        /// [`Error::Objc`] when it refuses (a block of a static registration).
+        /// Returns [`Error::EndpointGone`] once the endpoint is dropped, [`Error::Exception`] when Core
+        /// MIDI raises an Objective-C exception, and [`Error::Objc`] when it refuses, as for a block of a
+        /// static registration.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, FunctionBlock};
+        ///
+        /// fn unplug_part(block: &FunctionBlock) -> Result<(), Error> {
+        ///     block.set_enabled(false)?;
+        ///     assert!(!block.info()?.info.active);
+        ///     Ok(())
+        /// }
+        /// ```
         pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
             self.call(|| {
-                // SAFETY: a plain message to the live block.
+                // SAFETY: `self` owns a reference to the block, and its `MainThreadMarker` keeps it on
+                // the main thread.
                 unsafe { self.block.setEnabled_error(enabled) }
                     .map_err(|e| objc_error(Operation::MIDIUMPMutableFunctionBlockSetEnabled, &e))
             })
         }
 
-        /// The block as this process holds it: the values of the
-        /// `MIDIUMPMutableFunctionBlock` itself (`name`, `isEnabled`, `direction`,
-        /// `firstGroup`, `totalGroupsSpanned`, `MIDI1Info`, `UIHint`,
-        /// `maxSysEx8Streams`), which a successful
-        /// [`reconfigure`](Self::reconfigure), [`set_name`](Self::set_name) or
-        /// [`set_enabled`](Self::set_enabled) has changed. It is not CoreMIDI's listing
-        /// ([`endpoints`](crate::endpoints)): on macOS 26.6 the listing keeps the values
-        /// the block was registered with, see [`reconfigure`](Self::reconfigure).
+        /// Returns the block as this process holds it, changes included.
+        ///
+        /// It reads the `MIDIUMPMutableFunctionBlock` itself, not Core MIDI's listing
+        /// ([`endpoints`](crate::endpoints)), which on macOS 26.6 keeps the values the block was
+        /// registered with. See [`set_enabled`](Self::set_enabled) for an example.
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped,
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-        /// [`Error::OsValue`] for a number the block reports that the spec's field cannot
-        /// hold.
+        /// Returns [`Error::EndpointGone`] once the endpoint is dropped, [`Error::Exception`] when Core
+        /// MIDI raises an Objective-C exception, and [`Error::OsValue`] for a number the spec's field
+        /// cannot hold.
         pub fn info(&self) -> Result<FunctionBlockInfo, Error> {
             self.call(|| crate::endpoint_info::block_info(&self.block))
         }
 
         /// Renames the block (`setName:error:`).
         ///
-        /// On macOS 26.6 Core MIDI refuses a rename (`kMIDINotPermitted`) permanently on
-        /// about 2% of endpoints; this returns that error and does not retry.
+        /// On macOS 26.6 Core MIDI refuses a rename (`kMIDINotPermitted`) for good on about 2% of
+        /// endpoints. This returns that error and does not retry.
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped,
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-        /// [`Error::Objc`] when it refuses.
+        /// Returns [`Error::EndpointGone`] once the endpoint is dropped, [`Error::Exception`] when Core
+        /// MIDI raises an Objective-C exception, and [`Error::Objc`] when it refuses.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, FunctionBlock};
+        ///
+        /// fn label(block: &FunctionBlock) -> Result<(), Error> {
+        ///     block.set_name("Drum pads")
+        /// }
+        /// ```
         pub fn set_name(&self, name: &str) -> Result<(), Error> {
             self.call(|| {
-                // SAFETY: a plain message to the live block.
+                // SAFETY: `self` owns a reference to the block, and its `MainThreadMarker` keeps it on
+                // the main thread.
                 unsafe { self.block.setName_error(&NSString::from_str(name)) }
                     .map_err(|e| objc_error(Operation::MIDIUMPMutableFunctionBlockSetName, &e))
             })
         }
 
-        /// Moves the block to `first_group` and changes its direction, MIDI 1.0 port
-        /// field and UI hint
-        /// (`reconfigureWithFirstGroup:direction:MIDI1Info:UIHint:error:`): the fields of
-        /// its Function Block Info (M2-104 §7.1.8). `midi1` is `None` for a block that
-        /// is not a MIDI 1.0 port. The Groups it spans do not change, and CoreMIDI
-        /// refuses a move whose last Group is past the 16 the spec holds, and a block
-        /// of a static registration.
+        /// Moves the block to `first_group` and changes its direction, MIDI 1.0 port field and UI hint
+        /// (`reconfigureWithFirstGroup:direction:MIDI1Info:UIHint:error:`).
         ///
-        /// The change is applied to the block: [`info`](Self::info) reads it back, the
-        /// direction included. On macOS 26.6 a change to a non-static block (this,
-        /// [`set_name`](Self::set_name) or [`set_enabled`](Self::set_enabled)) is not
-        /// reflected in the system listing ([`endpoints`](crate::endpoints)), in this
-        /// process or another, and `MIDIUMPFunctionBlockWasUpdatedNotification` is not
-        /// posted, although `MIDIUMPMutableFunctionBlock.h` says changes of a registered
-        /// block are propagated to the system-wide cache (and documents only the first
-        /// Group for `reconfigure`). The binding does not assert it.
+        /// `midi1` is `None` for a block that is not a MIDI 1.0 port. The number of Groups it spans stays.
+        /// Core MIDI refuses a move that would end past the sixteenth Group, and a block of a static
+        /// registration.
+        ///
+        /// [`info`](Self::info) reads the change back. On macOS 26.6 a change to a block (this,
+        /// [`set_name`](Self::set_name) or [`set_enabled`](Self::set_enabled)) does not show in the system
+        /// listing ([`endpoints`](crate::endpoints)), in any process, and
+        /// `MIDIUMPFunctionBlockWasUpdatedNotification` is not posted. `MIDIUMPMutableFunctionBlock.h`
+        /// says changes are propagated, so this crate does not assert either.
         ///
         /// # Errors
         ///
-        /// [`Error::EndpointGone`] once the endpoint is dropped,
-        /// [`Error::Exception`] when CoreMIDI raises an Objective-C exception, and
-        /// [`Error::Objc`] when it refuses.
+        /// Returns [`Error::EndpointGone`] once the endpoint is dropped, [`Error::Exception`] when Core
+        /// MIDI raises an Objective-C exception, and [`Error::Objc`] when it refuses.
+        ///
+        /// # Examples
+        ///
+        /// Turning the part into an output on the second Group:
+        ///
+        /// ```no_run
+        /// use tutti_core_midi::{Error, FunctionBlock};
+        /// use tutti_ump::Group;
+        /// use tutti_ump::function_block::{Direction, UserInterfaceHint};
+        ///
+        /// fn move_part(block: &FunctionBlock, second: Group) -> Result<(), Error> {
+        ///     block.reconfigure(second, Direction::Output, None, UserInterfaceHint::Sender)
+        /// }
+        /// ```
         pub fn reconfigure(
             &self,
             first_group: Group,
@@ -918,7 +1075,8 @@ mod coremidi {
             ui_hint: UserInterfaceHint,
         ) -> Result<(), Error> {
             self.call(|| {
-                // SAFETY: a plain message to the live block.
+                // SAFETY: `self` owns a reference to the block, and its `MainThreadMarker` keeps it on
+                // the main thread.
                 unsafe {
                     self.block
                         .reconfigureWithFirstGroup_direction_MIDI1Info_UIHint_error(
@@ -1008,7 +1166,8 @@ mod coremidi {
         is_static: bool,
     ) -> Result<(), Error> {
         let operation = Operation::MIDIUMPMutableEndpointRegisterFunctionBlocks;
-        // SAFETY: plain messages to the live endpoint with an array of live blocks.
+        // SAFETY: the caller holds a reference to the endpoint and `function_blocks` one to each
+        // block, and only the `!Send` endpoint's method calls this, so this is the main thread.
         let result = unsafe {
             endpoint.registerFunctionBlocks_markAsStatic_error(function_blocks, is_static)
         }
@@ -1023,7 +1182,7 @@ mod coremidi {
         registration_result(
             result,
             count,
-            // SAFETY: a plain getter on the live endpoint.
+            // SAFETY: as above.
             || unsafe { endpoint.mutableFunctionBlocks() }.count(),
             Error::NoObject(operation),
         )
@@ -1068,7 +1227,8 @@ mod coremidi {
     fn disable_and_release(endpoint: Retained<MIDIUMPMutableEndpoint>) {
         let _ = autoreleasepool(|_| {
             catch(|| {
-                // SAFETY: a plain message to the live endpoint, which this owns.
+                // SAFETY: `endpoint` is an owned reference. Both callers, the `!Send` builder and
+                // endpoint, are on the main thread.
                 unsafe { endpoint.setEnabled_error(false) }.ok();
             })
         });

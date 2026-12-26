@@ -2,21 +2,21 @@
 
 use core_foundation::runloop::CFRunLoop;
 
-/// A thread's run loop (Core Foundation's `CFRunLoop`).
+/// A thread's run loop (Core Foundation's `CFRunLoop`), which delivers the client's
+/// notifications.
 ///
-/// Core MIDI sends a client's notifications to the run loop that was current where
-/// `MIDIClientCreate` was first called in the process (`MIDIServices.h`, `MIDINotifyProc`),
-/// and only while a thread runs that loop. That is the thread of [`Client::new`] unless
-/// another library in the process created a Core MIDI client first.
+/// Core MIDI sends notifications to the run loop that was current where `MIDIClientCreate` was
+/// first called, and only while a thread runs that loop. That is the thread of [`Client::new`]
+/// unless another library in the process made a Core MIDI client first.
 ///
-/// A `RunLoop` is a reference to the loop, not the loop: it is `Clone`, `Send` and `Sync`,
-/// and another thread stops the loop through it ([`stop`](Self::stop)).
+/// A `RunLoop` is a reference to the loop, so it can be cloned and sent to another thread, which
+/// can then [`stop`](Self::stop) it.
 ///
 /// [`Client::new`]: crate::Client::new
 ///
 /// # Examples
 ///
-/// Running the notification loop on a thread of its own and stopping it:
+/// Running the loop on a thread of its own, and stopping it from another:
 ///
 /// ```no_run
 /// use tutti_core_midi::{Client, RunLoop};
@@ -41,9 +41,10 @@ use core_foundation::runloop::CFRunLoop;
 pub struct RunLoop(CFRunLoop);
 
 impl RunLoop {
-    /// The calling thread's run loop (`CFRunLoopGetCurrent`).
+    /// Returns the calling thread's run loop (`CFRunLoopGetCurrent`), which Core Foundation makes on
+    /// the first call from a thread.
     ///
-    /// Core Foundation makes the loop on the first call from a thread.
+    /// See [`RunLoop`] for an example.
     #[must_use]
     pub fn current() -> Self {
         Self(CFRunLoop::get_current())
@@ -51,23 +52,24 @@ impl RunLoop {
 
     /// Runs the loop on the calling thread until it is stopped (`CFRunLoopRun`).
     ///
-    /// **This call waits.** It returns when [`stop`](Self::stop) ends the loop, or at once
-    /// when the loop has no source or timer: a thread that did not create the process's
-    /// client has none. The loop must be the calling thread's: a `RunLoop` from another
-    /// thread's [`current`](Self::current) is not run by this call, which runs this thread's.
+    /// It returns when [`stop`](Self::stop) ends the loop, or at once when the loop has no source or
+    /// timer, as on a thread that did not create the process's client. It runs the calling thread's
+    /// loop, so call it on the `RunLoop` that [`current`](Self::current) returned on this thread.
     ///
-    /// A [`stop`](Self::stop) before this call runs the loop has no effect (Core Foundation
-    /// stops only a loop that is running), so a caller that stops it from another thread
-    /// repeats the stop until this call returns.
+    /// A [`stop`](Self::stop) made before the loop is running has no effect. A caller on another thread
+    /// repeats the stop until this returns.
+    ///
+    /// See [`RunLoop`] for an example.
     pub fn run(&self) {
         CFRunLoop::run_current();
     }
 
-    /// Stops the loop, so the [`run`](Self::run) in progress returns (`CFRunLoopStop`).
+    /// Stops the loop, so that the [`run`](Self::run) in progress returns (`CFRunLoopStop`).
     ///
-    /// Callable from any thread, including the notification closure. It stops the
-    /// innermost run of the loop that is in progress, and has no effect when the loop is
-    /// not running.
+    /// It may be called from any thread, the notification closure included. It stops the innermost
+    /// run in progress and does nothing when the loop is not running.
+    ///
+    /// See [`RunLoop`] for an example.
     pub fn stop(&self) {
         self.0.stop();
     }

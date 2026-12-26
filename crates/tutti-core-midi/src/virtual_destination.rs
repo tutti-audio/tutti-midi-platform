@@ -12,40 +12,46 @@ use std::fmt;
 use tutti_ump::stream::Protocol;
 use tutti_units::Losses;
 
-/// A CoreMIDI virtual destination that receives UMP in the protocol given to
-/// [`new`](Self::new): other apps see a UMP-capable destination, and every UMP message sent to it is
-/// handed to the callback given at creation, on CoreMIDI's delivery thread, with
-/// its time. A packet carries several messages back to back, each one's length
-/// in its message type; the callback gets one call per message, in order, with
-/// its packet's time. The time is the packet's own timestamp as a [`HostTime`](crate::HostTime),
-/// the Mach host clock's reading ([`HostTime::now`](crate::HostTime::now) reads the same clock;
-/// [`Timebase`](crate::Timebase) converts it to a duration). A packet that ends inside a message drops that tail and counts it
-/// ([`losses`](Self::losses)). Owns its endpoint, which is disposed on
-/// drop.
+/// A destination that your program makes, for other apps to send to.
+///
+/// Each message sent to it is handed to your closure on Core MIDI's delivery thread, one call per
+/// message, with its packet's timestamp as a [`HostTime`](crate::HostTime). A packet that ends
+/// inside a message loses that tail, which [`losses`](Self::losses) counts.
+///
+/// # Platform-specific behavior
+///
+/// Dropping it removes the endpoint. A lookup by its id then fails with `kMIDIObjectNotFound`
+/// (-10842) on macOS 26.6. Whether and when it is listed
+/// ([`destinations`](crate::destinations)) is Core MIDI's choice.
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_core_midi::{Client, RunLoop, VirtualDestination};
+/// use tutti_ump::stream::Protocol;
+///
+/// let client = Client::new("example", |_| {})?;
+/// let _destination = VirtualDestination::new(client, "My synth", Protocol::Midi2, |message| {
+///     println!("{:08x?}", message.ump.words());
+/// })?;
+/// RunLoop::current().run();
+/// # Ok::<(), tutti_core_midi::Error>(())
+/// ```
+///
+/// # Dropping
+///
+/// The drop disposes the endpoint, then waits for a callback in progress and drops your closure on
+/// the dropping thread. After it, the closure is neither running nor callable. So do not drop a
+/// destination inside its own callback: that deadlocks.
+///
+/// `MIDIServices.h` does not say whether a call already running has returned when
+/// `MIDIEndpointDispose` does, or whether one can start after it. So the block Core MIDI calls is
+/// never freed, and each destination keeps a few dozen bytes for the life of the process.
 ///
 /// # A panic in the callback
 ///
-/// A panic out of the callback is contained and ends the delivery: the callback
-/// is not called again ([`has_panicked`](Self::has_panicked)).
-///
-/// # Drop
-///
-/// `MIDIServices.h` does not say whether a call already running on CoreMIDI's
-/// thread has returned when `MIDIEndpointDispose` does, nor whether one can
-/// start after it. The drop therefore disposes the endpoint, then takes the
-/// callback out of the state it shares with the block under the callback's lock:
-/// it waits for a call in progress, and afterwards the callback is neither
-/// running nor callable, and is dropped on the dropping thread. The block itself
-/// is never freed, so a call CoreMIDI still has in flight finds the state empty:
-/// each destination keeps a few dozen bytes for the life of the process.
-///
-/// Dropping a destination from inside its own callback deadlocks, since the
-/// callback holds that lock.
-///
-/// Whether and when the destination is listed ([`destinations`](crate::destinations))
-/// is Core MIDI's: the binding disposes the endpoint on drop, and a lookup by its id
-/// ([`find_destination`](crate::find_destination)) then fails with
-/// `kMIDIObjectNotFound` (-10842) on macOS 26.6.
+/// A panic out of the callback is contained and ends the delivery: the callback is not called
+/// again. [`has_panicked`](Self::has_panicked) reports it.
 #[must_use = "dropping it removes the virtual destination"]
 pub struct VirtualDestination {
     endpoint: Endpoint<Destination>,
@@ -62,12 +68,14 @@ impl fmt::Debug for VirtualDestination {
 }
 
 impl VirtualDestination {
-    /// Publishes a virtual destination named `name` carrying `protocol` on
-    /// `client`; `on_ump` gets each message sent to it.
+    /// Creates a virtual destination named `name` that carries `protocol`, calling `on_ump` with each
+    /// message sent to it.
+    ///
+    /// See [`VirtualDestination`] for an example.
     ///
     /// # Errors
     ///
-    /// [`Error::Os`] when the endpoint cannot be created.
+    /// Returns [`Error::Os`] when the endpoint cannot be created.
     pub fn new<F>(client: Client, name: &str, protocol: Protocol, on_ump: F) -> Result<Self, Error>
     where
         F: FnMut(Message) + Send + 'static,
@@ -106,26 +114,57 @@ impl VirtualDestination {
         })
     }
 
-    /// The endpoint `MIDIDestinationCreateWithProtocol` made, as the [`Endpoint`] a
-    /// listing or a find gives: its [`id`](Endpoint::id) is the key of
-    /// [`find_destination`](crate::find_destination), and an
-    /// [`Output`](crate::Output) sends to it. It stays valid until this destination
-    /// is dropped; afterwards a send to it fails or is ignored and a find of its id
-    /// fails.
+    /// Returns the destination as an [`Endpoint`], as a listing gives it.
+    ///
+    /// Its [`id`](Endpoint::id) is what [`find_destination`](crate::find_destination) takes, and an
+    /// [`Output`](crate::Output) can send to it. It is valid until this destination is dropped. After
+    /// that a send to it fails or is ignored.
+    ///
+    /// # Examples
+    ///
+    /// A program that sends to itself:
+    ///
+    /// ```no_run
+    /// use tutti_core_midi::{Output, VirtualDestination};
+    /// use tutti_ump::Ump;
+    /// use tutti_ump::stream::Protocol;
+    ///
+    /// fn loop_back(
+    ///     output: &mut Output,
+    ///     destination: &VirtualDestination,
+    /// ) -> Result<(), tutti_core_midi::Error> {
+    ///     let note_on = Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0]);
+    ///     output.send(&destination.endpoint(), Protocol::Midi2, &[note_on])
+    /// }
+    /// ```
     #[must_use]
     pub fn endpoint(&self) -> Endpoint<Destination> {
         self.endpoint
     }
 
-    /// The events lost: each packet that ended inside a message, whose tail was
-    /// dropped, counts one [`lost`](Losses::lost).
+    /// Returns how much has been lost.
+    ///
+    /// Each packet that ended inside a message counts one [`lost`](Losses::lost). After a panic in the
+    /// callback, so does the message it panicked on and each one after it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_core_midi::VirtualDestination;
+    ///
+    /// fn check(destination: &VirtualDestination) {
+    ///     if destination.has_panicked() || destination.losses().total() > 0 {
+    ///         println!("lost: {:?}", destination.losses());
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub fn losses(&self) -> Losses {
         self.receiver.counts().losses()
     }
 
-    /// Whether the callback panicked. The panic was contained, and the callback
-    /// is not called again.
+    /// Returns `true` if the callback panicked. It is not called again. See
+    /// [`losses`](Self::losses) for an example.
     #[must_use]
     pub fn has_panicked(&self) -> bool {
         self.receiver.counts().has_panicked()

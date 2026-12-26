@@ -26,8 +26,9 @@ use windows_sys::core::GUID;
 
 use crate::error::{Error, Operation, check, utf16_text};
 
-/// What a driver reports of one port: the fields of `MIDIINCAPS2W` for an
-/// input and `MIDIOUTCAPS2W` for an output.
+/// What a driver reports of one port (`MIDIINCAPS2W` or `MIDIOUTCAPS2W`).
+///
+/// Get it from [`Port::caps`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Caps {
     /// The manufacturer id (`wMid`).
@@ -62,8 +63,17 @@ pub struct Caps {
     pub name_guid: u128,
 }
 
-/// The kind of an output device (`wTechnology`), with the names of the `MOD_*`
-/// constants.
+/// What kind of device an output is (`wTechnology`, the `MOD_*` constants).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_winmm::Technology;
+///
+/// assert_eq!(Technology::from(1), Technology::MidiPort);
+/// assert_eq!(Technology::from(7), Technology::SwSynth);
+/// assert_eq!(Technology::from(99), Technology::Other(99));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Technology {
@@ -100,9 +110,19 @@ impl From<u16> for Technology {
     }
 }
 
-/// What a driver supports (`dwSupport`): the `MIDICAPS_*` flags, with their
-/// names. An input's `dwSupport` is reserved, so its value is whatever the driver
-/// wrote.
+/// What a driver supports (`dwSupport`): a set of `MIDICAPS_*` flags.
+///
+/// An input's `dwSupport` is reserved, so its value is whatever the driver wrote.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_winmm::Support;
+///
+/// let support = Support::VOLUME | Support::LRVOLUME;
+/// assert!(support.contains(Support::VOLUME));
+/// assert!(!support.contains(Support::CACHE));
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Support(u32);
 
@@ -117,13 +137,22 @@ impl Support {
     /// `MIDICAPS_STREAM`: the driver supports `midiStreamOut` directly.
     pub const STREAM: Self = Self(MIDICAPS_STREAM);
 
-    /// The flags as `dwSupport` holds them.
+    /// Returns the flags as `dwSupport` holds them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_winmm::Support;
+    ///
+    /// // `MIDICAPS_VOLUME` is 1 and `MIDICAPS_LRVOLUME` is 2.
+    /// assert_eq!((Support::VOLUME | Support::LRVOLUME).bits(), 3);
+    /// ```
     #[must_use]
     pub const fn bits(self) -> u32 {
         self.0
     }
 
-    /// Whether every flag of `other` is set.
+    /// Returns `true` if every flag of `other` is set. See [`Support`] for an example.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -269,8 +298,7 @@ pub(crate) mod sealed {
     }
 }
 
-/// Which way a [`Port`] goes: it is opened as an [`Input`](crate::Input) or an [`Output`](crate::Output).
-/// Sealed.
+/// Which way a [`Port`] goes: [`Input`](crate::Input) or [`Output`](crate::Output). Sealed.
 pub trait Direction: sealed::Sealed {}
 
 /// Asks the driver, through `send(message, dw1, dw2)`, for the path's size in
@@ -402,9 +430,21 @@ fn read_string(get: impl Fn(*mut u8, *mut u32, *mut u32) -> u32) -> Option<Strin
     Some(utf16_text(&text[..units]))
 }
 
-/// A listed port of direction `D`: the only thing
-/// [`Input::open`](crate::Input::open) or [`Output::open`](crate::Output::open)
-/// takes.
+/// A port that [`ports`] listed, which [`Input::open`](crate::Input::open) or
+/// [`Output::open`](crate::Output::open) takes.
+///
+/// `D` says which way it goes, so an input port cannot be opened as an output.
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_winmm::{OutputPort, ports};
+///
+/// let outputs: Vec<OutputPort> = ports();
+/// for port in &outputs {
+///     println!("{port}: {:?}", port.caps().technology);
+/// }
+/// ```
 pub struct Port<D: Direction> {
     /// The position in winmm's list when listed: opened by, and shown only by `Debug`.
     index: u32,
@@ -458,8 +498,25 @@ impl<D: Direction> std::fmt::Debug for Port<D> {
     }
 }
 
-/// The ports of direction `D` winmm lists now, in list order. A position the
-/// driver will not describe (a device removed since the count) is left out.
+/// Returns the ports that winmm lists now, in its order.
+///
+/// `D` picks inputs or outputs, usually from the type you collect into. A device removed while
+/// this runs is left out.
+///
+/// # Platform-specific behavior
+///
+/// On Windows this calls `midiInGetNumDevs` or `midiOutGetNumDevs`, then asks each device for its
+/// capabilities and interface path.
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_winmm::{Input, InputPort, Output, ports};
+///
+/// let inputs: Vec<InputPort> = ports();
+/// let outputs = ports::<Output>();
+/// println!("{} inputs, {} outputs", inputs.len(), outputs.len());
+/// ```
 #[must_use]
 pub fn ports<D: Direction>() -> Vec<Port<D>> {
     (0..D::count())
@@ -476,24 +533,47 @@ pub fn ports<D: Direction>() -> Vec<Port<D>> {
 }
 
 impl<D: Direction> Port<D> {
-    /// What the driver reported of the port.
+    /// Returns what the driver reported of the port.
     #[must_use]
     pub fn caps(&self) -> &Caps {
         &self.device.caps
     }
 
-    /// The device interface path the driver gave, which names the device
-    /// across a replug; `None` when it gave none.
+    /// Returns the device interface path, which names the device across a replug, or `None` when the
+    /// driver gives none.
+    ///
+    /// # Examples
+    ///
+    /// Finding the port used last time:
+    ///
+    /// ```no_run
+    /// use tutti_winmm::{InputPort, ports};
+    ///
+    /// fn last_used(stored: &str) -> Option<InputPort> {
+    ///     ports().into_iter().find(|port: &InputPort| port.interface() == Some(stored))
+    /// }
+    /// ```
     #[must_use]
     pub fn interface(&self) -> Option<&str> {
         self.device.interface.as_deref()
     }
 
-    /// The name to show: the device's friendly name where it has one, else the
-    /// driver's product name, which winmm cuts to 31 characters. The friendly
-    /// name is read from the device node on the first call; the ports of a
-    /// multi-port device may share one, so it does not tell ports apart and
-    /// identity does not use it.
+    /// Returns the name to show a user.
+    ///
+    /// It is the device's friendly name, or else the driver's product name, which winmm cuts to 31
+    /// characters. The ports of one device may share a name, so it does not tell ports apart. It is
+    /// read on the first call. `Display` prints the same.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_winmm::{InputPort, ports};
+    ///
+    /// let inputs: Vec<InputPort> = ports();
+    /// for port in &inputs {
+    ///     assert_eq!(port.to_string(), port.name());
+    /// }
+    /// ```
     #[must_use]
     pub fn name(&self) -> &str {
         self.friendly

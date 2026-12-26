@@ -79,11 +79,27 @@ mod call {
         }
     }
 
-    /// An open MIDI output: winmm's `HMIDIOUT`, from `midiOutOpen`. [`close`](Self::close)
-    /// or dropping it silences the port (which returns a queued SysEx
-    /// message), frees the message and closes the port, except when the driver does
-    /// not give a header back (see [`send_sysex`](Self::send_sysex)): the port is then silenced
-    /// and left open. Only `close` reports a failure.
+    /// An open MIDI output (winmm's `HMIDIOUT`).
+    ///
+    /// [`open`](Self::open) it, then send short messages or System Exclusive ones.
+    /// [`close`](Self::close) silences and closes the port and reports a failure. Dropping does the
+    /// same and reports nothing.
+    ///
+    /// If the driver does not give a SysEx buffer back (see [`send_sysex`](Self::send_sysex)), the
+    /// port is silenced and left open.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_midi1::system::{Message, RealTime};
+    /// use tutti_winmm::{Error, Output, OutputPort};
+    ///
+    /// fn start_the_drum_machine(port: &OutputPort) -> Result<(), Error> {
+    ///     let mut output = Output::open(port)?;
+    ///     output.send_system(&Message::RealTime(RealTime::Start))?;
+    ///     output.close()
+    /// }
+    /// ```
     #[must_use = "dropping an output closes the port"]
     pub struct Output {
         handle: HMIDIOUT,
@@ -132,9 +148,10 @@ mod call {
         }
     }
 
-    // SAFETY: a winmm handle names a driver object, and the event is a kernel
-    // object; neither is tied to the thread that made it. `Output` is used from one
-    // thread at a time (it is not `Sync`).
+    // SAFETY: Microsoft's `midiOut*` pages name no thread that an `HMIDIOUT` is tied to,
+    // and a Win32 event handle may be used by any thread of the process. The pointers in
+    // `pending` are the only owners of their allocations. `Output` is not `Sync`, so it is
+    // used from one thread at a time.
     unsafe impl Send for Output {}
 
     /// An output opened but not yet known to be the listed device: dropping it
@@ -175,20 +192,22 @@ mod call {
     impl Output {
         /// Opens `port`.
         ///
-        /// winmm refuses a handle in the device interface query, so the open
-        /// cannot ask the open handle which device it is. It reads the port's
-        /// position before `midiOutOpen`, and opens only if the device there is the
-        /// one listed, then reads it again once open and closes the port (with no
-        /// reset: a port not confirmed is never sent anything) unless it still is.
-        /// Only a shift between those two reads that puts the listed device back
-        /// at the position goes unseen.
+        /// It checks that the device at the port's position is the listed one, as
+        /// [`Input::open`](crate::Input::open) does, and sends nothing to a port it has not confirmed.
         ///
         /// # Errors
         ///
-        /// [`Error::PortMoved`] when the device at the position is not the one
-        /// listed (checked before and after the open); otherwise `midiOutOpen`'s: `MMSYSERR_ALLOCATED` when
-        /// another application holds the port,
-        /// `MMSYSERR_BADDEVICEID` when it is gone.
+        /// Returns [`Error::PortMoved`] when another device is at the position. Else it returns
+        /// `midiOutOpen`'s code (`MMSYSERR_ALLOCATED` when another program has the port,
+        /// `MMSYSERR_BADDEVICEID` when it is gone) or the failure to make its event.
+        ///
+        /// # Platform-specific behavior
+        ///
+        /// On Windows this calls `midiOutOpen` with `CALLBACK_EVENT`.
+        ///
+        /// # Examples
+        ///
+        /// See [`Output`](Self) for an example.
         pub fn open(port: &OutputPort) -> Result<Self, Error> {
             port.verify()?;
             // SAFETY: null security attributes and name; an auto-reset event that
@@ -221,14 +240,36 @@ mod call {
             Ok(unverified.into_output())
         }
 
-        /// Sends a channel voice `message` on `channel` as one short message.
-        ///
-        /// The call may block: `midiOutShortMsg` "might not return until the message has been
-        /// sent to the output device".
+        /// Sends a channel voice `message` (notes, controllers and the like) on `channel`.
         ///
         /// # Errors
         ///
-        /// `midiOutShortMsg`'s.
+        /// Returns `midiOutShortMsg`'s code.
+        ///
+        /// # Platform-specific behavior
+        ///
+        /// On Windows this calls `midiOutShortMsg`, which may block: it "might not return until the
+        /// message has been sent to the output device" (Microsoft's `midiOutShortMsg` page).
+        ///
+        /// # Examples
+        ///
+        /// Holding middle C for half a second:
+        ///
+        /// ```no_run
+        /// use std::{thread, time::Duration};
+        /// use tutti_midi1::channel_voice::{Message, NoteNumber};
+        /// use tutti_midi1::{MidiChannel, U7};
+        /// use tutti_winmm::{Error, Output};
+        ///
+        /// fn beep(output: &mut Output) -> Result<(), Error> {
+        ///     let channel = MidiChannel::new(0).unwrap();
+        ///     let note = NoteNumber::new(60).unwrap();
+        ///     let velocity = U7::new(100).unwrap();
+        ///     output.send_channel_voice(channel, &Message::note_on(note, velocity))?;
+        ///     thread::sleep(Duration::from_millis(500));
+        ///     output.send_channel_voice(channel, &Message::note_off(note, velocity))
+        /// }
+        /// ```
         pub fn send_channel_voice(
             &mut self,
             channel: MidiChannel,
@@ -237,14 +278,18 @@ mod call {
             self.send_short(pack_channel_voice(channel, message))
         }
 
-        /// Sends a system common or real time `message` as one short message. A System
-        /// Exclusive message goes to [`send_sysex`](Self::send_sysex).
+        /// Sends a system message (clock, start, stop and the like).
         ///
-        /// The call may block, as [`send_channel_voice`](Self::send_channel_voice) may.
+        /// System Exclusive goes to [`send_sysex`](Self::send_sysex). The call may block, as
+        /// [`send_channel_voice`](Self::send_channel_voice) may.
         ///
         /// # Errors
         ///
-        /// `midiOutShortMsg`'s.
+        /// Returns `midiOutShortMsg`'s code.
+        ///
+        /// # Examples
+        ///
+        /// See [`Output`](Self) for an example.
         pub fn send_system(&mut self, message: &system::Message) -> Result<(), Error> {
             self.send_short(pack_system(message))
         }
@@ -255,27 +300,31 @@ mod call {
             check(Operation::MidiOutShortMsg, code)
         }
 
-        /// Queues a whole System Exclusive message of `payload`, framed by `0xF0`
-        /// and `0xF7`, with `midiOutLongMsg` and returns without waiting for the
-        /// driver: winmm plays it asynchronously and keeps the header and the bytes
-        /// until it is done. [`free_long`](Self::free_long) says when the
-        /// driver is done; the event [`done_event`](Self::done_event)
-        /// lends is set as each buffer finishes.
+        /// Queues one System Exclusive message and returns without waiting for it to be sent.
+        ///
+        /// You give the payload alone: the call adds the `0xF0` and `0xF7` around it. The driver keeps the
+        /// bytes until it is done, and only one message can be queued. [`free_long`](Self::free_long)
+        /// tells when it is done.
+        ///
+        /// The call allocates the message and its header, which are freed when the driver returns them.
         ///
         /// # Errors
         ///
-        /// [`Error::TooLong`] for a message (the payload and its two framing bytes) past `u32::MAX` bytes, with nothing
-        /// sent; `MIDIERR_STILLPLAYING` (`Error::Os` with that code)
-        /// from the unprepare of the previous message when the driver has not
-        /// returned it yet, with nothing sent; otherwise the failing call.
+        /// Returns [`Error::TooLong`] for a message past `u32::MAX` bytes, the two added ones included,
+        /// sending nothing. Returns
+        /// `MIDIERR_STILLPLAYING` (an [`Error::Os`]) when the driver still has the previous message,
+        /// sending nothing. Otherwise it returns the call that failed.
         ///
-        /// The call allocates the framed message and its header (two boxes and the
-        /// bytes' vector), freed when the driver returns them.
+        /// If the driver then keeps a buffer (an unprepare fails with another code), it stays allocated
+        /// for good, and the port is reset on drop but never closed.
         ///
-        /// A header the driver does not give back (an unprepare that returns any
-        /// code but `MIDIERR_STILLPLAYING` or success) stays allocated for good,
-        /// because the driver may still read it. The port is then never closed:
-        /// dropping it only resets it.
+        /// # Platform-specific behavior
+        ///
+        /// On Windows this calls `midiOutPrepareHeader` and `midiOutLongMsg`.
+        ///
+        /// # Examples
+        ///
+        /// See [`done_event`](Self::done_event) for an example of sending and waiting.
         pub fn send_sysex(&mut self, payload: &[U7]) -> Result<(), Error> {
             let message: Vec<u8> = system_exclusive(payload).collect();
             let length = u32::try_from(message.len()).map_err(|source| Error::TooLong {
@@ -329,15 +378,24 @@ mod call {
             sent
         }
 
-        /// Whether the driver has given back the System Exclusive message
-        /// [`send_sysex`](Self::send_sysex) queued, freeing it (`midiOutUnprepareHeader`):
-        /// `true` when none is queued, `false` while the driver still plays it
-        /// (`MIDIERR_STILLPLAYING`).
+        /// Returns `true` when the driver has finished with the queued SysEx message, and frees it.
+        ///
+        /// It is `false` while the driver still sends it, and `true` when none is queued.
         ///
         /// # Errors
         ///
-        /// `midiOutUnprepareHeader`'s failure other than `MIDIERR_STILLPLAYING`;
-        /// the header then stays allocated for good and the port is never closed.
+        /// Returns `midiOutUnprepareHeader`'s failure, other than `MIDIERR_STILLPLAYING`. The message then
+        /// stays allocated for good and the port is never closed.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_winmm::{Error, Output};
+        ///
+        /// fn ready_for_the_next(output: &mut Output) -> Result<bool, Error> {
+        ///     output.free_long()
+        /// }
+        /// ```
         pub fn free_long(&mut self) -> Result<bool, Error> {
             let Some(pending) = self.pending else {
                 return Ok(true);
@@ -366,11 +424,32 @@ mod call {
     }
 
     impl Output {
-        /// The auto-reset event the driver sets as it finishes each buffer
-        /// (`CALLBACK_EVENT`, as `MOM_DONE` is sent), for a caller that waits for
-        /// [`free_long`](Output::free_long). It is an event, not the device handle:
-        /// no winmm call takes it. The output owns it, so it is valid until the output
-        /// is dropped.
+        /// Returns the event that the driver sets each time it finishes a buffer (`CALLBACK_EVENT`).
+        ///
+        /// Wait on it instead of polling [`free_long`](Output::free_long) in a loop. It is an event, not
+        /// the device handle: no winmm call takes it. It stays valid until the output is dropped.
+        ///
+        /// # Examples
+        ///
+        /// Sending a SysEx message and waiting for it:
+        ///
+        /// ```no_run
+        /// use std::os::windows::io::AsRawHandle;
+        /// use tutti_midi1::U7;
+        /// use tutti_winmm::{Error, Output};
+        /// use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        ///
+        /// fn send_and_wait(output: &mut Output, payload: &[U7]) -> Result<(), Error> {
+        ///     output.send_sysex(payload)?;
+        ///     while !output.free_long()? {
+        ///         let event = output.done_event().as_raw_handle();
+        ///         // SAFETY: `output` owns the event and is borrowed until the wait returns, so the
+        ///         // handle is not closed during the wait.
+        ///         unsafe { WaitForSingleObject(event, 100) };
+        ///     }
+        ///     Ok(())
+        /// }
+        /// ```
         #[must_use]
         pub fn done_event(&self) -> BorrowedHandle<'_> {
             // SAFETY: `done` is an open event that this output owns and closes only
@@ -380,22 +459,34 @@ mod call {
     }
 
     impl Output {
-        /// Silences and closes the port: `midiOutReset` (which returns a queued SysEx
-        /// message), the message's unprepare, then `midiOutClose`. Unlike a drop, it reports what went
-        /// wrong, as [`Input::close`](crate::Input::close) does. It does not wait for the driver.
+        /// Silences and closes the port, and reports what went wrong.
         ///
-        /// Each step is tried even when an earlier one failed, and the first failure
-        /// is returned. A close that fails leaves the port open: Microsoft's
-        /// `midiOutClose` page says "If there are output buffers that have been sent
-        /// by using the midiOutLongMsg function and have not been returned to the
-        /// application, the close operation will fail", and the reset returns them.
-        /// The output is gone either way; a port left open (and the event the driver
-        /// may still set) stays for the life of the process.
+        /// It does not wait for the driver. A drop does the same and reports nothing.
+        ///
+        /// Each step is tried even when an earlier one failed. The `Output` is gone either way, and a port
+        /// whose close fails stays open for the life of the process.
         ///
         /// # Errors
         ///
-        /// `midiOutReset`'s, `midiOutUnprepareHeader`'s (the SysEx message then stays
-        /// allocated and the port open) or `midiOutClose`'s.
+        /// Returns the first failure of `midiOutReset`, `midiOutUnprepareHeader` (the SysEx message then
+        /// stays allocated and the port open) or `midiOutClose`.
+        ///
+        /// # Platform-specific behavior
+        ///
+        /// On Windows this calls `midiOutReset`, which returns a queued SysEx message, frees that message
+        /// and calls `midiOutClose`. Microsoft's `midiOutClose` page says a close fails while long
+        /// messages have not been returned.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_winmm::{Error, Output, OutputPort};
+        ///
+        /// fn open_and_close(port: &OutputPort) -> Result<(), Error> {
+        ///     let output = Output::open(port)?;
+        ///     output.close()
+        /// }
+        /// ```
         pub fn close(self) -> Result<(), Error> {
             // `finish` is all `Drop` does, so the drop is skipped.
             let mut output = std::mem::ManuallyDrop::new(self);

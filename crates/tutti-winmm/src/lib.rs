@@ -1,45 +1,22 @@
-//! Safe bindings to the Windows Multimedia MIDI functions (`midiIn*` and `midiOut*`, in
-//! `winmm.dll`): listing MIDI ports and reading and writing MIDI 1.0 messages through them.
+//! Safe bindings to winmm, the Windows Multimedia MIDI functions (`midiIn*` and `midiOut*`).
 //!
-//! The crate is empty off Windows, except for the parts that make no OS call. Every `unsafe`
-//! call into winmm is inside the crate, behind safe handles.
+//! Most programs want
+//! [`tutti-midi-os`](https://github.com/tutti-audio/tutti-midi/tree/main/crates/tutti-midi-os)
+//! instead: one API on Linux, macOS, Windows and the web, which also picks between this and
+//! Windows MIDI Services. Use this crate when you write for Windows only and MIDI 1.0 is enough.
+//! For MIDI 2.0 on Windows, see `tutti-midi-services` in the same repository.
 //!
-//! # Units
+//! With it you can list the MIDI ports, read what a keyboard plays and send notes and System
+//! Exclusive messages.
 //!
-//! A message crosses the crate as a `tutti_midi1` type. winmm's own forms stay inside: a short
-//! message is a `DWORD` with the status byte in the low byte, a port is a device index, and a
-//! timestamp is the `DWORD` of milliseconds since [`midiInStart`] that wraps after 49.7 days. An
-//! `Event`'s `timestamp` is that time as a [`Duration`](std::time::Duration), with the wraps counted.
+//! # Quick start
 //!
-//! # Threads
-//!
-//! winmm calls an open input's callback on a thread of its own, and `Input` runs its handler
-//! there: the handler may call no winmm function (`MIDIINPROC`: "Applications should not call any
-//! multimedia functions from inside the callback function, as doing so can cause a deadlock"). Each
-//! `Input` also starts one worker thread, which gives its buffers back to winmm with
-//! `midiInAddBuffer`, a call the callback may not make; `Input::close` and dropping the input
-//! end it. An `Output` has no callback and starts no thread. An `Input` and an `Output` are `Send`
-//! and not `Sync`: one thread uses each at a time. A listed port, its `Caps`, an `Event` and the
-//! `Error` are `Send` and `Sync`.
-//!
-//! # What is here
-//!
-//! - `ports` lists the ports winmm reports now, as `InputPort`s or `OutputPort`s, each
-//!   with the driver's `Caps`, its device interface path, which names the device across a
-//!   replug, and its friendly name.
-//! - `Input` is an open input (`HMIDIIN`). Once `Input::start` is called it delivers short messages, System Exclusive
-//!   buffers and the driver's notices of invalid messages to a closure, each as an `Event`.
-//! - `Output` is an open output (`HMIDIOUT`). It sends short messages and whole System
-//!   Exclusive messages.
-//! - `Error` names the winmm or Win32 function that failed (`Operation`) and its code.
-//!
-//! # Examples
-//!
-//! Listing the input ports and printing what the first one receives:
+//! This prints what the first input port receives for ten seconds:
 //!
 //! ```no_run
 //! # #[cfg(windows)]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use std::{thread, time::Duration};
 //! use tutti_winmm::{Event, Input, InputPort, ports};
 //!
 //! let ports: Vec<InputPort> = ports();
@@ -47,17 +24,20 @@
 //!     return Ok(());
 //! };
 //! println!("opening {}", port.name());
+//!
+//! // The closure runs on winmm's thread, once per message.
 //! let mut input = Input::open(port, |event: Event<'_>| println!("{event:?}"))?;
 //! input.start()?;
-//! std::thread::sleep(std::time::Duration::from_secs(10));
-//! input.close(std::time::Duration::from_secs(2))?;
+//! thread::sleep(Duration::from_secs(10));
+//! // Waits up to two seconds for the driver to let go.
+//! input.close(Duration::from_secs(2))?;
 //! # Ok(())
 //! # }
 //! # #[cfg(not(windows))]
 //! # fn main() {}
 //! ```
 //!
-//! Sending a note to the first output port:
+//! This sends a note to the first output port:
 //!
 //! ```no_run
 //! # #[cfg(windows)]
@@ -71,7 +51,8 @@
 //!     return Ok(());
 //! };
 //! let mut output = Output::open(port)?;
-//! let channel = MidiChannel::new(1).unwrap();
+//! // Middle C, velocity 100, on the first channel.
+//! let channel = MidiChannel::new(0).unwrap();
 //! let note = NoteNumber::new(60).unwrap();
 //! output.send_channel_voice(channel, &Message::note_on(note, U7::new(100).unwrap()))?;
 //! output.close()?;
@@ -81,15 +62,52 @@
 //! # fn main() {}
 //! ```
 //!
-//! # Features
+//! # Which item do you need?
 //!
-//! - `synth-tests`: the test suite that opens the GS Wavetable Synth, which needs an audio
-//!   endpoint. Off by default.
-//! - `loopback-tests`: the test suite that creates a Windows MIDI Services loopback pair with
-//!   the service's `midi` tool and opens it through winmm. It needs the service running. Off
-//!   by default.
+//! **To find a port**, call `ports`. It returns `InputPort`s or `OutputPort`s, each with its
+//! name and what the driver reports of it (`Caps`).
 //!
-//! [`midiInStart`]: https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-midiinstart
+//! **To receive**, open an `Input` and `start` it. Your closure gets each
+//! `Event`.
+//!
+//! **To send**, open an `Output`.
+//!
+//! A failure is an `Error`, which names the Windows function and its code.
+//!
+//! # Ports that move
+//!
+//! winmm opens a port by its position in a list, and the list shifts when a device is plugged in
+//! or out. A listed `Port` therefore remembers its device, and opening it fails with
+//! `Error::PortMoved` if another is there now. List again then. To find the same device later,
+//! store `Port::interface`.
+//!
+//! # Threads
+//!
+//! winmm calls an input's closure on a thread of its own. **The closure must not call winmm
+//! or any other multimedia function**: Microsoft's `MidiInProc` page says that can deadlock.
+//! Send what you receive to another thread.
+//!
+//! Each `Input` also starts one worker thread, which gives buffers back to winmm, and closing
+//! or dropping the input ends it. An `Output` starts none. Both may move between threads (`Send`) but are not shared (not `Sync`). Ports,
+//! `Caps`, events and `Error` may be shared.
+//!
+//! # Units
+//!
+//! Messages are `tutti_midi1` types. An `Event`'s `timestamp` is the
+//! `Duration` since the input started. winmm counts it in a 32-bit number
+//! of milliseconds that wraps after 49.7 days, and the crate counts the wraps.
+//!
+//! # Platform support
+//!
+//! Windows only, with native 64-bit atomics. The crate is empty on other systems.
+//!
+//! # Crate features
+//!
+//! Both are off by default and only add tests:
+//!
+//! - `synth-tests`: opens the GS Wavetable Synth, which needs an audio device.
+//! - `loopback-tests`: makes a Windows MIDI Services loopback pair with the `midi` tool, which
+//!   needs the service running.
 // Every `unsafe` block says why it is sound, and every `unsafe fn` what it
 // asks of its caller.
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]

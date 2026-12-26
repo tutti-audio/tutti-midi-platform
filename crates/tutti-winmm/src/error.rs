@@ -3,10 +3,10 @@
 use windows_sys::Win32::Media::Audio::midiOutGetErrorTextW;
 use windows_sys::Win32::Media::{MMSYSERR_ALLOCATED, MMSYSERR_BADDEVICEID, MMSYSERR_NOERROR};
 
-/// The winmm or Win32 function that failed, named as the OS names it.
+/// The winmm or Win32 function that failed.
 ///
-/// A `midi*` function's code is an `MMRESULT` (the `MMSYSERR_*` and `MIDIERR_*`
-/// space); the others' is `GetLastError`'s.
+/// A `midi*` function's code is an `MMRESULT` (`MMSYSERR_*` and `MIDIERR_*`). The others' code is
+/// `GetLastError`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Operation {
@@ -51,7 +51,16 @@ pub enum Operation {
 }
 
 impl Operation {
-    /// The function's name.
+    /// Returns the function's name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_winmm::Operation;
+    ///
+    /// assert_eq!(Operation::MidiInOpen.name(), "midiInOpen");
+    /// assert_eq!(Operation::CreateEvent.to_string(), "CreateEventW");
+    /// ```
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -92,7 +101,26 @@ impl std::fmt::Display for Operation {
     }
 }
 
-/// What winmm did not do.
+/// The error of this crate's calls.
+///
+/// It converts into [`std::io::Error`]. The `GetLastError` code of a Win32 function becomes that
+/// OS error. Anything else, an `MMRESULT` included, becomes `ErrorKind::Other`.
+///
+/// # Examples
+///
+/// Telling apart a port that another program has from one that is gone:
+///
+/// ```
+/// use tutti_winmm::{Error, Operation};
+///
+/// // 4 is `MMSYSERR_ALLOCATED`, 2 is `MMSYSERR_BADDEVICEID`.
+/// let busy = Error::Os { operation: Operation::MidiInOpen, code: 4 };
+/// assert!(busy.is_allocated());
+/// assert!(!busy.is_bad_device_id());
+///
+/// let gone = Error::Os { operation: Operation::MidiInOpen, code: 2 };
+/// assert!(gone.is_bad_device_id());
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -156,9 +184,20 @@ pub enum Error {
 }
 
 impl Error {
-    /// The OS's code, as [`std::io::Error::raw_os_error`] gives it: an `MMRESULT` or a
-    /// `GetLastError` value cast to `i32` (see [`Error::Os`]). For [`Error::Thread`] it is the
-    /// code of the `io::Error`. `None` for a failure the binding found itself.
+    /// Returns the system's code for the failure, or `None` for a failure the crate found itself.
+    ///
+    /// It is an `MMRESULT` or a `GetLastError` value cast to `i32`, and for [`Error::Thread`] the code
+    /// of the `io::Error`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_winmm::{Error, Operation};
+    ///
+    /// let error = Error::Os { operation: Operation::MidiOutShortMsg, code: 67 };
+    /// assert_eq!(error.raw_os_error(), Some(67));
+    /// assert_eq!(Error::PortClosed.raw_os_error(), None);
+    /// ```
     #[must_use]
     pub fn raw_os_error(&self) -> Option<i32> {
         match self {
@@ -174,14 +213,19 @@ impl Error {
         }
     }
 
-    /// Whether a `midi*` function answered `MMSYSERR_ALLOCATED`: the device is already open.
+    /// Returns `true` if a `midi*` function answered `MMSYSERR_ALLOCATED`: the device is already
+    /// open.
+    ///
+    /// See [`Error`] for an example.
     #[must_use]
     pub fn is_allocated(&self) -> bool {
         self.is_mmresult(MMSYSERR_ALLOCATED)
     }
 
-    /// Whether a `midi*` function answered `MMSYSERR_BADDEVICEID`: there is no device at that
-    /// position.
+    /// Returns `true` if a `midi*` function answered `MMSYSERR_BADDEVICEID`: there is no device at
+    /// that position.
+    ///
+    /// See [`Error`] for an example.
     #[must_use]
     pub fn is_bad_device_id(&self) -> bool {
         self.is_mmresult(MMSYSERR_BADDEVICEID)
@@ -196,8 +240,20 @@ impl Error {
         )
     }
 
-    /// The function that failed: for [`Error::Os`] the one that returned the code, and for
-    /// [`Error::PortMoved`] the open that found the port moved. `None` for the others.
+    /// Returns the function that failed.
+    ///
+    /// For [`Error::Os`] it is the one that returned the code, and for [`Error::PortMoved`] the open
+    /// that found the port moved. It is `None` for the others.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_winmm::{Error, Operation};
+    ///
+    /// let moved = Error::PortMoved { operation: Operation::MidiOutOpen };
+    /// assert_eq!(moved.operation(), Some(Operation::MidiOutOpen));
+    /// assert_eq!(Error::CloseInHandler.operation(), None);
+    /// ```
     #[must_use]
     pub fn operation(&self) -> Option<Operation> {
         match self {

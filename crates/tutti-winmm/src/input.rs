@@ -42,13 +42,29 @@ pub(crate) fn unpack(packed: u32) -> Option<Message> {
     parse_exact(&[status, d1, d2])
 }
 
-/// What winmm delivered, with its timestamp.
+/// One thing an input received, as your closure gets it.
 ///
-/// The timestamp is a `DWORD` of milliseconds that wraps after 49.7 days. A
-/// message that follows the one before it by more than 49.7 days aliases: its
-/// `timestamp` is short by a whole number of wraps, because a wrap is not seen. A
-/// timestamp up to ten seconds before the last (a SysEx buffer that finishes
-/// after a short message that came later) keeps the time where it was.
+/// `timestamp` is the time since [`Input::start`]. winmm counts it in milliseconds in a `DWORD`
+/// that wraps after 49.7 days. Two messages further apart than that are counted short by whole
+/// wraps. A timestamp up to ten seconds before the last (a SysEx buffer that finishes after a
+/// later short message) keeps the time where it was.
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_winmm::Event;
+///
+/// fn handle(event: Event<'_>) {
+///     match event {
+///         Event::ChannelVoice { channel, message, timestamp } => {
+///             println!("{timestamp:?} {channel:?} {message:?}");
+///         }
+///         // Copy the bytes if you need them later.
+///         Event::Long { data, .. } => println!("{} SysEx bytes", data.len()),
+///         other => println!("{other:?}"),
+///     }
+/// }
+/// ```
 #[cfg_attr(
     not(windows),
     expect(
@@ -90,8 +106,10 @@ pub enum Event<'a> {
         /// The time since the input started.
         timestamp: Duration,
     },
-    /// Bytes of a System Exclusive message (`MIM_LONGDATA`): a message that
-    /// fills a buffer continues in the next event, with no `0xF7` between.
+    /// Bytes of a System Exclusive message (`MIM_LONGDATA`).
+    ///
+    /// A message longer than a buffer (4096 bytes) continues in the next event, with no `0xF7`
+    /// between.
     Long {
         /// The bytes winmm recorded, valid for the call only.
         data: &'a [u8],
@@ -209,11 +227,10 @@ mod call {
 
         fn interface(index: u32) -> Option<String> {
             interface(|message, dw1, dw2| {
-                // SAFETY: the position stands for the device id in these two
-                // driver messages, which winmm answers itself (a handle is
-                // refused). `dw1` and `dw2` are the pointer and the byte count
-                // that `interface` builds for `message`: a live `u32`, or a live
-                // buffer of that many bytes, for the call.
+                // SAFETY: the two `DRV_QUERYDEVICEINTERFACE*` messages take the device id cast to the
+                // handle type, and the system answers them without the driver (Microsoft, "Obtaining a
+                // Device Interface Name"). `dw1` and `dw2` are what `interface` builds for `message`:
+                // a live `u32`, or a live buffer and its size in bytes, for the call.
                 unsafe {
                     midiInMessage(
                         std::ptr::without_provenance_mut(index as usize),
@@ -324,27 +341,49 @@ mod call {
     /// The inputs that are open, by the id their callback is given.
     static REGISTRY: Registry<Shared> = Registry::new();
 
-    /// An open MIDI input: winmm's `HMIDIIN`, from `midiInOpen`, receiving once
-    /// [`start`](Self::start) has called `midiInStart`. [`close`](Self::close) stops it and
-    /// waits for the driver's `MIM_CLOSE`; dropping it does the same without waiting.
+    /// An open MIDI input (winmm's `HMIDIIN`).
     ///
-    /// An `Input` exists only once its port is open, and the port is closed by
-    /// `close` or `Drop` and nowhere else, so every path out of `open` after the
-    /// port opened closes it exactly once.
+    /// [`open`](Self::open) it with a closure, [`start`](Self::start) it, and the closure gets each
+    /// [`Event`]. [`close`](Self::close) stops it and waits for the driver. Dropping does the same
+    /// without waiting, and reports nothing.
     ///
-    /// After the driver closes the port (`Event::Closed`) the close makes no call on
-    /// the handle, which winmm may have reused, and leaks the input's state (the
-    /// buffers and the handler) for the life of the process: the driver may still
-    /// hold the headers. That costs one state per unplug of an open port.
+    /// The closure is dropped with the input's state, which can happen on winmm's thread after the
+    /// `Input` is gone, so it must be fit to run there.
     ///
-    /// Closing or dropping an `Input` on the handler's own thread (inside the
-    /// callback) cannot finish: the handler's own call is one of the callbacks the
-    /// close waits for. [`close`](Self::close) returns [`Error::CloseInHandler`];
-    /// a drop leaks the port, which stays open with its buffers allocated for the
-    /// life of the process. Close it from another thread.
+    /// # Examples
     ///
-    /// The handler is dropped with the input's state, which can be on winmm's
-    /// thread after the `Input` is gone, so it must be fit to run there.
+    /// Sending what arrives to the rest of the program:
+    ///
+    /// ```no_run
+    /// use std::sync::mpsc;
+    /// use tutti_winmm::{Error, Event, Input, InputPort};
+    ///
+    /// fn listen(port: &InputPort) -> Result<Input, Error> {
+    ///     let (sender, receiver) = mpsc::channel();
+    ///     let mut input = Input::open(port, move |event: Event<'_>| {
+    ///         if let Event::ChannelVoice { message, .. } = event {
+    ///             let _ = sender.send(message);
+    ///         }
+    ///     })?;
+    ///     input.start()?;
+    ///     for message in receiver.try_iter() {
+    ///         println!("{message:?}");
+    ///     }
+    ///     Ok(input)
+    /// }
+    /// ```
+    ///
+    /// # When the device is removed
+    ///
+    /// The driver closes the port and the closure gets [`Event::Closed`]. Closing the input then makes
+    /// no call on the handle, which winmm may have reused. It never frees the buffers and the closure,
+    /// since the driver may still use them: one set for each unplug of an open port.
+    ///
+    /// # Closing from the closure
+    ///
+    /// A close cannot finish from inside the closure, because it waits for that very call.
+    /// [`close`](Self::close) returns [`Error::CloseInHandler`], and a drop leaves the port open with
+    /// its buffers for the life of the process. Close it from another thread.
     #[must_use = "dropping an input closes the port"]
     pub struct Input {
         /// Taken by `close` or `Drop`.
@@ -361,9 +400,10 @@ mod call {
         }
     }
 
-    // SAFETY: the `HMIDIIN` is a token for a driver object; winmm takes it from any
-    // thread, and `Input` uses it only in `Drop`, once. The rest of `Input` is
-    // `Send` (an `Arc` of `Sync` state and the worker's join handle).
+    // SAFETY: Microsoft's `midiIn*` pages name no thread that an `HMIDIIN` is tied to, and
+    // the worker thread already calls `midiInAddBuffer` on it from a thread other than the
+    // one that opened it. The rest of `Input` is `Send` (an `Arc` of `Sync` state and the
+    // worker's join handle).
     unsafe impl Send for Input {}
 
     fn header_size() -> u32 {
@@ -371,38 +411,36 @@ mod call {
     }
 
     impl Input {
-        /// Opens `port` with `handler` and its buffers, without starting it: no message is
-        /// received until [`start`](Self::start). `handler` runs on winmm's thread, for each
-        /// message from then on. An input that is never started closes like any other.
+        /// Opens `port`, with `handler` to be called for each message. Nothing arrives until
+        /// [`start`](Self::start).
         ///
-        /// The handler is called from a thread winmm owns, one call at a time, and
-        /// must return quickly and call no winmm function. Buffers are handed back
-        /// to winmm by a worker thread the input starts and joins when it drops,
-        /// never by the callback. A panic out of the handler is contained at the
-        /// callback's `extern` boundary: it ends the delivery to the handler, and
-        /// [`has_panicked`](Self::has_panicked) reports it.
+        /// `handler` runs on winmm's thread, one call at a time. It must return quickly, and must not
+        /// call winmm or any other multimedia function, which can deadlock there (`MidiInProc`). A
+        /// panic out of it is contained and ends the delivery, which
+        /// [`has_panicked`](Self::has_panicked) reports.
         ///
-        /// `handler` is dropped when the last reference to the input's state goes,
-        /// which can be on winmm's thread after the `Input` has been dropped (a
-        /// callback that was inside when the drop finished leaves last), so its
-        /// destructor must be fit to run there.
-        ///
-        /// winmm answers the device interface query for a device id and refuses a
-        /// handle, so the open cannot ask the open handle which device it is. It
-        /// reads the port's position before `midiInOpen`, and opens only if the
-        /// device there is the one listed, then reads it again once open and
-        /// closes the port (with no reset) unless it still is. Only a shift
-        /// between those two reads that puts the listed device back at the position
-        /// goes unseen.
+        /// It may be dropped on winmm's thread after the `Input`, so its destructor must be fit to run
+        /// there. An input that is never started closes like any other.
         ///
         /// # Errors
         ///
-        /// [`Error::PortMoved`] when the device at the position is not the one
-        /// listed (checked before and after the open); otherwise the failing call: `midiInOpen`
-        /// (`MMSYSERR_ALLOCATED` when another
-        /// application holds the port exclusively,
-        /// `MMSYSERR_BADDEVICEID` when it is
-        /// gone), a buffer's preparation, or the worker's or its wake event's creation.
+        /// Returns [`Error::PortMoved`] when another device is at the port's place in the list. Else it
+        /// returns the call that failed: `midiInOpen` (`MMSYSERR_ALLOCATED` when another program holds
+        /// the port, `MMSYSERR_BADDEVICEID` when it is gone), a buffer's preparation, or the making of the
+        /// worker thread or its event.
+        ///
+        /// # Platform-specific behavior
+        ///
+        /// On Windows this calls `midiInOpen` with `CALLBACK_FUNCTION`, then queues SysEx buffers with
+        /// `midiInAddBuffer`.
+        ///
+        /// winmm opens by position, and will not say which device an open handle is. So the call reads the
+        /// device at the position before `midiInOpen` and again after, and closes the port unless both are
+        /// the listed one. Only a list that shifts and shifts back between the two reads goes unseen.
+        ///
+        /// # Examples
+        ///
+        /// See [`Input`].
         pub fn open(
             port: &InputPort,
             handler: impl FnMut(Event<'_>) + Send + 'static,
@@ -493,16 +531,23 @@ mod call {
             Ok(input)
         }
 
-        /// Starts receiving (`midiInStart`). The time of each [`Event`] counts from this call,
-        /// so a caller that places those times on its own clock reads that clock right before
-        /// it. A call after one that succeeded does nothing.
+        /// Starts receiving. The time of each [`Event`] counts from this call.
+        ///
+        /// To place those times on your own clock, read it right before calling. A call on a started input
+        /// does nothing and is `Ok`, even if the port has been closed since.
         ///
         /// # Errors
         ///
-        /// [`Error::PortClosed`] when the port is not yet started and the driver has closed it
-        /// (`Event::Closed`), so that winmm may have reused its handle; otherwise
-        /// `midiInStart`'s. A call on a started input is `Ok`, whether or not the port has
-        /// been closed since.
+        /// Returns [`Error::PortClosed`] when the driver closed the port before it was started
+        /// ([`Event::Closed`]), else `midiInStart`'s code.
+        ///
+        /// # Platform-specific behavior
+        ///
+        /// On Windows this calls `midiInStart`.
+        ///
+        /// # Examples
+        ///
+        /// See [`Input`].
         pub fn start(&mut self) -> Result<(), Error> {
             if self.started {
                 return Ok(());
@@ -521,9 +566,19 @@ mod call {
             Ok(())
         }
 
-        /// Whether the input still delivers: `false` once its worker could not
-        /// give a buffer back to winmm, after which it goes quiet as its buffers
-        /// fill.
+        /// Returns `false` if the input can no longer give buffers back to winmm.
+        ///
+        /// It then goes quiet as its buffers fill.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_winmm::Input;
+        ///
+        /// fn needs_reopening(input: &Input) -> bool {
+        ///     !input.is_alive() || input.has_panicked()
+        /// }
+        /// ```
         #[must_use]
         pub fn is_alive(&self) -> bool {
             self.owner
@@ -531,8 +586,21 @@ mod call {
                 .is_some_and(|owner| !owner.dead.load(Ordering::Acquire))
         }
 
-        /// The events the handler did not receive: the one whose handler panicked and each
-        /// after it, which count one [`lost`](Losses::lost) each.
+        /// Returns how many events your closure did not get.
+        ///
+        /// A panic in the closure loses the event it panicked on and every one after it.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use tutti_winmm::Input;
+        ///
+        /// fn check(input: &Input) {
+        ///     if input.has_panicked() {
+        ///         println!("{} events not delivered", input.losses().total());
+        ///     }
+        /// }
+        /// ```
         #[must_use]
         pub fn losses(&self) -> Losses {
             self.owner
@@ -540,8 +608,8 @@ mod call {
                 .map_or(Losses::ZERO, |owner| owner.losses.get())
         }
 
-        /// Whether the handler panicked. The panic was contained, and the handler is
-        /// not called again.
+        /// Returns `true` if the closure panicked. The panic was contained, and it is not called again.
+        /// See [`losses`](Self::losses) for an example.
         #[must_use]
         pub fn has_panicked(&self) -> bool {
             self.owner
@@ -551,38 +619,48 @@ mod call {
     }
 
     impl Input {
-        /// Resets and closes the port, then waits for the driver's `MIM_CLOSE`: the
-        /// driver saying it holds nothing of the input's buffers. Unlike a drop, it reports
-        /// what went wrong, as [`File::sync_all`](std::fs::File::sync_all) does for a write that
-        /// failed.
+        /// Closes the port, waiting for the driver to confirm, and reports what went wrong.
         ///
-        /// The wait is bounded, because winmm documents no timeout and a driver that
-        /// never answers must not hang the caller: it waits up to `timeout` for the
-        /// callbacks already running to return, then, after `midiInClose`, up to `timeout`
-        /// for `MIM_CLOSE`; the worker thread that gives buffers back gets up to `timeout`
-        /// to end before either. A driver closes its port in milliseconds, so a few
-        /// seconds is generous. A zero `timeout` looks at each wait once and never waits.
-        /// A drop joins the worker without a limit.
+        /// A drop does the same without waiting for the driver and reports nothing, as with a
+        /// [`std::fs::File`]. A drop does join the worker thread, with no time limit.
         ///
-        /// A close that does not end in `Ok` leaves the state allocated for the life
-        /// of the process, because the OS may still reach it: the same leak a drop
-        /// makes when it cannot finish. A close after the driver closed the port
-        /// (`Event::Closed`) makes no call on the handle, which may be reused, leaks
-        /// the state likewise, and is `Ok`: the driver has closed it.
+        /// winmm sets no time limit of its own, so each wait is bounded by `timeout`: for calls of your
+        /// closure to return, for the worker thread to end, and then for the driver's `MIM_CLOSE`. A
+        /// driver closes in milliseconds, so a few seconds is generous. Zero looks once and never waits.
+        ///
+        /// When the result is not `Ok`, the input's buffers and closure stay allocated for the life of the
+        /// process, because Windows may still use them. After [`Event::Closed`] the call touches nothing,
+        /// leaves them allocated likewise and returns `Ok`.
         ///
         /// # Errors
         ///
-        /// [`Error::CloseInHandler`] when called inside the handler (the input is
-        /// then left to a drop, which leaks it); [`Error::HandlerBusy`] when a
-        /// callback has not returned within the timeout (the port stays open);
-        /// [`Error::WorkerBusy`] when the worker thread has not ended within the
-        /// timeout (the port stays open);
-        /// [`Error::Os`] with the code of the first of `midiInReset`,
-        /// `midiInUnprepareHeader` and `midiInClose` that failed (the close
-        /// is still tried), or
-        /// `SetEvent`'s when the worker could not be woken (the port stays open);
-        /// [`Error::CloseNotConfirmed`] when the driver sent no `MIM_CLOSE` within the
-        /// timeout.
+        /// - [`Error::CloseInHandler`]: called inside the closure.
+        /// - [`Error::HandlerBusy`]: a call of the closure did not return in time. The port stays open.
+        /// - [`Error::WorkerBusy`]: the worker thread did not end in time. The port stays open.
+        /// - [`Error::Os`]: the first of `midiInReset`, `midiInUnprepareHeader` and `midiInClose` to fail
+        ///   (the close is still tried), or `SetEvent` when the worker could not be woken, which leaves
+        ///   the port open.
+        /// - [`Error::CloseNotConfirmed`]: the driver sent no `MIM_CLOSE` in time.
+        ///
+        /// # Platform-specific behavior
+        ///
+        /// On Windows this calls `midiInReset`, which returns the queued buffers, then
+        /// `midiInUnprepareHeader` for each and `midiInClose`.
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use std::time::Duration;
+        /// use tutti_winmm::{Error, Input};
+        ///
+        /// fn stop(input: Input) {
+        ///     match input.close(Duration::from_secs(2)) {
+        ///         Ok(()) => {}
+        ///         Err(Error::HandlerBusy) => println!("the handler is stuck"),
+        ///         Err(error) => println!("{error}"),
+        ///     }
+        /// }
+        /// ```
         pub fn close(mut self, timeout: Duration) -> Result<(), Error> {
             if self
                 .owner

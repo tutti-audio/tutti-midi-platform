@@ -523,6 +523,9 @@ unsafe extern "C" {
     pub(crate) fn snd_seq_port_info_get_capability(info: *const snd_seq_port_info_t) -> c_uint;
     /// The port's `SND_SEQ_PORT_TYPE_*` bits.
     pub(crate) fn snd_seq_port_info_get_type(info: *const snd_seq_port_info_t) -> c_uint;
+    /// Whether the port stays in MIDI 1.0 (alsa-lib 1.2.13 or newer).
+    #[cfg(alsa_ump_create)]
+    pub(crate) fn snd_seq_port_info_get_ump_is_midi1(info: *const snd_seq_port_info_t) -> c_int;
     /// Fill `info` from one of `seq`'s own ports.
     pub(crate) fn snd_seq_get_port_info(
         seq: *mut snd_seq_t,

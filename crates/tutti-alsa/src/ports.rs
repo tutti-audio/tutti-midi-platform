@@ -504,6 +504,11 @@ pub struct PortInfo {
     pub caps: PortCaps,
     /// What the port is.
     pub port_type: PortType,
+    /// Whether the port stays in the MIDI 1.0 Protocol whatever its client declared
+    /// (`snd_seq_port_info_get_ump_is_midi1`): the kernel delivers MIDI 1.0 to it, as the port
+    /// of a MIDI 1.0 Function Block of a MIDI 2.0 device has it. `None` with an alsa-lib older
+    /// than 1.2.13, which cannot say.
+    pub keeps_midi1: Option<bool>,
 }
 
 /// A C string alsa-lib owns, copied: its text, lossily, and empty for NULL.
@@ -552,6 +557,12 @@ fn read_port_info(
             sys::snd_seq_port_info_get_type(record.as_ptr()),
         )
     };
+    #[cfg(alsa_ump_create)]
+    // SAFETY: as above.
+    let keeps_midi1 =
+        Some(unsafe { sys::snd_seq_port_info_get_ump_is_midi1(record.as_ptr()) } != 0);
+    #[cfg(not(alsa_ump_create))]
+    let keeps_midi1 = None;
     Ok(PortInfo {
         address: Address::from_ints(number, port).ok_or(Error::NotAddress {
             client: number,
@@ -560,6 +571,7 @@ fn read_port_info(
         name,
         caps: PortCaps::from_bits(caps),
         port_type: PortType::from_bits(port_type),
+        keeps_midi1,
     })
 }
 
@@ -1213,5 +1225,26 @@ mod tests {
             (kind | PortType::APPLICATION) & PortType::APPLICATION,
             PortType::APPLICATION
         );
+    }
+
+    /// The record's MIDI 1.0 flag is the port's, from a record written with alsa-lib's own
+    /// setters: no sequencer is opened.
+    #[cfg(alsa_ump_create)]
+    #[test]
+    fn a_ports_midi1_flag_is_read_from_its_record() {
+        unsafe extern "C" {
+            fn snd_seq_port_info_set_ump_is_midi1(info: *mut sys::snd_seq_port_info_t, is: i32);
+        }
+        let record = Record::<sys::snd_seq_port_info_t>::new().unwrap();
+        for flag in [true, false] {
+            // SAFETY: `record` is live.
+            unsafe {
+                sys::snd_seq_port_info_set_client(record.as_ptr(), 20);
+                sys::snd_seq_port_info_set_port(record.as_ptr(), 1);
+                snd_seq_port_info_set_ump_is_midi1(record.as_ptr(), i32::from(flag));
+            }
+            let port = read_port_info(&record, 20).unwrap();
+            assert_eq!(port.keeps_midi1, Some(flag));
+        }
     }
 }

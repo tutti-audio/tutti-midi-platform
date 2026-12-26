@@ -755,12 +755,14 @@ fn the_queries_list_clients_and_ports_as_the_sequencer_has_them() {
                 name: "first".to_owned(),
                 caps,
                 port_type: kind,
+                keeps_midi1: Some(false),
             },
             PortInfo {
                 address: Address::new(client.id(), second),
                 name: "second".to_owned(),
                 caps: PortCaps::READ | PortCaps::SUBS_READ,
                 port_type: kind,
+                keeps_midi1: Some(false),
             },
         ]
     );
@@ -843,6 +845,7 @@ fn a_client_and_a_port_are_looked_up_by_number() {
             name: "looked up".to_owned(),
             caps,
             port_type: kind,
+            keeps_midi1: Some(false),
         })
     );
     assert_eq!(

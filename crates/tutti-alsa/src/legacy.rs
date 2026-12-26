@@ -950,6 +950,19 @@ mod tests {
         );
     }
 
+    /// `seq_event.h` gives a pitch bend event's `value` as -8192 to 8191, centred on zero, where
+    /// the wheel of MIDI 1.0 is 0 to `0x3FFF` centred on `0x2000`: what a send writes.
+    #[test]
+    fn a_sent_pitch_bend_is_centred_on_zero() {
+        for (wheel, value) in [(0, -8192_i32), (0x2000, 0), (0x3FFF, 8191)] {
+            let bend = channel_voice::Message::PitchBend(u14(wheel));
+            let ev = channel_voice_event(midi_channel(3), &bend);
+            assert_eq!(ev.type_, sys::SND_SEQ_EVENT_PITCHBEND);
+            assert_eq!(ev.data[0], 3);
+            assert_eq!(ev.data[8..12], value.to_ne_bytes());
+        }
+    }
+
     /// `SND_SEQ_EVENT_PITCHBEND` is Pitch Bend (`En ll mm`, `0x2000` the centre): its `value` is
     /// `-8192..=8191` (`seq_event.h`), the 14 bit value less `0x2000`.
     #[test]

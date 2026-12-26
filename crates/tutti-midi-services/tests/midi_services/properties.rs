@@ -42,10 +42,10 @@ fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
         );
         // A loopback endpoint is MIDI 2.0 and nothing on the other side answers its
         // discovery, so `IsEndpointDiscoveryComplete` stays false (read over 35 s on Windows 11
-        // 25H2 with MIDI Services Preview 15). Microsoft's `MidiEndpointDeviceInformation` page
-        // says it "is true from the moment the endpoint is created" only for "an endpoint that
-        // doesn't use discovery in the protocol, such as a MIDI 1.0 device", and calls it "a
-        // useful hint, not a promise" that "stays false if discovery was stopped partway".
+        // 25H2 with MIDI Services Preview 15). By Microsoft's
+        // `MidiEndpointDeviceInformation` page, only an endpoint with no discovery in its
+        // protocol, a MIDI 1.0 device for one, has it true from the start; a discovery that is
+        // cut off leaves it false, so it is no guarantee.
         assert!(
             !declared_info.discovery_complete,
             "{which:?}: {declared_info:?}"

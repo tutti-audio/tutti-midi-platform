@@ -94,8 +94,8 @@ pub enum Event<'a> {
         /// The time since the input started.
         timestamp: Duration,
     },
-    /// A short message the driver reports invalid (`MIM_ERROR`: "an invalid MIDI
-    /// message is received"), as winmm gives it: the packed `DWORD`, status byte
+    /// A short message the driver reports invalid (`MIM_ERROR`, Microsoft's page of that name),
+    /// as winmm gives it: the packed `DWORD`, status byte
     /// first, low byte first. A `MIM_DATA` word that is not a message (a stray data
     /// byte, or a SysEx status, which winmm sends as a buffer) is delivered the
     /// same way: both are a short message that is not valid, and a handler that
@@ -124,7 +124,7 @@ pub enum Event<'a> {
         /// The time since the input started.
         timestamp: Duration,
     },
-    /// The port was closed (`MIM_CLOSE`, "sent ... when a MIDI input device is closed"). The
+    /// The port was closed (`MIM_CLOSE`, Microsoft's page of that name). The
     /// handle is no longer valid after this message. Nothing is delivered after it. Closing or
     /// dropping the input then makes no call on the handle, which may be reused, and leaks the
     /// input's state (the buffers and the handler) for the life of the process, because the

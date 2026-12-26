@@ -120,7 +120,9 @@ pub struct UmpFunctionBlockUpdate {
 #[non_exhaustive]
 pub enum Notification {
     /// `kMIDIMsgSetupChanged`: some aspect of the MIDI setup changed. No data.
-    /// `MIDIServices.h`: "Should ignore this message if messages 2-6 are handled."
+    /// A program that handles the messages that name what changed (object added and removed,
+    /// property changed, the Thru connection and serial port owner notices) has no need of this
+    /// one (`MIDIServices.h`).
     SetupChanged,
     /// `kMIDIMsgObjectAdded`: a device, entity or endpoint was added.
     ObjectAdded(ObjectAddRemove),

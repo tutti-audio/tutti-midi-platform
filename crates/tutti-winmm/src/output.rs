@@ -249,8 +249,8 @@ mod call {
         ///
         /// # Platform-specific behavior
         ///
-        /// On Windows this calls `midiOutShortMsg`, which may block: it "might not return until the
-        /// message has been sent to the output device" (Microsoft's `midiOutShortMsg` page).
+        /// On Windows this calls `midiOutShortMsg`, which may block: it can return only once the
+        /// device has been given the message (Microsoft's `midiOutShortMsg` page).
         ///
         /// # Examples
         ///

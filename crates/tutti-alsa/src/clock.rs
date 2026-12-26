@@ -122,8 +122,8 @@ impl Client {
 
     /// Starts the allocated queue `queue` and wraps it.
     fn start_allocated(&self, queue: u8) -> Result<Queue, Error> {
-        // SAFETY: `self.as_ptr()` is open; a NULL event is the call's documented
-        // "send directly".
+        // SAFETY: `self.as_ptr()` is open; the call takes a NULL event, and then builds a
+        // direct one of its own (`snd_seq_control_queue`, alsa-lib).
         let rc = unsafe {
             sys::snd_seq_control_queue(
                 self.as_ptr(),

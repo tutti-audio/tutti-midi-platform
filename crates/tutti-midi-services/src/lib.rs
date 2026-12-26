@@ -17,7 +17,7 @@
 //! # Threads
 //!
 //! The crate starts no thread. The API calls back on a thread it owns: the message handler of a
-//! `Connection` ("a thread to process messages", in Microsoft's words, one per connection) and
+//! `Connection` (Microsoft documents one message thread for each connection) and
 //! the change handler of an `EndpointDeviceMonitor` each run one call at a time, because the API
 //! waits for a handler to finish before it calls it again. Which thread a call runs on is the
 //! API's to choose and may differ from one call to the next. A `Session`, a `Connection` and an
@@ -73,11 +73,9 @@
 //! `Windows.Devices.Midi2.dll`. A Windows build that has the API in-box supplies it; on any
 //! other the app ships the DLL beside its executable (the `Windows.Devices.Midi2` NuGet package
 //! puts it there), because the runtime finds it only in the application's directory and the
-//! system directories, never on `PATH`. Microsoft's `MidiApi.IsSystemProvided` page says it
-//! "Returns true when your app is using the copy of the API that comes with Windows, in the
-//! Windows system folder. Returns false when it's using its own copy, such as the one the
-//! Windows.Devices.Midi2 NuGet package puts next to your app." A call without either fails with
-//! `Error::ApiMissing`.
+//! system directories, never on `PATH`. `MidiApi.IsSystemProvided` tells which of the
+//! two is in use, the copy in the Windows system folder or the app's own (Microsoft's page of
+//! that name). A call without either fails with `Error::ApiMissing`.
 //!
 //! No initialization call stands in for the copy at this API version: the C++ sample of
 //! Microsoft's repository (`samples/cpp-winrt/basics`, against `Windows.Devices.Midi2`

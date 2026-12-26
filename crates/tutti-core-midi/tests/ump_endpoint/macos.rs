@@ -144,8 +144,8 @@ fn port() -> Info {
     })
 }
 
-/// The non-commercial manufacturer id, Special ID `7D`, "reserved for non-commercial use
-/// (e.g. schools, research, etc.)" (MIDI 1.0 Detailed Specification, Manufacturer IDs), which
+/// The non-commercial manufacturer id, Special ID `7D`, which is for use that is not sold, as in
+/// teaching and research (MIDI 1.0 Detailed Specification, Manufacturer IDs), and which
 /// the Device Identity carries as three bytes, a one-byte id first and two zero bytes after
 /// it (M2-104 §7.1.3), with a family, model and revision whose bytes differ, so a swapped
 /// byte shows.
@@ -159,8 +159,7 @@ fn identity() -> IdentityReply {
     }
 }
 
-/// A JR Timestamp of 0x1234 ticks (M2-104 §7.2.2.2: "The JR Timestamp message defines the time
-/// of the following message(s)").
+/// A JR Timestamp of 0x1234 ticks, the time of what follows it (M2-104 §7.2.2.2).
 fn jr_timestamp() -> Ump {
     Ump::masked([0x0020_1234, 0, 0, 0])
 }
@@ -234,8 +233,7 @@ fn listed(id: &str) -> EndpointInfo {
 /// blocks are static and counted, and each block's Groups, direction, UI hint,
 /// MIDI 1.0 port field and SysEx 8 streams are the ones given. The endpoint
 /// carries the name, Device Identity and Product Instance Id it was created with
-/// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 bytes ("shall not be any longer
-/// than 42 bytes", §7.1.5).
+/// (§7.1.3, §7.1.5), the Product Instance Id at its longest, 42 bytes (§7.1.5).
 pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     let (endpoint, _blocks, id) = endpoint(|_| {});
     let ours = listed(&id);
@@ -337,8 +335,8 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
 
 /// What an output port sends to the endpoint's destination reaches the callback
 /// it was created with, as it does for a bare virtual destination (M2-104 §1.6.1: a
-/// UMP Endpoint is a MIDI Endpoint, "a Device which is an original source of MIDI messages or
-/// final consumer of MIDI messages"). CoreMIDI sends the endpoint
+/// UMP Endpoint is a MIDI Endpoint, where messages start or are finally taken in). CoreMIDI
+/// sends the endpoint
 /// messages of its own first (MIDI-CI Discovery), so the callback is read until
 /// the one sent arrives.
 pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {

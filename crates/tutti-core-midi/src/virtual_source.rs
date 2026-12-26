@@ -106,8 +106,8 @@ impl VirtualSource {
     /// Sends one message to those reading the source, stamped `at`.
     ///
     /// A virtual source puts the time on what it sends: 0 is not "now" here, and readers take it as
-    /// the time 0 (`MIDIServices.h`: "the driver or virtual source is responsible for putting proper
-    /// timestamps in the packets"). For "now", pass [`HostTime::now`].
+    /// the time 0: the times in the packets are the source's to set (`MIDIReceivedEventList` in
+    /// `MIDIServices.h`). For "now", pass [`HostTime::now`].
     ///
     /// Core MIDI copies the message's words before the call returns. See [`VirtualSource`] for an
     /// example.

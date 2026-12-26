@@ -603,7 +603,8 @@ mod tests {
         );
     }
 
-    /// "00 and 00 00 00 are not to be used" as a manufacturer id, and every byte is 7 bits: an
+    /// Zero is no manufacturer id, in one byte or in three (MIDI 1.0 Detailed Specification,
+    /// Manufacturer IDs), and every byte is 7 bits: an
     /// identity that breaks either, or has a byte array of the wrong length, is none.
     #[test]
     fn an_identity_that_is_no_reply_is_none() {

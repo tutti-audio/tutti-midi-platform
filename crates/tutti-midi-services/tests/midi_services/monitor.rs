@@ -54,8 +54,9 @@ fn a_started_monitor_reports_each_listed_endpoint_as_added() {
 }
 
 /// **A started monitor reports the end of its first pass after every endpoint the service
-/// lists**: `EnumerationCompleted` is "raised when the first pass of finding devices is done",
-/// so each loopback endpoint is `Added` before it, and it is reported once.
+/// lists**: `EnumerationCompleted` marks the end of the first search for devices (Microsoft's
+/// `MidiEndpointDeviceWatcher` page), so each loopback endpoint is `Added` before it, and it is
+/// reported once.
 #[test]
 fn a_started_monitor_reports_the_end_of_its_first_pass_after_the_listed_endpoints() {
     ensure_service_available().expect("the MIDI service is available");

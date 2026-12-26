@@ -212,10 +212,10 @@ fn a_send_far_ahead_is_refused_as_a_timestamp_out_of_range() {
 
 /// How far ahead the service takes a send on Windows 11 25H2 (build 26200.10251) with Windows
 /// MIDI Services Preview 15: about 20 s (taken at 20.0 s and refused at 20.1 s, bisected on a
-/// loopback, the same on every run). Microsoft's `MidiClock` page says of
-/// `TimestampConstantMessageQueueMaximumFutureTicks`, which reads 3e9 ticks here, "How far
-/// ahead you can schedule a message, in ticks. It's currently five minutes." so the service
-/// does not do what the constant says. A service that honours the constant fails
+/// loopback, the same on every run). Microsoft's `MidiClock` page gives
+/// `TimestampConstantMessageQueueMaximumFutureTicks`, which reads 3e9 ticks here, as the most a
+/// message can be scheduled ahead, five minutes, so the service does not do what the constant
+/// says. A service that honours the constant fails
 /// `a_send_just_over_the_observed_limit_is_refused`, which says the limit moved.
 const OBSERVED_LIMIT_SECONDS: u64 = 20;
 

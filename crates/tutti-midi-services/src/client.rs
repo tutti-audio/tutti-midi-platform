@@ -75,8 +75,7 @@ impl Session {
     /// further ahead fails with `Error::TimestampOutOfRange`.
     ///
     /// The service does not take sends as far ahead as this says. Microsoft's `MidiClock` page
-    /// reads "How far ahead you can schedule a message, in ticks. It's currently five minutes."
-    /// and the constant is 3e9 ticks (300 s at the clock's 10 MHz), yet on Windows 11 25H2
+    /// gives the figure as five minutes, and the constant is 3e9 ticks (300 s at the clock's 10 MHz), yet on Windows 11 25H2
     /// (build 26200.10251) with Windows MIDI Services Preview 15 the service takes a send 20.0 s
     /// ahead and refuses one 20.1 s ahead. The constant is the most a send can ask for; the
     /// service may refuse a send earlier, with `Error::TimestampOutOfRange`.

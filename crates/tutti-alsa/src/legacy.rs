@@ -253,7 +253,8 @@ impl LegacyEvent {
 }
 
 /// The 14 bit pitch bend wheel's centre, which `SND_SEQ_EVENT_PITCHBEND` counts from: its data
-/// is "from -8192 to 8191" (`seq_event.h`), the spec's `0x2000`-centred value less this.
+/// is signed, -8192 to 8191 about a centre of 0 (`seq_event.h`), the specification's
+/// `0x2000`-centred value less this.
 const PITCH_BEND_CENTER: i32 = U14::CENTER.get() as i32;
 
 /// `snd_seq_ev_note_t`: `channel`, `note`, `velocity`, `off_velocity`, then `duration`.

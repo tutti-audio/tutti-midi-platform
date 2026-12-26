@@ -4,8 +4,7 @@
 const HEADER_WORDS: usize = 2;
 /// Words of a packet's header: its 64-bit time timestamp and its word count.
 const PACKET_HEADER_WORDS: usize = 3;
-/// The most bytes of an event list CoreMIDI takes (`MIDIEventListAdd`: "The maximum
-/// size of a event list is 65536 bytes").
+/// The most bytes of an event list CoreMIDI takes (`MIDIEventListAdd` in `MIDIServices.h`).
 const EVENT_LIST_MAX_BYTES: usize = 65_536;
 /// The most 32-bit words of one event list, headers included: 65 536 bytes (`MIDIEventListAdd`).
 ///
@@ -152,8 +151,9 @@ mod coremidi {
         ///
         /// Returns [`Error::EventListFull`] when the messages and Core MIDI's headers do not fit in
         /// 65 536 bytes. It never does when [`event_list_words`] of them is at most
-        /// [`EVENT_LIST_MAX_WORDS`]. A longer batch is refused rather than split, so split it yourself
-        /// (`MIDIEventListAdd`: "Large sysex messages must be sent in smaller event lists").
+        /// [`EVENT_LIST_MAX_WORDS`]. A longer batch is refused rather than split, so split it yourself:
+        /// a long System Exclusive message goes in several lists (`MIDIEventListAdd` in
+        /// `MIDIServices.h`).
         ///
         /// Returns [`Error::Os`] when Core MIDI refuses the send, as when the destination has gone.
         ///
@@ -344,7 +344,8 @@ mod coremidi {
     /// # Ok::<(), tutti_core_midi::Error>(())
     /// ```
     pub fn flush_all_output() -> Result<(), Error> {
-        // SAFETY: a plain call; the null reference is the documented "all destinations".
+        // SAFETY: a plain call; `MIDIServices.h` gives the null reference the meaning of every
+        // destination.
         let status = unsafe { MIDIFlushOutput(0) };
         Error::check(Operation::MIDIFlushOutput, status)
     }

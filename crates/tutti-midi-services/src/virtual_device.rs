@@ -75,8 +75,13 @@ impl Session {
     /// # Errors
     ///
     /// `Error::ApiMissing` when the API is not present, `Error::Os` when a call fails and
-    /// `Error::Refused` when the service creates no device, for example because another has its
-    /// Product Instance Id, or does not open the connection to it.
+    /// `Error::Refused` when the service creates no device, or does not open the connection to
+    /// it. It creates none, for example, when another device has the Product Instance Id, or
+    /// when the service has only just started, as [`ensure_service_available`] may have done:
+    /// in a Windows 11 virtual machine it created none 12 seconds after its start, and did 20
+    /// seconds after.
+    ///
+    /// [`ensure_service_available`]: crate::ensure_service_available
     pub fn create_virtual_device<F>(
         &self,
         config: &VirtualDeviceCreationConfig<'_>,

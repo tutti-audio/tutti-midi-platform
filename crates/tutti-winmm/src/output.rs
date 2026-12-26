@@ -39,7 +39,8 @@ mod call {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use tutti_midi1::data_format::system_exclusive;
-    use tutti_midi1::{MidiChannel, U7, channel_voice, system};
+    use tutti_midi1::{MidiChannel, channel_voice, system};
+    use tutti_ump::sysex7::Payload;
 
     use super::{pack_channel_voice, pack_system};
     use crate::error::{Error, Operation, check, last_os_error_of};
@@ -325,8 +326,8 @@ mod call {
         /// # Examples
         ///
         /// See [`done_event`](Self::done_event) for an example of sending and waiting.
-        pub fn send_sysex(&mut self, payload: &[U7]) -> Result<(), Error> {
-            let message: Vec<u8> = system_exclusive(payload).collect();
+        pub fn send_sysex(&mut self, payload: Payload<'_>) -> Result<(), Error> {
+            let message: Vec<u8> = system_exclusive(payload.bytes()).collect();
             let length = u32::try_from(message.len()).map_err(|source| Error::TooLong {
                 len: message.len(),
                 source,
@@ -435,11 +436,11 @@ mod call {
         ///
         /// ```no_run
         /// use std::os::windows::io::AsRawHandle;
-        /// use tutti_midi1::U7;
+        /// use tutti_ump::sysex7::Payload;
         /// use tutti_winmm::{Error, Output};
         /// use windows_sys::Win32::System::Threading::WaitForSingleObject;
         ///
-        /// fn send_and_wait(output: &mut Output, payload: &[U7]) -> Result<(), Error> {
+        /// fn send_and_wait(output: &mut Output, payload: Payload<'_>) -> Result<(), Error> {
         ///     output.send_sysex(payload)?;
         ///     while !output.free_long()? {
         ///         let event = output.done_event().as_raw_handle();

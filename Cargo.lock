@@ -690,6 +690,7 @@ dependencies = [
  "tutti-rt-lock",
  "tutti-rt-metrics",
  "tutti-rt-panic",
+ "tutti-ump",
  "tutti-units",
  "windows-sys 0.101.0",
 ]

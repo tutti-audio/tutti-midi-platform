@@ -3,7 +3,6 @@
 
 use std::os::raw::c_uint;
 
-use tutti_midi1::device_inquiry::IdentityReply;
 use tutti_ump::discovery::Endpoint;
 use tutti_ump::function_block::GroupsSpanned;
 use tutti_ump::stream::{EndpointName, ProductInstanceId};
@@ -43,8 +42,8 @@ impl Client {
     /// version as given. It calls `snd_seq_create_ump_endpoint`, then `snd_seq_create_ump_block`
     /// for each block.
     ///
-    /// The record's Device Identity is the Endpoint's own, else `fallback_identity`; with neither,
-    /// the record holds none.
+    /// The record's Device Identity is the Endpoint's own; an Endpoint with none records none
+    /// (M2-104 section 7.1.3 makes the Notification one an Endpoint may send).
     ///
     /// Needs alsa-lib 1.2.13 or newer.
     ///
@@ -73,24 +72,17 @@ impl Client {
     ///     .build()?;
     ///
     /// let client = Client::open("piano", MidiVersion::Midi2)?;
-    /// let port = client.create_ump_endpoint(&endpoint, None)?;
+    /// let port = client.create_ump_endpoint(&endpoint)?;
     /// assert_eq!(port.get(), 0);
     /// # Ok(())
     /// # }
     /// ```
-    pub fn create_ump_endpoint(
-        &self,
-        endpoint: &Endpoint,
-        fallback_identity: Option<IdentityReply>,
-    ) -> Result<PortId, Error> {
+    pub fn create_ump_endpoint(&self, endpoint: &Endpoint) -> Result<PortId, Error> {
         let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
         let record = info.as_ptr();
         let endpoint_info = endpoint.endpoint_info();
         let cname = c_name_or_empty(endpoint.name().map(EndpointName::as_str))?;
-        let identity_numbers = endpoint
-            .identity()
-            .or(fallback_identity.as_ref())
-            .map(IdentityNumbers::from_device);
+        let identity_numbers = endpoint.identity().map(IdentityNumbers::from_device);
         let product_id = c_name_or_empty(
             endpoint
                 .product_instance_id()

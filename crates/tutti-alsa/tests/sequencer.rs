@@ -541,10 +541,10 @@ fn a_created_ump_endpoint_has_its_endpoint_and_group_ports_and_routes() {
     let name = unique("endpoint");
     let description = endpoint(&name);
     let port = device
-        .create_ump_endpoint(&description, None)
+        .create_ump_endpoint(&description)
         .expect("an Endpoint");
     let busy = device
-        .create_ump_endpoint(&description, None)
+        .create_ump_endpoint(&description)
         .expect_err("a second Endpoint");
     assert!(busy.is_busy(), "{busy}");
     assert_eq!(busy.raw_os_error(), Some(-libc::EBUSY));
@@ -652,7 +652,7 @@ fn an_endpoint_has_a_group_port_up_to_the_last_group_a_block_spans() {
             );
         }
         device
-            .create_ump_endpoint(&description.build().expect("an Endpoint"), None)
+            .create_ump_endpoint(&description.build().expect("an Endpoint"))
             .expect("an Endpoint");
         assert_eq!(
             listed_ports(&looker, device.id())

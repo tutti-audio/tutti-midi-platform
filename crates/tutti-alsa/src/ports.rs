@@ -409,13 +409,13 @@ impl PortType {
     pub const MIDI_GM2: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GM2);
     /// `SND_SEQ_PORT_TYPE_MIDI_UMP`: The port carries Universal MIDI Packets.
     pub const MIDI_UMP: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_UMP);
-    /// `SND_SEQ_PORT_TYPE_SYNTH`: The port takes the sequencer's sample events (`SND_SEQ_EVENT_SAMPLE_xxx`), which are no MIDI.
+    /// `SND_SEQ_PORT_TYPE_SYNTH`: The port takes the sequencer's sample events (`SND_SEQ_EVENT_SAMPLE_xxx`), which are not MIDI.
     pub const SYNTH: Self = Self(sys::SND_SEQ_PORT_TYPE_SYNTH);
-    /// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events sent at once.
+    /// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events sent directly.
     pub const DIRECT_SAMPLE: Self = Self(sys::SND_SEQ_PORT_TYPE_DIRECT_SAMPLE);
-    /// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events, sent at once or queued.
+    /// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events, sent directly or through a queue.
     pub const SAMPLE: Self = Self(sys::SND_SEQ_PORT_TYPE_SAMPLE);
-    /// `SND_SEQ_PORT_TYPE_HARDWARE`: A port of a piece of hardware.
+    /// `SND_SEQ_PORT_TYPE_HARDWARE`: The port of a physical device.
     pub const HARDWARE: Self = Self(sys::SND_SEQ_PORT_TYPE_HARDWARE);
     /// `SND_SEQ_PORT_TYPE_SOFTWARE`: A port made by a program or driver alone.
     pub const SOFTWARE: Self = Self(sys::SND_SEQ_PORT_TYPE_SOFTWARE);

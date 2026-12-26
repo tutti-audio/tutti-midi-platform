@@ -1,2 +1,3 @@
 /target
 /target-*
+/crates/tutti-midi-services/regen/target

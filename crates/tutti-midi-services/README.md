@@ -1,6 +1,6 @@
 # tutti-midi-services
 
-Safe Rust bindings to Windows MIDI Services (the `Windows.Devices.Midi2` API): listing MIDI endpoints with their properties and Function Blocks, and sending and receiving MIDI 2.0 Universal MIDI Packets through them.
+Safe Rust bindings to Windows MIDI Services (the `Windows.Devices.Midi2` API): listing MIDI endpoints with their properties and Function Blocks, sending and receiving MIDI 2.0 Universal MIDI Packets through them, and creating virtual devices that other apps connect to.
 
 It is empty off Windows.
 

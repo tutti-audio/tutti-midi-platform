@@ -14,7 +14,8 @@ use crate::call::{abi, call, count_undelivered};
 use crate::clock::Clock;
 use crate::sys::Windows::Devices::Midi2::IMidiEndpointConnectionSource;
 use crate::sys::Windows::Devices::Midi2::{
-    IMidiMessageReceivedEventSource, MidiEndpointConnection, MidiEndpointConnectionSettings,
+    IMidiEndpointMessageProcessingPlugin, IMidiMessageReceivedEventSource, MidiEndpointConnection,
+    MidiEndpointConnectionSettings, MidiMessageProcessingPluginAddResult,
     MidiMessageReceivedEventArgs, MidiSendMessageResults, MidiSession,
 };
 use crate::sys::Windows::Foundation::TypedEventHandler;
@@ -101,14 +102,15 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Creates the connection (with `settings`, or the service's defaults for `None`),
-    /// registers the handlers it is given, then opens it: the service sends nothing before
-    /// the open, and its events are attached before it.
+    /// Creates the connection (with `settings`, or the service's defaults for `None`), adds
+    /// `plugin` if there is one, registers the handlers it is given, then opens it: the service
+    /// takes a plugin and sends nothing before the open, and its events are attached before it.
     pub(crate) fn open<F, G>(
         session: &MidiSession,
         clock: Clock,
         endpoint_id: &str,
         settings: Option<ConnectionSettings>,
+        plugin: Option<&IMidiEndpointMessageProcessingPlugin>,
         on_message: Option<F>,
         on_device: Option<G>,
     ) -> Result<Self, Error>
@@ -119,10 +121,13 @@ impl Connection {
         let (connection, id) = create_connection(session, endpoint_id, settings)?;
         let fuse = Arc::new(Fuse::new());
         let losses = SharedCounter::new();
-        let tokens = match register(&connection, &fuse, &losses, on_message, on_device) {
+        let registered = plugin
+            .map_or(Ok(()), |plugin| add_plugin(&connection, plugin))
+            .and_then(|()| register(&connection, &fuse, &losses, on_message, on_device));
+        let tokens = match registered {
             Ok(tokens) => tokens,
             Err(e) => {
-                // The registration's error is the one to report.
+                // The error that came first is the one to report.
                 let _ = disconnect(session, id);
                 return Err(e);
             }
@@ -400,6 +405,26 @@ fn create_connection(
         .map_err(Error::os_failure(Operation::QueryInterface))?;
     let id = call!(Operation::ConnectionId, source, ConnectionId() -> windows_core::GUID)?;
     Ok((connection, id))
+}
+
+/// Adds `plugin` to the connection.
+fn add_plugin(
+    connection: &MidiEndpointConnection,
+    plugin: &IMidiEndpointMessageProcessingPlugin,
+) -> Result<(), Error> {
+    let added = call!(
+        Operation::AddMessageProcessingPlugin,
+        *connection,
+        AddMessageProcessingPlugin(windows_core::Interface::as_raw(plugin))
+            -> MidiMessageProcessingPluginAddResult
+    )?;
+    if added == MidiMessageProcessingPluginAddResult::Succeeded {
+        Ok(())
+    } else {
+        Err(Error::Refused {
+            operation: Operation::AddMessageProcessingPlugin,
+        })
+    }
 }
 
 /// Registers the handlers `connection` is given, and returns their tokens.

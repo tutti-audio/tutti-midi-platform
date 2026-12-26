@@ -1,6 +1,6 @@
 //! Safe bindings to Windows MIDI Services, the `Windows.Devices.Midi2` WinRT API: listing
 //! MIDI endpoints, reporting their arrivals and removals, and sending and receiving UMP through a
-//! connection.
+//! connection, also as a virtual device that other apps connect to.
 //!
 //! The crate is empty off Windows, except for the parts that make no OS call: the timestamp
 //! arithmetic (`TimestampFrequency`) and the reading of an endpoint's Endpoint Info and
@@ -35,6 +35,8 @@
 //!   `Endpoint`s with what each declares (`EndpointInfo`).
 //! - `Session` is the app's session with the service. `Session::connect` opens a
 //!   `Connection` to an endpoint, which sends and receives UMP.
+//! - `Session::create_virtual_device` creates a `VirtualDevice`, an endpoint that other apps
+//!   connect to, from a `VirtualDeviceCreationConfig`.
 //! - `EndpointDeviceMonitor` reports the endpoints added, removed and updated as
 //!   `Notification`s.
 //! - `Error` names the cause, and `Operation` the WinRT member that failed.
@@ -138,6 +140,8 @@ mod ports;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code, unreachable_pub))]
 mod transmission;
+#[cfg(windows)]
+mod virtual_device;
 
 #[cfg(windows)]
 pub use client::{ConnectionBuilder, Session, ensure_service_available};
@@ -157,6 +161,8 @@ pub use notification::{EndpointDeviceMonitor, Notification};
 pub use ports::{Endpoint, endpoint, endpoints};
 #[cfg(windows)]
 pub use sys::Windows::Devices::Midi2::Enumeration::MidiEndpointDeviceInformationFilters;
+#[cfg(windows)]
+pub use virtual_device::{VirtualDevice, VirtualDeviceCreationConfig};
 
 // The README's example compiles where the crate has its API.
 #[cfg(all(doctest, windows))]
@@ -176,6 +182,7 @@ mod tests {
         send_sync::<Session>();
         send_sync::<Connection>();
         send_sync::<EndpointDeviceMonitor>();
+        send_sync::<VirtualDevice>();
         send_sync::<Endpoint>();
         send_sync::<EndpointInfo>();
         send_sync::<GroupTerminalBlock>();

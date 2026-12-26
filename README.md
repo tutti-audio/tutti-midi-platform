@@ -32,8 +32,8 @@ The crates use the specification crates of [tutti-midi-spec](https://github.com/
 ## Testing
 
 CI runs every suite that a hosted runner can run: Linux, macOS (the CoreMIDI suites beside a client kept alive while they run)
-and Windows (everything in `tutti-winmm` and `tutti-midi-services` that needs no MIDI service). Four suites need a machine
-a hosted runner is not.
+Windows Server (everything in `tutti-winmm` and `tutti-midi-services` that needs no MIDI service) and Windows 11 on arm64
+(`tutti-midi-services` against the MIDI service). Three suites need a machine a hosted runner is not.
 
 The ALSA `sequencer` suite (`tutti-alsa`'s `tests/sequencer.rs`) sends through the kernel's sequencer, and a hosted Linux
 runner has no `snd-seq` module, so CI lints it and does not run it. Run it locally, on Linux with `snd-seq` loaded
@@ -46,8 +46,8 @@ cargo nextest run -p tutti-alsa --features sequencer-tests
 cargo nextest run --workspace --all-features --locked
 ```
 
-Three Windows suites need a Windows 11 machine, because a hosted runner is Windows Server, which has neither
-the Windows MIDI Services service nor the built-in GS synth:
+Three Windows suites need Windows 11, because Windows Server has neither the Windows MIDI Services service nor the
+built-in GS synth. CI runs the first of them:
 
 ```text
 cargo nextest run -p tutti-midi-services --features services-tests   # the service's diagnostic loopback endpoints

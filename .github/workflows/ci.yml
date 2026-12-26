@@ -102,7 +102,7 @@ jobs:
   # synth (`synth-tests`) and a loopback pair of the service (`loopback-tests`) do not run here:
   # a hosted runner is Windows Server, which has neither the service (`midisrv` ships with
   # Windows 11 only; its transports installer refuses Server) nor the synth. They run on a
-  # Windows 11 machine (README, "Testing"); the `windows` job above runs the rest.
+  # Windows 11 machine (CONTRIBUTING.md, "Testing"); the `windows` job above runs the rest.
 
   # The registry in tutti-winmm's `lifetime.rs` is compiled on every target, and its loom
   # model checks every interleaving of an OS callback with the teardown.

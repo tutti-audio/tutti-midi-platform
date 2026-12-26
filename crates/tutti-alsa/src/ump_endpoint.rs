@@ -107,13 +107,10 @@ impl Client {
                 ))
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        // The end of the last Group any block spans.
+        // alsa-lib takes at least one Group.
         let num_groups = endpoint
-            .blocks()
-            .iter()
-            .map(|block| block.groups().first().get() + block.groups().span().get())
-            .max()
-            .unwrap_or(GroupsSpanned::MIN.get());
+            .groups_spanned()
+            .map_or(GroupsSpanned::MIN.get(), GroupsSpanned::get);
         // SAFETY: `info` is a live record; `cname`, `product_id` and `identity_numbers.revision`
         // outlive the calls that copy them.
         unsafe {

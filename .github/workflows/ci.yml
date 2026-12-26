@@ -126,7 +126,13 @@ jobs:
           $zip = [System.IO.Compression.ZipFile]::OpenRead($package)
           $entry = $zip.GetEntry('runtimes/win-arm64/native/Windows.Devices.Midi2.dll')
           if (-not $entry) { throw 'the package has no arm64 DLL' }
-          [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, 'target/debug/deps/Windows.Devices.Midi2.dll', $true)
+          $list = cargo nextest list -p tutti-midi-services --features services-tests --locked --list-type binaries-only --message-format json | ConvertFrom-Json
+          $binaries = @($list.'rust-binaries'.PSObject.Properties.Value)
+          if ($binaries.Count -eq 0) { throw 'nextest lists no test binaries' }
+          foreach ($binary in $binaries) {
+            $dll = Join-Path (Split-Path $binary.'binary-path') 'Windows.Devices.Midi2.dll'
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dll, $true)
+          }
           $zip.Dispose()
           $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
           Write-Output "Windows build $($version.CurrentBuild).$($version.UBR)"

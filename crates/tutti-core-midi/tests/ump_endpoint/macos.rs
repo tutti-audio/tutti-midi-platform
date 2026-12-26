@@ -220,7 +220,8 @@ fn listed(id: &str) -> EndpointInfo {
         .expect("CoreMIDI lists the endpoints")
         .into_iter()
         .find(|e| {
-            e.product_instance_id
+            e.report
+                .product_instance_id
                 .as_ref()
                 .map(ProductInstanceId::as_str)
                 == Some(id)
@@ -239,26 +240,32 @@ pub(crate) fn an_endpoint_lists_the_blocks_it_was_created_with() {
     let (endpoint, _blocks, id) = endpoint(|_| {});
     let ours = listed(&id);
     assert!(
-        ours.name
+        ours.report
+            .name
             .as_deref()
             .is_some_and(|name| name.starts_with("tutti-core-midi-test-endpoint")),
         "the endpoint reads the name it was created with"
     );
-    assert_eq!(ours.protocol, MaybeReserved::Value(Protocol::Midi2));
+    assert_eq!(
+        ours.report.protocol,
+        Some(MaybeReserved::Value(Protocol::Midi2))
+    );
     assert!(
-        ours.protocols
+        ours.report
+            .protocols
             .is_some_and(|offered| offered.contains(Protocol::Midi2)),
         "an endpoint created in the MIDI 2.0 Protocol supports it"
     );
-    assert!(ours.static_function_blocks);
+    assert!(ours.report.static_function_blocks);
     assert_eq!(
-        ours.number_of_function_blocks,
+        ours.report.number_of_function_blocks,
         MaybeReserved::Value(Count::new(2).unwrap())
     );
     assert!(ours.source_unique_id.is_some() && ours.destination_unique_id.is_some());
-    assert_eq!(ours.identity, Some(identity()));
+    assert_eq!(ours.report.identity, Some(identity()));
     let named = |name: &str| {
-        ours.blocks
+        ours.report
+            .blocks
             .iter()
             .find(|b| b.name.as_deref() == Some(name))
             .expect("the block is listed")

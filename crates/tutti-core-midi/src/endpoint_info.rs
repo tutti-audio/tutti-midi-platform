@@ -100,50 +100,31 @@ mod coremidi {
     use tutti_midi1::U14;
     use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
     use tutti_midi1::sysex::ManufacturerId;
-    use tutti_ump::discovery::Protocols;
-    use tutti_ump::function_block::{Count, FunctionBlockInfo};
+    use tutti_ump::discovery::{EndpointReport, Protocols};
+    use tutti_ump::function_block::FunctionBlockInfo;
     use tutti_ump::reserved::MaybeReserved;
-    use tutti_ump::stream::{ProductInstanceId, Protocol};
+    use tutti_ump::stream::Protocol;
 
-    /// A MIDI 2.0 device as Core MIDI reports it (`MIDIUMPEndpoint`).
-    ///
-    /// It has what the specification's notifications carry (M2-104): the Endpoint's name, protocols,
-    /// identity and Function Blocks, and the ids of its source and destination. List them with
-    /// [`endpoints`].
+    /// A MIDI 2.0 device as Core MIDI reports it (`MIDIUMPEndpoint`): what it says of itself, and
+    /// the ids of its source and destination. List them with [`endpoints`].
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct EndpointInfo {
-        /// Its name (`MIDIUMPEndpoint.name`, "the UTF-8 encoded name of the UMP
-        /// endpoint": what an Endpoint Name Notification carries, M2-104 §7.1.4), when
-        /// it is not empty.
-        pub name: Option<String>,
-        /// `MIDIProtocol`, the protocol in use: `kMIDIProtocol_1_0` is 1 and
-        /// `kMIDIProtocol_2_0` is 2, anything else reserved.
-        pub protocol: MaybeReserved<Protocol>,
-        /// The Protocols it supports (`supportedMIDIProtocols`; the endpoint may
-        /// negotiate MIDI 2.0 later even while `protocol` is MIDI 1.0), `None` when it
-        /// supports neither.
-        pub protocols: Option<Protocols>,
-        /// The Function Blocks never change (`hasStaticFunctionBlocks`).
-        pub static_function_blocks: bool,
-        /// How many Function Blocks it has.
-        pub number_of_function_blocks: MaybeReserved<Count>,
-        /// Receives JR Timestamps (`hasJRTSReceiveCapability`).
-        pub rx_jr: bool,
-        /// Transmits JR Timestamps (`hasJRTSTransmitCapability`).
-        pub tx_jr: bool,
-        // CoreMIDI reports no UMP version, so none is read here.
+        /// What the specification's notifications carry (M2-104), as Core MIDI reports it:
+        ///
+        /// - `name` is `MIDIUMPEndpoint.name`, when it is not empty;
+        /// - `version` is `None`, since Core MIDI reports no UMP version;
+        /// - `protocol` is `MIDIProtocol`, the protocol in use (`kMIDIProtocol_1_0` is 1 and
+        ///   `kMIDIProtocol_2_0` is 2, anything else reserved), and `protocols` those it supports
+        ///   (`supportedMIDIProtocols`; it may negotiate MIDI 2.0 later even while `protocol` is
+        ///   MIDI 1.0);
+        /// - `identity` is `deviceInfo`, when its bytes form one, and `product_instance_id` is
+        ///   `productInstanceID`, when it is not empty and is as M2-104 section 7.1.5 has it.
+        pub report: EndpointReport,
         /// The unique id of the endpoint's source (what a device sends from), when
         /// it has one.
         pub source_unique_id: Option<UniqueId>,
         /// The unique id of its destination, when it has one.
         pub destination_unique_id: Option<UniqueId>,
-        /// Its Device Identity (`deviceInfo`), when its bytes form one.
-        pub identity: Option<IdentityReply>,
-        /// Its Product Instance Id (`productInstanceID`), when it is one: not empty, and as
-        /// M2-104 §7.1.5 has it.
-        pub product_instance_id: Option<ProductInstanceId>,
-        /// Its Function Blocks.
-        pub blocks: Vec<FunctionBlockInfo>,
     }
 
     /// Returns every UMP Endpoint Core MIDI knows now.
@@ -169,7 +150,8 @@ mod coremidi {
     ///
     /// ```no_run
     /// for endpoint in tutti_core_midi::endpoints()? {
-    ///     println!("{:?}: {} blocks", endpoint.name, endpoint.blocks.len());
+    ///     let report = &endpoint.report;
+    ///     println!("{:?}: {} blocks", report.name, report.blocks.len());
     /// }
     /// # Ok::<(), tutti_core_midi::Error>(())
     /// ```
@@ -225,21 +207,24 @@ mod coremidi {
             .map(|b| block_info(&b))
             .collect::<Result<Vec<FunctionBlockInfo>, Error>>()?;
         Ok(EndpointInfo {
-            name: (!name.is_empty()).then_some(name),
-            protocol: MaybeReserved::from_raw(byte("protocol", protocol)?),
-            protocols: Protocols::from_bits(
-                supported.contains(MIDIUMPProtocolOptions::MIDI1),
-                supported.contains(MIDIUMPProtocolOptions::MIDI2),
-            ),
-            static_function_blocks: is_static,
-            number_of_function_blocks: block_count(blocks.len())?,
-            rx_jr,
-            tx_jr,
             source_unique_id: UniqueId::from_object(source),
             destination_unique_id: UniqueId::from_object(destination),
-            identity: identity_from_device_info(&device),
-            product_instance_id: product_instance_id(&instance),
-            blocks,
+            report: EndpointReport {
+                name: (!name.is_empty()).then_some(name),
+                version: None,
+                protocol: Some(MaybeReserved::from_raw(byte("protocol", protocol)?)),
+                protocols: Protocols::from_bits(
+                    supported.contains(MIDIUMPProtocolOptions::MIDI1),
+                    supported.contains(MIDIUMPProtocolOptions::MIDI2),
+                ),
+                static_function_blocks: is_static,
+                number_of_function_blocks: block_count(blocks.len())?,
+                rx_jr,
+                tx_jr,
+                identity: identity_from_device_info(&device),
+                product_instance_id: product_instance_id(&instance),
+                blocks,
+            },
         })
     }
 

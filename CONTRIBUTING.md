@@ -19,6 +19,8 @@ cargo nextest run --workspace --all-features --locked
 cargo test --workspace --all-features --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 cargo deny check
+ci/check-revisions.sh Cargo.lock
+ci/check-revisions-test.sh
 ```
 
 `.github/workflows/ci.yml` also lints the macOS and Windows crates for their own targets from

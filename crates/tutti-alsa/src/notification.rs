@@ -6,8 +6,29 @@ use crate::ports::{Address, PortId};
 use crate::sys;
 use tutti_ump::function_block::Number;
 
-/// An announcement from the system announce port, with the client (and port)
-/// it names.
+/// What the system announce port says: a client or port started, exited or changed.
+///
+/// Subscribe a port to [`Address::ANNOUNCE`] and these arrive as
+/// [`Event::Notification`](crate::Event::Notification).
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_alsa::{Client, Event, Notification};
+///
+/// fn changes(client: &Client) -> Result<(), tutti_alsa::Error> {
+///     while let Some(event) = client.read_event()? {
+///         if let Event::Notification { notification, .. } = event {
+///             match notification {
+///                 Notification::PortStart(address) => println!("{address} appeared"),
+///                 Notification::PortExit(address) => println!("{address} left"),
+///                 _ => {}
+///             }
+///         }
+///     }
+///     Ok(())
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Notification {

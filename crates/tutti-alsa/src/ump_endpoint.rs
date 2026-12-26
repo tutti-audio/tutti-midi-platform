@@ -21,25 +21,59 @@ use crate::sys;
 const ENDPOINT_PORT: PortId = PortId::new(0).unwrap();
 
 impl Client {
-    /// Creates `endpoint` and its blocks as this client's own UMP Endpoint
-    /// (`snd_seq_create_ump_endpoint`, then `snd_seq_create_ump_block` for each
-    /// block), as a user-space device does, and returns its Endpoint port.
+    /// Publishes `endpoint` as this client's own UMP Endpoint, so that the client looks like a
+    /// MIDI 2.0 device, and returns its Endpoint port.
     ///
-    /// Call it right after opening the client, before any other port: alsa-lib
-    /// sets the client's protocol from the Endpoint's, renames the client to the
-    /// Endpoint's name, and creates the Endpoint port (port 0, with
-    /// [`PortCaps::UMP_ENDPOINT`](crate::PortCaps::UMP_ENDPOINT) and
-    /// [`PortType::MIDI_UMP`](crate::PortType::MIDI_UMP)) and one port per Group up to the
-    /// last one a block spans, at least one (ports 1 on, Group 1 first). A second Endpoint on
-    /// the same client is refused with `-EBUSY` ([`Error::is_busy`]). alsa-lib marks every block
-    /// it creates active whatever [`Block::active`](tutti_ump::function_block::Block::active)
-    /// endpoint_info. A block that declares no MIDI-CI version is recorded with version 1, as seen with
-    /// alsa-lib 1.2.16; a declared version is recorded as given.
+    /// # Platform-specific behavior
+    ///
+    /// Call it right after opening the client, before making any port. alsa-lib then does the
+    /// following:
+    ///
+    /// - sets the client's protocol from the Endpoint's and renames the client to the Endpoint's name;
+    /// - creates the Endpoint port, port 0, with
+    ///   [`PortCaps::UMP_ENDPOINT`](crate::PortCaps::UMP_ENDPOINT) and
+    ///   [`PortType::MIDI_UMP`](crate::PortType::MIDI_UMP);
+    /// - creates one port per Group, from port 1 for Group 1, up to the last Group a block spans and
+    ///   at least one.
+    ///
+    /// alsa-lib marks every block it creates active, whatever
+    /// [`Block::active`](tutti_ump::function_block::Block::active) says. A block that declares no
+    /// MIDI-CI version is recorded with version 1 (seen with alsa-lib 1.2.16), and a declared
+    /// version as given. It calls `snd_seq_create_ump_endpoint`, then `snd_seq_create_ump_block`
+    /// for each block.
+    ///
+    /// Needs alsa-lib 1.2.13 or newer.
     ///
     /// # Errors
     ///
-    /// [`Error::NulInName`] for a name with a NUL, before anything is created; else the code
-    /// of the call that failed.
+    /// Returns [`Error::NulInName`] for a name with a NUL byte, creating nothing, else the code of the
+    /// call that failed. A second Endpoint on one client is refused with `-EBUSY`
+    /// ([`Error::is_busy`]).
+    ///
+    /// # Examples
+    ///
+    /// One block, in and out, on the first Group:
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion};
+    /// use tutti_ump::Group;
+    /// use tutti_ump::discovery::{Capabilities, Endpoint, Protocols};
+    /// use tutti_ump::function_block::{Block, Direction, GroupRange};
+    /// use tutti_ump::stream::{EndpointName, Protocol};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let block = Block::new(Direction::Bidirectional, GroupRange::single(Group::MIN));
+    /// let endpoint = Endpoint::builder(Capabilities::new(Protocols::Both), Protocol::Midi2)
+    ///     .name(EndpointName::new("Tutti Piano")?)
+    ///     .block(block)
+    ///     .build()?;
+    ///
+    /// let client = Client::open("piano", MidiVersion::Midi2)?;
+    /// let port = client.create_ump_endpoint(&endpoint)?;
+    /// assert_eq!(port.get(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn create_ump_endpoint(&self, endpoint: &Endpoint) -> Result<PortId, Error> {
         let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
         let record = info.as_ptr();

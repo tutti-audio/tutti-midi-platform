@@ -10,15 +10,32 @@ use crate::ports::{Address, read_route};
 use crate::sys;
 use tutti_ump::Ump;
 
-/// One event read from a port, owned: alsa-lib's buffer is valid only until
-/// the next read, so nothing here borrows it.
+/// One event read from a UMP client's port.
 ///
-/// Every event names the port that sent it (`source`) and the port it was delivered to
-/// (`dest`), as `snd_seq_ump_event_t` does.
+/// It owns its data: alsa-lib's buffer is valid only until the next read. Each variant names the
+/// port that sent it (`source`) and the port it arrived at (`dest`).
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_alsa::{Client, Event};
+///
+/// fn drain(client: &Client) -> Result<(), tutti_alsa::Error> {
+///     while let Some(event) = client.read_event()? {
+///         match event {
+///             Event::Ump { ump, source, .. } => println!("{source}: {:08x?}", ump.words()),
+///             Event::Notification { notification, .. } => println!("{notification:?}"),
+///             // Also any kind added later: the enum is non-exhaustive.
+///             other => println!("something else from {}", other.source()),
+///         }
+///     }
+///     Ok(())
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Event {
-    /// A UMP message.
+    /// A MIDI message.
     Ump {
         /// The message: the words its type takes from the event's fixed field.
         ump: Ump,
@@ -52,7 +69,7 @@ pub enum Event {
 }
 
 impl Event {
-    /// The port that sent the event.
+    /// Returns the port that sent the event.
     #[must_use]
     pub fn source(&self) -> Address {
         match self {
@@ -62,7 +79,7 @@ impl Event {
         }
     }
 
-    /// The port the event was delivered to.
+    /// Returns the port the event arrived at.
     #[must_use]
     pub fn dest(&self) -> Address {
         match self {
@@ -114,14 +131,16 @@ impl Event {
 }
 
 impl Client {
-    /// Reads one event. The client answers `None` when none is queued.
+    /// Reads one event, or `None` when none is queued. It never waits.
+    ///
+    /// To wait for events, see [`input_descriptors`](Self::input_descriptors). See [`Event`] for an
+    /// example.
     ///
     /// # Errors
     ///
-    /// [`Error::Number`] for an event whose source or destination is no address, and
-    /// `snd_seq_ump_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
-    /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
-    /// lost"; the FIFO is cleared), which [`Error::is_overrun`] names.
+    /// Returns [`Error::Number`] for an event whose source or destination is no address, else
+    /// `snd_seq_ump_event_input`'s code. `-ENOSPC`, which [`Error::is_overrun`] tests, means the input
+    /// overran: events were lost and alsa-lib cleared the queue.
     pub fn read_event(&self) -> Result<Option<Event>, Error> {
         let mut ev: *mut sys::snd_seq_ump_event_t = std::ptr::null_mut();
         // SAFETY: `self.as_ptr()` is open; `ev` is a valid out-pointer. On

@@ -21,15 +21,36 @@ use crate::ports::{Address, PortId, read_route};
 use crate::sys;
 use tutti_midi1::data_format::system_exclusive;
 
-/// One event read from a legacy client's port, owned.
+/// One event read from a legacy client's port: a MIDI 1.0 message or a system notice.
 ///
-/// The kinds alsa-lib's `seq_event.h` shares with MIDI 1.0 (Table I of the MIDI 1.0 Detailed
-/// Specification) are the `tutti_midi1` messages. The events ALSA bundles (a note with a
-/// duration, a 14 bit controller, a 14 bit RPN or NRPN) are what alsa-lib delivers, under its
-/// names; any other event is [`Other`](Self::Other).
+/// A legacy client ([`Client::open_legacy`](crate::Client::open_legacy)) is what a MIDI 1.0 device
+/// or an old application is. Where a UMP client reads [`Event`](crate::Event)s, it reads these.
 ///
-/// `timestamp` is the time the port gave the event ([`Client::set_port_timestamping`](crate::Client::set_port_timestamping)),
-/// as the time since its queue started; `None` when the port is not timestamping.
+/// The messages of MIDI 1.0 (Table I of the MIDI 1.0 Detailed Specification) come as
+/// [`tutti_midi1`] types. The events ALSA bundles (a note with a
+/// duration, a 14 bit controller, a 14 bit RPN or NRPN) keep ALSA's names, and any other event is
+/// [`Other`](Self::Other).
+///
+/// `timestamp` is the time the port stamped, since its queue started. It is `None` when the port
+/// does not stamp ([`Client::set_port_timestamping`](crate::Client::set_port_timestamping)).
+///
+/// # Examples
+///
+/// ```no_run
+/// use tutti_alsa::{Client, LegacyEvent};
+///
+/// fn drain(client: &Client) -> Result<(), tutti_alsa::Error> {
+///     while let Some(event) = client.read_legacy_event()? {
+///         match event {
+///             LegacyEvent::ChannelVoice { channel, message, .. } => {
+///                 println!("{channel:?} {message:?}");
+///             }
+///             other => println!("from {}: {other:?}", other.source()),
+///         }
+///     }
+///     Ok(())
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LegacyEvent {
@@ -59,9 +80,10 @@ pub enum LegacyEvent {
         /// The receiving port.
         dest: Address,
     },
-    /// `SND_SEQ_EVENT_SYSEX`: the bytes alsa-lib delivered, `0xF0` first and `0xF7` last. A
-    /// message longer than the kernel's buffer arrives in consecutive events, the first with the
-    /// `0xF0` and the last with the `0xF7`.
+    /// `SND_SEQ_EVENT_SYSEX`: System Exclusive bytes, `0xF0` first and `0xF7` last.
+    ///
+    /// A message longer than the kernel's buffer arrives in several events: the first starts with the
+    /// `0xF0` and the last ends with the `0xF7`.
     SysEx {
         /// The bytes.
         bytes: Vec<u8>,
@@ -107,7 +129,8 @@ pub enum LegacyEvent {
         /// The receiving port.
         dest: Address,
     },
-    /// `SND_SEQ_EVENT_NONREGPARAM`: a 14 bit NRPN (`snd_seq_ev_ctrl_t`).
+    /// `SND_SEQ_EVENT_NONREGPARAM`: a 14 bit NRPN, a non-registered parameter
+    /// (`snd_seq_ev_ctrl_t`).
     NonRegParam {
         /// The channel.
         channel: MidiChannel,
@@ -122,7 +145,7 @@ pub enum LegacyEvent {
         /// The receiving port.
         dest: Address,
     },
-    /// `SND_SEQ_EVENT_REGPARAM`: a 14 bit RPN (`snd_seq_ev_ctrl_t`).
+    /// `SND_SEQ_EVENT_REGPARAM`: a 14 bit RPN, a registered parameter (`snd_seq_ev_ctrl_t`).
     RegParam {
         /// The channel.
         channel: MidiChannel,
@@ -159,7 +182,7 @@ pub enum LegacyEvent {
 }
 
 impl LegacyEvent {
-    /// The port that sent the event.
+    /// Returns the port that sent the event.
     #[must_use]
     pub fn source(&self) -> Address {
         match self {
@@ -175,7 +198,7 @@ impl LegacyEvent {
         }
     }
 
-    /// The port the event was delivered to.
+    /// Returns the port the event arrived at.
     #[must_use]
     pub fn dest(&self) -> Address {
         match self {
@@ -199,9 +222,10 @@ impl LegacyEvent {
     ///
     /// # Safety
     ///
-    /// A variable-length event (`SND_SEQ_EVENT_LENGTH_VARIABLE`) has its `data.ext.len` bytes
-    /// readable at `data.ext.ptr`, as alsa-lib's `snd_seq_event_input` leaves them until its next
-    /// call.
+    /// For a variable-length event (`SND_SEQ_EVENT_LENGTH_VARIABLE`), `data.ext.ptr` must be
+    /// valid for reads of `data.ext.len` bytes until this returns, else the behavior is
+    /// undefined. An event from alsa-lib's `snd_seq_event_input` meets this until the next call
+    /// on its handle.
     pub(crate) unsafe fn from_event(ev: &sys::snd_seq_event_t) -> Result<Self, Error> {
         let timestamp = ev
             .real_time()
@@ -567,32 +591,52 @@ fn blank_event() -> sys::snd_seq_event_t {
 }
 
 impl Client {
-    /// Opens a **legacy** client (no UMP version: the kernel treats it as a
-    /// MIDI 1.0 byte-event application), the kind of source a MIDI 1.0 device
-    /// or an old application is. With the kernel's default conversion (see
-    /// [`set_ump_conversion`](Self::set_ump_conversion)) the UMP packets a UMP
-    /// source sends it arrive as legacy events. It reads [`LegacyEvent`]s with
-    /// [`read_legacy_event`](Self::read_legacy_event) and sends with
-    /// [`send_channel_voice`](Self::send_channel_voice),
-    /// [`send_system`](Self::send_system) and [`send_sysex`](Self::send_sysex);
-    /// reading UMP from it is an error.
+    /// Opens a legacy client, one that reads and writes MIDI 1.0 events instead of UMP.
+    ///
+    /// Use it to behave as a MIDI 1.0 device or old application does. With the kernel's default
+    /// conversion (see [`set_ump_conversion`](Self::set_ump_conversion)), what a UMP source sends it
+    /// arrives as legacy events.
+    ///
+    /// It reads with [`read_legacy_event`](Self::read_legacy_event). Reading UMP from it is an error.
     ///
     /// # Errors
     ///
-    /// The step that failed, with alsa-lib's code.
+    /// Returns the call that failed with its code, or the name errors of [`open`](Self::open).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, PortCaps, PortType};
+    /// use tutti_midi1::channel_voice::{Message, NoteNumber};
+    /// use tutti_midi1::{MidiChannel, U7};
+    ///
+    /// # fn main() -> Result<(), tutti_alsa::Error> {
+    /// let client = Client::open_legacy("old keyboard")?;
+    /// let port = client.open_port(
+    ///     "out",
+    ///     PortCaps::READ | PortCaps::SUBS_READ,
+    ///     PortType::MIDI_GENERIC,
+    /// )?;
+    /// // Middle C, velocity 100, on the first channel.
+    /// let note = NoteNumber::new(60).unwrap();
+    /// let on = Message::note_on(note, U7::new(100).unwrap());
+    /// client.send_channel_voice(port, MidiChannel::new(0).unwrap(), &on)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn open_legacy(name: &str) -> Result<Self, Error> {
         Self::open_plain(name)
     }
 
-    /// Reads one legacy event (`snd_seq_event_input`). The client answers
-    /// `None` when none is queued.
+    /// Reads one legacy event, or `None` when none is queued. It never waits.
+    ///
+    /// See [`LegacyEvent`] for an example.
     ///
     /// # Errors
     ///
-    /// [`Error::Number`] for an event whose source or destination is no address, and
-    /// `snd_seq_event_input`'s code for anything but an empty queue. `-ENOSPC` is the
-    /// input overrun (alsa-lib's "input FIFO of sequencer overran, and some events are
-    /// lost"; the FIFO is cleared), which [`Error::is_overrun`] names.
+    /// Returns [`Error::Number`] for an event whose source or destination is no address, else
+    /// `snd_seq_event_input`'s code. `-ENOSPC`, which [`Error::is_overrun`] tests, means the input
+    /// overran: events were lost and alsa-lib cleared the queue.
     pub fn read_legacy_event(&self) -> Result<Option<LegacyEvent>, Error> {
         let mut ev: *mut sys::snd_seq_event_t = std::ptr::null_mut();
         // SAFETY: `self.as_ptr()` is open; `ev` is a valid out-pointer. On
@@ -614,12 +658,14 @@ impl Client {
         unsafe { LegacyEvent::from_event(ev) }.map(Some)
     }
 
-    /// Sends a channel voice `message` on `channel` to everything subscribed to
-    /// `port`, as a legacy event.
+    /// Sends a channel voice `message` (notes, controllers and the like) to everything subscribed
+    /// to `port`, as a legacy event.
+    ///
+    /// See [`open_legacy`](Self::open_legacy) for an example.
     ///
     /// # Errors
     ///
-    /// `snd_seq_event_output_direct`'s code.
+    /// Returns `snd_seq_event_output_direct`'s code.
     pub fn send_channel_voice(
         &self,
         port: PortId,
@@ -629,24 +675,49 @@ impl Client {
         self.send_legacy_event(port, channel_voice_event(channel, message))
     }
 
-    /// Sends a system common or real time `message` to everything subscribed to
-    /// `port`, as a legacy event.
+    /// Sends a system message (clock, start, stop and the like) to everything subscribed
+    /// to `port`, as a legacy event.
     ///
     /// # Errors
     ///
-    /// `snd_seq_event_output_direct`'s code.
+    /// Returns `snd_seq_event_output_direct`'s code.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, PortId};
+    /// use tutti_midi1::system::{Message, RealTime};
+    ///
+    /// fn start(client: &Client, port: PortId) -> Result<(), tutti_alsa::Error> {
+    ///     client.send_system(port, &Message::RealTime(RealTime::Start))
+    /// }
+    /// ```
     pub fn send_system(&self, port: PortId, message: &system::Message) -> Result<(), Error> {
         self.send_legacy_event(port, system_event(message))
     }
 
-    /// Sends a whole System Exclusive message of `payload`, framed by `0xF0`
-    /// and `0xF7`, to everything subscribed to `port`, as one variable-length
-    /// legacy event.
+    /// Sends one System Exclusive message to everything subscribed to `port`, as one
+    /// variable-length legacy event.
+    ///
+    /// You give the payload alone: the call adds the `0xF0` and `0xF7` around it.
     ///
     /// # Errors
     ///
-    /// [`Error::TooLong`] for a message past `u32::MAX` bytes, with nothing
-    /// sent; otherwise `snd_seq_event_output_direct`'s code.
+    /// Returns [`Error::TooLong`] for a message past `u32::MAX` bytes, sending nothing, else
+    /// `snd_seq_event_output_direct`'s code.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, PortId};
+    /// use tutti_midi1::U7;
+    ///
+    /// fn identity_request(client: &Client, port: PortId) -> Result<(), tutti_alsa::Error> {
+    ///     // F0 7E 7F 06 01 F7: ask every device what it is.
+    ///     let payload = [0x7E, 0x7F, 0x06, 0x01].map(|byte| U7::new(byte).unwrap());
+    ///     client.send_sysex(port, &payload)
+    /// }
+    /// ```
     pub fn send_sysex(&self, port: PortId, payload: &[U7]) -> Result<(), Error> {
         let bytes: Vec<u8> = system_exclusive(payload).collect();
         let ev = sysex_event(&bytes).ok_or(Error::TooLong { len: bytes.len() })?;

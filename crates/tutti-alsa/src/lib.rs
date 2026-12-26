@@ -1,47 +1,22 @@
-//! Safe bindings to alsa-lib's sequencer (`alsa/seq.h`) and its UMP interface
-//! (`alsa/ump.h`): clients, ports and connections, and sending and receiving MIDI 1.0 and
-//! MIDI 2.0 messages through them.
+//! Safe bindings to ALSA's sequencer, the part of Linux that carries MIDI between programs and
+//! devices.
 //!
-//! The crate exists only on Linux, and only where alsa-lib is 1.2.10 or newer: the build script
-//! probes it with `pkg-config` and sets `cfg(alsa_ump)`. On other targets, and with an older or
-//! missing alsa-lib, the crate is empty and the build warns. Creating the client's own UMP
-//! Endpoint needs alsa-lib 1.2.13 or newer (`Client::create_ump_endpoint`).
+//! Most programs want
+//! [`tutti-midi-os`](https://github.com/tutti-audio/tutti-midi/tree/main/crates/tutti-midi-os)
+//! instead: one API on Linux, macOS, Windows and the web. Use this crate when you write for Linux
+//! only, or need something that is ALSA's own, such as scheduling on a queue or a MIDI 1.0 byte
+//! client.
 //!
-//! # Units
+//! With it you can list the programs and devices on the sequencer, connect to them, send and
+//! receive MIDI 1.0 and MIDI 2.0 messages, and learn when something is plugged in or leaves.
 //!
-//! A message is a `tutti_ump::Ump`, or for a legacy client a `LegacyEvent` over
-//! `tutti_midi1` types. A time is a `Duration` on a queue's real-time clock. An address is a
-//! client number and a port number (`ClientId`, `PortId`, `Address`). The sequencer's own
-//! words keep their C names in a private `sys` module, so they can be searched for in the
-//! headers.
+//! # Quick start
 //!
-//! # Threads
-//!
-//! The sequencer calls back on no thread, and the crate starts none. A `Client` is `Send` and
-//! not `Sync`, and it is non-blocking: `Client::read_event` answers `None` when nothing
-//! is queued, and a caller waits with `poll(2)` on `Client::input_descriptors`.
-//!
-//! # What is here
-//!
-//! - `Client` is an open sequencer client, closed on drop. It is opened in UMP mode with
-//!   `Client::open`, or as a legacy (MIDI 1.0 byte event) client with `Client::open_legacy`.
-//! - `Client::clients` and `Client::ports` list what the sequencer has (`ClientInfo`,
-//!   `PortInfo`), and `Client::client_info` and `Client::port_info` look one up;
-//!   `Client::open_port`, `Client::connect_from` and `Client::connect_to` make and
-//!   subscribe ports.
-//! - `Client::read_event` reads an `Event`: a UMP message, a `Notification` from the system
-//!   announce port, or another sequencer event. `Client::send_to_subscribers` and
-//!   `Client::send_to_subscribers_at` send a UMP message.
-//! - `Queue` is the queue a timestamping port reads its timestamps from.
-//! - `EndpointInfo` is what the sequencer records of a client's UMP
-//!   Endpoint, as `tutti_ump` values.
-//! - `Error` names the alsa-lib call that failed (`Operation`) and its code.
-//!
-//! # Examples
-//!
-//! Listing the clients, then reading what a port receives:
+//! This lists what is on the sequencer, opens a port and prints what is sent to it
+//! until you stop it. It waits with the `rustix` crate:
 //!
 //! ```no_run
+//! use rustix::event::{PollFd, PollFlags, poll};
 //! use tutti_alsa::{Client, Event, MidiVersion, PortCaps, PortType};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -51,33 +26,97 @@
 //!     println!("{} {}", info.id.get(), info.name);
 //! }
 //!
+//! // A port that others may write to, and subscribe to for that purpose.
 //! let port = client.open_port(
 //!     "in",
 //!     PortCaps::WRITE | PortCaps::SUBS_WRITE,
 //!     PortType::MIDI_UMP | PortType::APPLICATION,
 //! )?;
-//! println!("listening on port {}", port.get());
-//! while let Some(event) = client.read_event()? {
-//!     if let Event::Ump { ump, timestamp, source, .. } = event {
-//!         println!("{source} {timestamp:?} {ump:?}");
+//! // Connect a keyboard to it with `aconnect`.
+//! println!("listening on {}:{}", client.id(), port);
+//!
+//! let descriptors = client.input_descriptors()?;
+//! let mut polls: Vec<_> = descriptors
+//!     .iter()
+//!     .map(|fd| PollFd::new(fd, PollFlags::IN))
+//!     .collect();
+//! loop {
+//!     // Sleep until something arrives, then read all of it.
+//!     poll(&mut polls, None)?;
+//!     while let Some(event) = client.read_event()? {
+//!         if let Event::Ump { ump, source, .. } = event {
+//!             println!("{source} {ump:?}");
+//!         }
 //!     }
 //! }
-//! # Ok(())
 //! # }
 //! ```
 //!
-//! # Linking
+//! # The words ALSA uses
 //!
-//! `alsa-sys` (through `cpal`) declares `links = "alsa"`, so this crate declares
-//! `links = "asound"` and the two coexist; both link `libasound`. The build script passes its
-//! probe to the crates that depend on this one as `DEP_ASOUND_ALSA_UMP` (alsa-lib 1.2.10 or
-//! newer) and `DEP_ASOUND_ALSA_UMP_CREATE` (1.2.13 or newer), each `1` when present.
+//! A *client* is one program or device on the sequencer. Each has numbered *ports*, and an
+//! [`Address`] is a client number and a port number, written `130:0`. A port receives from another
+//! once it is *subscribed* to it.
 //!
-//! # Features
+//! A *UMP* (Universal MIDI Packet) is the message format of MIDI 2.0, and also carries MIDI 1.0.
+//! A *UMP Endpoint* is a device's description of itself in that format.
 //!
-//! - `sequencer-tests`: the test suite that sends between a legacy client and a UMP client
-//!   through the kernel's sequencer. It needs `snd-seq` loaded (and `snd-ump`, for kernel 6.5
-//!   or newer) and `/dev/snd/seq` open to the user. Off by default.
+//! # Which item do you need?
+//!
+//! **To begin**, open a [`Client`]: [`Client::open`] for UMP, or [`Client::open_legacy`] for a
+//! client that reads and writes MIDI 1.0 events ([`LegacyEvent`]).
+//!
+//! **To find a device**, walk [`Client::clients`] and [`Client::ports`], or look one up with
+//! [`Client::client_info`] and [`Client::port_info`].
+//!
+//! **To receive**, make a port with [`Client::open_port`], subscribe it with
+//! [`Client::connect_from`] and call [`Client::read_event`], which returns an [`Event`].
+//!
+//! **To send**, subscribe a destination with [`Client::connect_to`] and call
+//! [`Client::send_to_subscribers`].
+//!
+//! **To time messages**, use a [`Queue`]: [`Client::set_port_timestamping`] stamps what arrives,
+//! and [`Client::send_to_subscribers_at`] sends later.
+//!
+//! **To learn of changes**, subscribe to [`Address::ANNOUNCE`] and read [`Notification`]s.
+//!
+//! **To read what a device says of itself**, use [`Client::endpoint_info`].
+//!
+//! A failure is an [`Error`], which names the alsa-lib function and its code.
+//!
+//! # Waiting
+//!
+//! The crate starts no thread and ALSA calls nothing back. A [`Client`] is non-blocking:
+//! [`read_event`](Client::read_event) returns `None` when nothing is queued. To wait, call
+//! `poll(2)` on [`Client::input_descriptors`].
+//!
+//! A `Client` may move between threads (it is `Send`) but is not shared (it is not `Sync`).
+//!
+//! # Units
+//!
+//! A message is a [`tutti_ump::Ump`], or for a legacy client a [`LegacyEvent`] made of
+//! [`tutti_midi1`] types. A time is a [`Duration`](std::time::Duration) since a queue started.
+//!
+//! # Platform support
+//!
+//! The crate exists only on Linux with alsa-lib 1.2.10 or newer at build time. Elsewhere, and with
+//! an older or missing alsa-lib, it is empty and the build prints a warning.
+//! `Client::create_ump_endpoint` needs alsa-lib 1.2.13 or newer.
+//!
+//! Building needs the ALSA headers and `pkg-config` (`libasound2-dev pkg-config` on Debian and
+//! Ubuntu).
+//!
+//! ## Linking
+//!
+//! The crate declares `links = "asound"`, so it coexists with `alsa-sys` (used by `cpal`), which
+//! declares `links = "alsa"`; both link `libasound`. A crate that depends on this one directly
+//! reads the build script's finding as `DEP_ASOUND_ALSA_UMP` (alsa-lib 1.2.10 or newer) and
+//! `DEP_ASOUND_ALSA_UMP_CREATE` (1.2.13 or newer), each `1` when present.
+//!
+//! # Crate features
+//!
+//! - `sequencer-tests` (off by default): the tests that send through the kernel's sequencer. See
+//!   [CONTRIBUTING.md](https://github.com/tutti-audio/tutti-midi-platform/blob/main/CONTRIBUTING.md).
 // The whole crate binds ALSA's UMP API: `build.rs` sets `alsa_ump` on
 // Linux when alsa-lib is 1.2.10 or newer, and otherwise there is nothing to link.
 #![cfg(all(target_os = "linux", alsa_ump))]

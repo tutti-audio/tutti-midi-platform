@@ -9,8 +9,11 @@ use crate::ports::PortId;
 use crate::record::Record;
 use crate::sys;
 
-/// A queue's real-time clock, read through a status record kept for the
-/// purpose. Made by [`Client::set_port_timestamping`].
+/// A sequencer queue: a clock that counts from when it started.
+///
+/// It stamps what a port receives ([`Client::set_port_timestamping`]) and times what you send
+/// later ([`Client::send_to_subscribers_at`]). It closes with its client, or earlier with
+/// [`Client::free_queue`].
 #[derive(Debug)]
 pub struct Queue {
     pub(crate) queue: u8,
@@ -18,15 +21,28 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// The queue's real time now, as the time since it started. `client` is
-    /// any open client: the sequencer looks the queue up by number and does not
-    /// check who made it (`SNDRV_SEQ_IOCTL_GET_QUEUE_STATUS`, `-EINVAL` only when
-    /// no queue has that number).
+    /// Returns the time since the queue started.
+    ///
+    /// `client` may be any open client: the sequencer finds the queue by its number.
     ///
     /// # Errors
     ///
-    /// `snd_seq_get_queue_status`'s code, or [`Error::NoRealTime`] when the
-    /// sequencer will not say.
+    /// Returns `snd_seq_get_queue_status`'s code (`-EINVAL` when no queue has its number), or
+    /// [`Error::NoRealTime`] when the sequencer gives no
+    /// time.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use tutti_alsa::{Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let mut queue = client.start_queue()?;
+    /// // Half a second from now, on the queue's clock.
+    /// let at = queue.now(&client)? + Duration::from_millis(500);
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn now(&mut self, client: &Client) -> Result<Duration, Error> {
         // SAFETY: `client.as_ptr()` is open and `status` is a live record.
         let rc = unsafe {
@@ -45,13 +61,25 @@ impl Queue {
         Ok(Duration::new(u64::from(time.tv_sec), time.tv_nsec))
     }
 
-    /// How many events the queue holds now (`snd_seq_queue_status_get_events`): those scheduled
-    /// on it that it has not yet delivered. `client` is any open client, as for
-    /// [`now`](Self::now).
+    /// Returns how many events are waiting on the queue for their time.
+    ///
+    /// `client` may be any open client, as for [`now`](Self::now).
     ///
     /// # Errors
     ///
-    /// `snd_seq_get_queue_status`'s code.
+    /// Returns `snd_seq_get_queue_status`'s code.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let mut queue = client.start_queue()?;
+    /// // Nothing has been scheduled yet.
+    /// assert_eq!(queue.events(&client)?, 0);
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn events(&mut self, client: &Client) -> Result<usize, Error> {
         // SAFETY: `client.as_ptr()` is open and `status` is a live record.
         let rc = unsafe {
@@ -69,14 +97,15 @@ impl Queue {
 }
 
 impl Client {
-    /// Allocates and starts a queue of this client's own: a real-time clock
-    /// that counts from zero now, read with [`Queue::now`] and used to
-    /// schedule sends ([`send_to_subscribers_at`](Self::send_to_subscribers_at)).
-    /// It closes with this client, or earlier with [`free_queue`](Self::free_queue).
+    /// Creates and starts a queue of this client's own, counting from zero now.
+    ///
+    /// Use it to send later with
+    /// [`send_to_subscribers_at`](Self::send_to_subscribers_at), which has an example. To stamp what a
+    /// port receives, use [`set_port_timestamping`](Self::set_port_timestamping) instead.
     ///
     /// # Errors
     ///
-    /// The code of the call that failed; the queue it had allocated is freed.
+    /// Returns the code of the call that failed. A queue already allocated is freed.
     pub fn start_queue(&self) -> Result<Queue, Error> {
         // SAFETY: `self.as_ptr()` is open.
         let rc = unsafe { sys::snd_seq_alloc_queue(self.as_ptr()) };
@@ -115,14 +144,29 @@ impl Client {
         })
     }
 
-    /// Starts a queue of this client's own and makes `port` timestamp each event it
-    /// receives with that queue's real time, at the moment the kernel delivers
-    /// it. The returned clock reads that queue, and the queue closes with this
-    /// client, or earlier with [`free_queue`](Self::free_queue).
+    /// Makes `port` stamp each event it receives with the time of a new queue.
+    ///
+    /// The kernel stamps an event when it delivers it. The returned [`Queue`] reads the same clock.
     ///
     /// # Errors
     ///
-    /// The code of the call that failed; the queue it had started is freed.
+    /// Returns the code of the call that failed. A queue already started is freed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion, PortCaps, PortType};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let port = client.open_port(
+    ///     "in",
+    ///     PortCaps::WRITE | PortCaps::SUBS_WRITE,
+    ///     PortType::MIDI_UMP,
+    /// )?;
+    /// // From now on, `Event::Ump`'s `timestamp` is `Some`.
+    /// let _clock = client.set_port_timestamping(port)?;
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn set_port_timestamping(&self, port: PortId) -> Result<Queue, Error> {
         let clock = self.start_queue()?;
         let queue = clock.queue;
@@ -146,13 +190,25 @@ impl Client {
         }
     }
 
-    /// Deletes `queue` (`snd_seq_free_queue`), made by this client: its slot (the
-    /// sequencer has 32 in all) is free again.
+    /// Deletes a queue of this client's, freeing its slot.
+    ///
+    /// The sequencer has 32 queues in all.
     ///
     /// # Errors
     ///
-    /// `snd_seq_free_queue`'s code, such as `-EPERM` for a queue another client owns.
-    /// The queue is consumed either way.
+    /// Returns `snd_seq_free_queue`'s code, such as `-EPERM` for a queue another client owns. The
+    /// queue is consumed either way.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let queue = client.start_queue()?;
+    /// client.free_queue(queue)?;
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn free_queue(&self, queue: Queue) -> Result<(), Error> {
         // SAFETY: `self.as_ptr()` is open; the queue is a plain integer the sequencer
         // validates.

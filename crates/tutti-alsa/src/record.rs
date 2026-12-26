@@ -16,14 +16,16 @@ pub(crate) trait Malloc {
     ///
     /// # Safety
     ///
-    /// `ptr` is a valid out-pointer.
+    /// `ptr` must be valid for a write of one pointer.
     unsafe fn malloc(ptr: *mut *mut Self) -> c_int;
 
     /// `snd_*_free`.
     ///
     /// # Safety
     ///
-    /// `ptr` came from [`malloc`](Self::malloc) and is not freed again.
+    /// - `ptr` must have come from [`malloc`](Self::malloc).
+    /// - It must not have been freed before, and must not be used afterwards: either is
+    ///   undefined behavior.
     unsafe fn free(ptr: *mut Self);
 }
 

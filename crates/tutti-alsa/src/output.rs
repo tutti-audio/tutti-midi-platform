@@ -11,28 +11,50 @@ use crate::sys;
 use tutti_ump::Ump;
 
 impl Client {
-    /// Sends one UMP message to everything subscribed to `port` (see
-    /// [`connect_to`](Self::connect_to)), immediately, bypassing any queue.
+    /// Sends one message now to everything subscribed to `port`.
+    ///
+    /// Subscribe a destination with [`connect_to`](Self::connect_to), which has an example. To send
+    /// later, use [`send_to_subscribers_at`](Self::send_to_subscribers_at).
     ///
     /// # Errors
     ///
-    /// `snd_seq_ump_event_output_direct`'s code; `-EAGAIN` when the
-    /// destination has no room.
+    /// Returns `snd_seq_ump_event_output_direct`'s code, which is `-EAGAIN` when the destination has
+    /// no room.
     pub fn send_to_subscribers(&self, port: PortId, ump: &Ump) -> Result<(), Error> {
         self.send_ump_event(port, ump, None)
     }
 
-    /// Sends one UMP message to everything subscribed to `port`, kept back by
-    /// `queue` until the queue's real time reaches `at` (a time since the
-    /// queue started: [`Queue::now`]); an `at` already past is delivered
-    /// at once. The queue must be one this client uses, as the one it made with
-    /// [`start_queue`](Self::start_queue) is: a send on a queue the client does not use
-    /// is refused with `-EINVAL` (kernel `snd_seq_client_enqueue_event`).
+    /// Sends one message to everything subscribed to `port` when `queue`'s clock reaches `at`.
+    ///
+    /// `at` is a time since the queue started ([`Queue::now`]). A time already past is delivered at
+    /// once.
+    ///
+    /// The queue must be one this client uses, such as one from [`start_queue`](Self::start_queue). A
+    /// send on any other is refused with `-EINVAL`.
     ///
     /// # Errors
     ///
-    /// `snd_seq_ump_event_output_direct`'s code; `-EAGAIN` when the
-    /// destination has no room.
+    /// Returns `snd_seq_ump_event_output_direct`'s code, which is `-EAGAIN` when the destination has
+    /// no room.
+    ///
+    /// # Examples
+    ///
+    /// A note that lasts half a second, both ends scheduled at once:
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use tutti_alsa::{Client, PortId};
+    /// use tutti_ump::Ump;
+    ///
+    /// fn beep(client: &Client, out: PortId) -> Result<(), tutti_alsa::Error> {
+    ///     let mut queue = client.start_queue()?;
+    ///     let now = queue.now(client)?;
+    ///     let on = Ump::masked([0x4090_3C00, 0xFFFF_0000, 0, 0]);
+    ///     let off = Ump::masked([0x4080_3C00, 0, 0, 0]);
+    ///     client.send_to_subscribers_at(out, &on, &queue, now)?;
+    ///     client.send_to_subscribers_at(out, &off, &queue, now + Duration::from_millis(500))
+    /// }
+    /// ```
     pub fn send_to_subscribers_at(
         &self,
         port: PortId,
@@ -101,17 +123,28 @@ impl Client {
         check(rc, operation).map(drop)
     }
 
-    /// How many more events this client can hold in its own output pool: what
-    /// a scheduled send needs a cell of, until the queue delivers it. A send
-    /// that finds the pool full is refused.
+    /// Returns how many more events this client's output pool can take.
     ///
-    /// Each call allocates and frees the pool record it reads (`snd_seq_client_pool_malloc`),
-    /// so call it where an allocation is allowed: before a scheduled multi-packet send, never
-    /// from a thread that must not allocate.
+    /// A scheduled send takes one place until the queue delivers it, and a send into a full pool is
+    /// refused. Check before scheduling many.
+    ///
+    /// Each call allocates and frees the record it reads, so do not call it from a thread that must
+    /// not allocate.
     ///
     /// # Errors
     ///
-    /// `snd_seq_get_client_pool`'s code.
+    /// Returns `snd_seq_get_client_pool`'s code.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let room = client.output_free()?;
+    /// println!("room for {room} scheduled events");
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn output_free(&self) -> Result<usize, Error> {
         let pool = Record::<sys::snd_seq_client_pool_t>::new()?;
         // SAFETY: `self.as_ptr()` is open and `pool` is a live record.

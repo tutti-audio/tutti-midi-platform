@@ -12,8 +12,19 @@ use crate::record::Record;
 use crate::sys;
 use tutti_units::Unit;
 
-/// A port's number within its client: `0..=253` (the kernel's `SNDRV_SEQ_MAX_PORTS` is 254).
-/// 254 and 255 name "the subscribers" and "everyone", which [`new`](Self::new) refuses.
+/// The number of a port within its client, from 0 to 253.
+///
+/// 254 and 255 mean "the subscribers" and "everyone" (the kernel's `SNDRV_SEQ_MAX_PORTS` is 254),
+/// which [`new`](Self::new) refuses.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_alsa::PortId;
+///
+/// assert_eq!(PortId::new(0).map(PortId::get), Some(0));
+/// assert_eq!(PortId::new(254), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Unit)]
 #[unit(range(min = 0, max = 253))]
 pub struct PortId(u8);
@@ -31,8 +42,25 @@ impl std::fmt::Display for PortId {
     }
 }
 
-/// A port of a client: the pair the sequencer addresses events and
-/// subscriptions by. It names a place that can exist, not one that does.
+/// Where the sequencer sends an event: a client number and a port number.
+///
+/// It names a place that can exist, not one that does.
+///
+/// # Examples
+///
+/// It prints as `aconnect -l` writes it, and converts to one `u64` that you can store:
+///
+/// ```
+/// use tutti_alsa::{Address, ClientId, PortId};
+///
+/// let address = Address::new(ClientId::new(130).unwrap(), PortId::new(0).unwrap());
+/// assert_eq!(address.to_string(), "130:0");
+///
+/// // The client is in the upper 32 bits, the port in the lower.
+/// let stored = u64::from(address);
+/// assert_eq!(stored, 130 << 32);
+/// assert_eq!(Address::try_from(stored), Ok(address));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Address {
     client: ClientId,
@@ -40,12 +68,16 @@ pub struct Address {
 }
 
 impl Address {
-    /// The system client's announce port (`SND_SEQ_CLIENT_SYSTEM`,
-    /// `SND_SEQ_PORT_SYSTEM_ANNOUNCE`), which sends an event whenever a client or
-    /// port starts, exits or changes.
+    /// The system's announce port, `0:1` (`SND_SEQ_CLIENT_SYSTEM`,
+    /// `SND_SEQ_PORT_SYSTEM_ANNOUNCE`), which tells of clients and ports starting, exiting and
+    /// changing.
+    ///
+    /// Subscribe to it with [`Client::connect_from`] and read [`Notification`](crate::Notification)s.
     pub const ANNOUNCE: Self = Self::new(ClientId::SYSTEM, PortId::new(1).unwrap());
 
-    /// The port `port` of client `client`.
+    /// Creates the address of port `port` of client `client`.
+    ///
+    /// See [`Address`](Self) for an example.
     #[must_use]
     pub const fn new(client: ClientId, port: PortId) -> Self {
         Self { client, port }
@@ -59,13 +91,24 @@ impl Address {
         ))
     }
 
-    /// The client.
+    /// Returns the client.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::Address;
+    ///
+    /// assert_eq!(Address::ANNOUNCE.client().get(), 0);
+    /// assert_eq!(Address::ANNOUNCE.port().get(), 1);
+    /// ```
     #[must_use]
     pub const fn client(self) -> ClientId {
         self.client
     }
 
-    /// The port within its client.
+    /// Returns the port within its client.
+    ///
+    /// See [`client`](Self::client) for an example.
     #[must_use]
     pub const fn port(self) -> PortId {
         self.port
@@ -87,8 +130,18 @@ impl From<Address> for u64 {
     }
 }
 
-/// A number that [`From<Address> for u64`](Address) does not make, so it is no
-/// address. It holds the number.
+/// The error of turning a number back into an [`Address`]: no address makes that number.
+///
+/// It holds the number.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_alsa::{Address, TryFromU64Error};
+///
+/// // A bit above the client's byte: refused, not cut down to some other port.
+/// assert_eq!(Address::try_from(1_u64 << 40), Err(TryFromU64Error(1 << 40)));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{0:#x} is no sequencer address")]
 pub struct TryFromU64Error(pub u64);
@@ -196,9 +249,24 @@ pub(crate) fn read_route(
     ))
 }
 
-/// What a port allows (`SND_SEQ_PORT_CAP_*`), a set of flags.
-/// `Default` is the empty set. `Debug` prints the names of the flags in the set, and the bits
-/// with no name as one hex number.
+/// What a port allows others to do: a set of `SND_SEQ_PORT_CAP_*` flags.
+///
+/// `Default` is the empty set. `Debug` prints the names of the flags, and any bits without a name
+/// as one hex number.
+///
+/// # Examples
+///
+/// A port that others can write to needs two flags, one to write and one to subscribe:
+///
+/// ```
+/// use tutti_alsa::PortCaps;
+///
+/// let input = PortCaps::WRITE | PortCaps::SUBS_WRITE;
+/// assert!(input.can_write_to());
+/// assert!(!input.can_read_from());
+/// assert!(!PortCaps::WRITE.can_write_to());
+/// assert_eq!(format!("{input:?}"), "PortCaps(WRITE | SUBS_WRITE)");
+/// ```
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PortCaps(u32);
 
@@ -229,28 +297,50 @@ impl PortCaps {
         Self(bits)
     }
 
-    /// The bits, as alsa-lib takes them.
+    /// Returns the bits, as alsa-lib takes them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::PortCaps;
+    ///
+    /// // `SND_SEQ_PORT_CAP_READ` is 1 and `..._SUBS_READ` is 0x20.
+    /// assert_eq!((PortCaps::READ | PortCaps::SUBS_READ).bits(), 0x21);
+    /// ```
     #[must_use]
     pub const fn bits(self) -> u32 {
         self.0
     }
 
-    /// Whether every capability of `other` is in this set.
+    /// Returns `true` if every flag of `other` is in this set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::PortCaps;
+    ///
+    /// let caps = PortCaps::READ | PortCaps::SUBS_READ;
+    /// assert!(caps.contains(PortCaps::READ));
+    /// assert!(!caps.contains(PortCaps::READ | PortCaps::WRITE));
+    /// ```
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
-    /// Whether another client can subscribe to read what the port sends: it is
-    /// readable and subscribable. A port that is readable but not
-    /// subscribe-readable cannot be connected to.
+    /// Returns `true` if another client can subscribe to what the port sends.
+    ///
+    /// That takes both [`READ`](Self::READ) and [`SUBS_READ`](Self::SUBS_READ). A port with only the
+    /// first cannot be connected to. See [`PortCaps`] for an example.
     #[must_use]
     pub const fn can_read_from(self) -> bool {
         self.contains(Self(Self::READ.0 | Self::SUBS_READ.0))
     }
 
-    /// Whether another client can subscribe to write to the port: it is
-    /// writable and subscribable.
+    /// Returns `true` if another client can subscribe to write to the port.
+    ///
+    /// That takes both [`WRITE`](Self::WRITE) and [`SUBS_WRITE`](Self::SUBS_WRITE). See [`PortCaps`]
+    /// for an example.
     #[must_use]
     pub const fn can_write_to(self) -> bool {
         self.contains(Self(Self::WRITE.0 | Self::SUBS_WRITE.0))
@@ -285,9 +375,20 @@ impl BitAnd for PortCaps {
     }
 }
 
-/// What a port is (`SND_SEQ_PORT_TYPE_*`), a set of flags.
-/// `Default` is the empty set. `Debug` prints the names of the flags in the set, and the bits
-/// with no name as one hex number.
+/// What a port is: a set of `SND_SEQ_PORT_TYPE_*` flags.
+///
+/// `Default` is the empty set. `Debug` prints the names of the flags, and any bits without a name
+/// as one hex number.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_alsa::PortType;
+///
+/// let kind = PortType::MIDI_UMP | PortType::APPLICATION;
+/// assert!(kind.contains(PortType::MIDI_UMP));
+/// assert!(!kind.contains(PortType::HARDWARE));
+/// ```
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PortType(u32);
 
@@ -330,13 +431,22 @@ impl PortType {
         Self(bits)
     }
 
-    /// The bits, as alsa-lib takes them.
+    /// Returns the bits, as alsa-lib takes them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::PortType;
+    ///
+    /// // `SND_SEQ_PORT_TYPE_MIDI_UMP` is bit 7 and `..._APPLICATION` bit 20.
+    /// assert_eq!((PortType::MIDI_UMP | PortType::APPLICATION).bits(), 0x10_0080);
+    /// ```
     #[must_use]
     pub const fn bits(self) -> u32 {
         self.0
     }
 
-    /// Whether every flag of `other` is in this set.
+    /// Returns `true` if every flag of `other` is in this set. See [`PortType`] for an example.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -371,19 +481,19 @@ impl BitAnd for PortType {
     }
 }
 
-/// One client the sequencer lists (`snd_seq_query_next_client`).
+/// One client of the sequencer, as [`Client::clients`] lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClientInfo {
     /// The client's number.
     pub id: ClientId,
     /// The client's name (`snd_seq_client_info_get_name`).
     pub name: String,
-    /// The MIDI version the client declared (`snd_seq_client_info_get_midi_version`),
-    /// with or without a UMP Endpoint record; `None` for a legacy client.
+    /// The MIDI version the client declares, with or without a UMP Endpoint; `None` for a legacy
+    /// client.
     pub midi_version: Option<MidiVersion>,
 }
 
-/// One port the sequencer lists (`snd_seq_query_next_port`).
+/// One port of a client, as [`Client::ports`] lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PortInfo {
     /// The port's address.
@@ -453,9 +563,10 @@ fn read_port_info(
     })
 }
 
-/// The clients the sequencer lists, from [`Client::clients`]: each one is a
-/// `snd_seq_query_next_client`. An item is an error when a query failed
-/// (the iterator then ends) or answered a number that is no client.
+/// The sequencer's clients, one at a time. Made by [`Client::clients`].
+///
+/// An item is an error when a query failed, after which the iterator ends, or when the sequencer
+/// returned a number that is no client.
 #[derive(Debug)]
 #[must_use = "iterators are lazy and do nothing unless consumed"]
 pub struct Clients<'a> {
@@ -489,9 +600,10 @@ impl Iterator for Clients<'_> {
 
 impl std::iter::FusedIterator for Clients<'_> {}
 
-/// The ports of one client the sequencer lists, from [`Client::ports`]: each one is a
-/// `snd_seq_query_next_port`. An item is an error when a query failed (the iterator then
-/// ends) or answered a port past the sequencer's tables.
+/// The ports of one client, one at a time. Made by [`Client::ports`].
+///
+/// An item is an error when a query failed, after which the iterator ends, or when the sequencer
+/// returned a port outside its tables.
 #[derive(Debug)]
 #[must_use = "iterators are lazy and do nothing unless consumed"]
 pub struct Ports<'a> {
@@ -528,13 +640,25 @@ impl Iterator for Ports<'_> {
 impl std::iter::FusedIterator for Ports<'_> {}
 
 impl Client {
-    /// The sequencer's clients in order (`snd_seq_query_next_client`), this one and the
-    /// system client among them.
+    /// Returns the sequencer's clients, this one and the system client among them.
     ///
     /// # Errors
     ///
-    /// [`Error::NullPointer`] or the code of the allocation that failed; each query's
-    /// failure is an item.
+    /// Returns [`Error::NullPointer`] or the code of a failed allocation. A query that fails is an
+    /// item of the iterator.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// for info in client.clients()? {
+    ///     let info = info?;
+    ///     println!("{}: {}", info.id, info.name);
+    /// }
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn clients(&self) -> Result<Clients<'_>, Error> {
         let record = Record::<sys::snd_seq_client_info_t>::new()?;
         // SAFETY: `record` is a live record; the query walks from the client set
@@ -547,14 +671,34 @@ impl Client {
         })
     }
 
-    /// The ports of `client` in order (`snd_seq_query_next_port`). For a client that does
-    /// not exist (or exits during the walk) the query answers `-ENXIO`, which is the one
-    /// item.
+    /// Returns the ports of `client`, in order.
+    ///
+    /// For a client that does not exist, or that exits during the walk, the one item is an error with
+    /// `-ENXIO`.
     ///
     /// # Errors
     ///
-    /// [`Error::NullPointer`] or the code of the allocation that failed; each query's
-    /// failure is an item.
+    /// Returns [`Error::NullPointer`] or the code of a failed allocation. A query that fails is an
+    /// item of the iterator.
+    ///
+    /// # Examples
+    ///
+    /// Listing the ports that you can read from:
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// for info in client.clients()? {
+    ///     for port in client.ports(info?.id)? {
+    ///         let port = port?;
+    ///         if port.caps.can_read_from() {
+    ///             println!("{} {}", port.address, port.name);
+    ///         }
+    ///     }
+    /// }
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn ports(&self, client: ClientId) -> Result<Ports<'_>, Error> {
         let record = Record::<sys::snd_seq_port_info_t>::new()?;
         let number = i32::from(client.get());
@@ -572,12 +716,22 @@ impl Client {
         })
     }
 
-    /// The client numbered `client` as the sequencer has it now
-    /// (`snd_seq_get_any_client_info`); `None` when there is no such client.
+    /// Returns the client numbered `client`, or `None` if there is none.
     ///
     /// # Errors
     ///
-    /// [`Error::NullPointer`] or the code of the call that failed.
+    /// Returns [`Error::NullPointer`] or the code of the call that failed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, ClientId, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let system = client.client_info(ClientId::SYSTEM)?;
+    /// println!("{:?}", system.map(|info| info.name));
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn client_info(&self, client: ClientId) -> Result<Option<ClientInfo>, Error> {
         let record = Record::<sys::snd_seq_client_info_t>::new()?;
         // SAFETY: `self.as_ptr()` is open and `record` is a live record.
@@ -595,12 +749,22 @@ impl Client {
         read_client_info(&record).map(Some)
     }
 
-    /// The port at `address` as the sequencer has it now (`snd_seq_get_any_port_info`);
-    /// `None` when there is no such client or it has no such port.
+    /// Returns the port at `address`, or `None` if the client or the port does not exist.
     ///
     /// # Errors
     ///
-    /// [`Error::NullPointer`] or the code of the call that failed.
+    /// Returns [`Error::NullPointer`] or the code of the call that failed.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Address, Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// // The announce port is always there.
+    /// assert!(client.port_info(Address::ANNOUNCE)?.is_some());
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn port_info(&self, address: Address) -> Result<Option<PortInfo>, Error> {
         let record = Record::<sys::snd_seq_port_info_t>::new()?;
         let number = i32::from(address.client().get());
@@ -620,12 +784,31 @@ impl Client {
         read_port_info(&record, number).map(Some)
     }
 
-    /// Creates a port on this client with `caps` and `port_type`, and returns its number.
+    /// Creates a port on this client and returns its number.
+    ///
+    /// `caps` says what others may do with the port and `port_type` what it is.
     ///
     /// # Errors
     ///
-    /// `snd_seq_create_simple_port`'s code, or [`Error::Number`] for a number
-    /// that is no port.
+    /// Returns [`Error::NulInName`] for a name with a NUL byte, `snd_seq_create_simple_port`'s code,
+    /// or [`Error::Number`] if the sequencer gives a number that is no port.
+    ///
+    /// # Examples
+    ///
+    /// An output port, which others may read and subscribe to:
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion, PortCaps, PortType};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let port = client.open_port(
+    ///     "out",
+    ///     PortCaps::READ | PortCaps::SUBS_READ,
+    ///     PortType::MIDI_UMP | PortType::APPLICATION,
+    /// )?;
+    /// # client.delete_simple_port(port)?;
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn open_port(
         &self,
         name: &str,
@@ -646,12 +829,22 @@ impl Client {
         PortId::from_int(id).ok_or(Error::Number { what: "port", id })
     }
 
-    /// Deletes one of this client's ports, with the subscriptions it has
-    /// (`snd_seq_delete_simple_port`); the sequencer announces the port's exit.
+    /// Deletes one of this client's ports and its subscriptions. The sequencer announces the exit.
     ///
     /// # Errors
     ///
-    /// `snd_seq_delete_simple_port`'s code: this client has no such port.
+    /// Returns `snd_seq_delete_simple_port`'s code when this client has no such port.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion, PortCaps, PortType};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let port = client.open_port("temporary", PortCaps::default(), PortType::APPLICATION)?;
+    /// client.delete_simple_port(port)?;
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn delete_simple_port(&self, port: PortId) -> Result<(), Error> {
         // SAFETY: `self.as_ptr()` is open; the port is a plain integer the sequencer
         // validates.
@@ -659,13 +852,25 @@ impl Client {
         check(rc, Operation::DeleteSimplePort).map(drop)
     }
 
-    /// Subscribes `port` to what the port at `source` sends. `source` is
-    /// [`Address::ANNOUNCE`] for the system announce port, which sends an event
-    /// whenever a client or port starts, exits or changes.
+    /// Subscribes `port` to what the port at `source` sends, so that you can read it.
+    ///
+    /// With [`Address::ANNOUNCE`] as `source`, the port reads the system's notices.
     ///
     /// # Errors
     ///
-    /// `snd_seq_connect_from`'s code: the address is not one that exists.
+    /// Returns `snd_seq_connect_from`'s code, as when the address does not exist.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Address, Client, MidiVersion, PortCaps, PortType};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let port = client.open_port("notices", PortCaps::WRITE, PortType::APPLICATION)?;
+    /// client.connect_from(port, Address::ANNOUNCE)?;
+    /// # client.disconnect_from(port, Address::ANNOUNCE)?;
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn connect_from(&self, port: PortId, source: Address) -> Result<(), Error> {
         // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
@@ -682,9 +887,25 @@ impl Client {
 
     /// Subscribes the port at `dest` to what `port` sends.
     ///
+    /// After this, [`send_to_subscribers`](Self::send_to_subscribers) on `port` reaches `dest`.
+    ///
     /// # Errors
     ///
-    /// `snd_seq_connect_to`'s code: the address is not one that exists.
+    /// Returns `snd_seq_connect_to`'s code, as when the address does not exist.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Address, Client, PortId};
+    /// use tutti_ump::Ump;
+    ///
+    /// fn play(client: &Client, out: PortId, synth: Address) -> Result<(), tutti_alsa::Error> {
+    ///     client.connect_to(out, synth)?;
+    ///     // MIDI 2.0 Note On: middle C (60) at full velocity.
+    ///     client.send_to_subscribers(out, &Ump::masked([0x4090_3C00, 0xFFFF_0000, 0, 0]))?;
+    ///     client.disconnect_to(out, synth)
+    /// }
+    /// ```
     pub fn connect_to(&self, port: PortId, dest: Address) -> Result<(), Error> {
         // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
@@ -699,12 +920,15 @@ impl Client {
         check(rc, Operation::ConnectTo).map(drop)
     }
 
-    /// Removes the subscription of `port` to what the port at `source` sends
-    /// ([`connect_from`](Self::connect_from)'s counterpart).
+    /// Removes a subscription made by [`connect_from`](Self::connect_from).
     ///
     /// # Errors
     ///
-    /// `snd_seq_disconnect_from`'s code: there is no such subscription.
+    /// Returns `snd_seq_disconnect_from`'s code when there is no such subscription.
+    ///
+    /// # Examples
+    ///
+    /// See [`connect_from`](Self::connect_from) for an example.
     pub fn disconnect_from(&self, port: PortId, source: Address) -> Result<(), Error> {
         // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
@@ -719,12 +943,15 @@ impl Client {
         check(rc, Operation::DisconnectFrom).map(drop)
     }
 
-    /// Removes the subscription of the port at `dest` to what `port` sends
-    /// ([`connect_to`](Self::connect_to)'s counterpart).
+    /// Removes a subscription made by [`connect_to`](Self::connect_to), which shows both.
     ///
     /// # Errors
     ///
-    /// `snd_seq_disconnect_to`'s code: there is no such subscription.
+    /// Returns `snd_seq_disconnect_to`'s code when there is no such subscription.
+    ///
+    /// # Examples
+    ///
+    /// See [`connect_to`](Self::connect_to) for an example.
     pub fn disconnect_to(&self, port: PortId, dest: Address) -> Result<(), Error> {
         // SAFETY: `self.as_ptr()` is open; the arguments are plain integers the
         // sequencer validates.
@@ -760,12 +987,28 @@ impl Client {
         check(rc, Operation::SetPortInfo).map(drop)
     }
 
-    /// Sets the capability bits of one of this client's ports
-    /// (`snd_seq_port_info_set_capability`); the sequencer announces the change.
+    /// Changes what one of this client's ports allows. The sequencer announces the change.
     ///
     /// # Errors
     ///
-    /// The code of the call that failed.
+    /// Returns the code of the call that failed.
+    ///
+    /// # Examples
+    ///
+    /// Closing a port to new subscribers:
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion, PortCaps, PortType};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// let port = client.open_port(
+    ///     "in",
+    ///     PortCaps::WRITE | PortCaps::SUBS_WRITE,
+    ///     PortType::MIDI_UMP,
+    /// )?;
+    /// client.set_port_caps(port, PortCaps::WRITE)?;
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn set_port_caps(&self, port: PortId, caps: PortCaps) -> Result<(), Error> {
         self.edit_port(port, |info| {
             // SAFETY: `info` is a live record, filled from this client's port.

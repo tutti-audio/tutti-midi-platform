@@ -64,9 +64,16 @@ fn is_absent(rc: i32) -> bool {
     matches!(rc.checked_neg(), Some(libc::ENODEV | libc::EBADFD))
 }
 
-/// What the sequencer records of one UMP Endpoint, as an Endpoint Info Notification (M2-104
-/// §7.1.2) says it, with its Device Identity and Product Instance Id (§7.1.3, §7.1.5) and the
-/// [`FunctionBlockInfo`] of each of its blocks.
+/// What the sequencer records of a client's UMP Endpoint and its Function Blocks.
+///
+/// An *Endpoint* is a MIDI 2.0 device as it describes itself, and a *Function Block* is one part
+/// of it, such as a keyboard or a synthesizer, on some of its 16 Groups. The fields are those of
+/// the specification's notifications (M2-104 §7.1.2 to §7.1.5).
+///
+/// For a USB MIDI 2.0 device the kernel asks the device when it is plugged in and keeps the
+/// answer. A program publishes its own with `Client::create_ump_endpoint`.
+///
+/// Read one with [`Client::endpoint_info`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EndpointInfo {
     /// The protocol in use now. A record that names neither MIDI protocol, or
@@ -342,14 +349,27 @@ fn name(ptr: *const c_char) -> Option<String> {
 }
 
 impl Client {
-    /// The UMP Endpoint of `client`, and its blocks; `None` when the sequencer
-    /// has none for it: a legacy client, reached through the kernel's
-    /// converter, or a UMP client that never published one.
+    /// Returns the UMP Endpoint of `client` and its blocks, or `None` if the sequencer has none.
+    ///
+    /// A legacy client has none, and neither has a UMP client that never published one.
     ///
     /// # Errors
     ///
-    /// The code of a query that failed for any other reason than the Endpoint
-    /// being absent.
+    /// Returns the code of a query that failed for any reason but the Endpoint being absent.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use tutti_alsa::{Client, MidiVersion};
+    ///
+    /// let client = Client::open("example", MidiVersion::Midi2)?;
+    /// for info in client.clients()? {
+    ///     if let Some(endpoint) = client.endpoint_info(info?.id)? {
+    ///         println!("{:?}: {} blocks", endpoint.name, endpoint.blocks.len());
+    ///     }
+    /// }
+    /// # Ok::<(), tutti_alsa::Error>(())
+    /// ```
     pub fn endpoint_info(&self, client: ClientId) -> Result<Option<EndpointInfo>, Error> {
         let info = Record::<sys::snd_ump_endpoint_info_t>::new()?;
         // SAFETY: `self.as_ptr()` is open and `info` is a live record; the call's

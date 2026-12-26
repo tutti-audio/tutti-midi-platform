@@ -15,7 +15,7 @@ pub(crate) const ENOENT: i32 = -libc::ENOENT;
 /// `-ENXIO`: a client that does not exist.
 pub(crate) const ENXIO: i32 = -libc::ENXIO;
 
-/// An alsa-lib function this crate calls, named in the errors it raises.
+/// The alsa-lib function that an [`Error`] is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Operation {
@@ -102,7 +102,16 @@ pub enum Operation {
 }
 
 impl Operation {
-    /// The alsa-lib function's name.
+    /// Returns the function's name in alsa-lib.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::Operation;
+    ///
+    /// assert_eq!(Operation::Open.name(), "snd_seq_open");
+    /// assert_eq!(Operation::Open.to_string(), "snd_seq_open");
+    /// ```
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -156,14 +165,29 @@ impl std::fmt::Display for Operation {
     }
 }
 
-/// What alsa-lib did not do: a call that returned a negative code, an id that
-/// is not an address, or a record it said it made and did not.
+/// The error of this crate's calls: what alsa-lib did not do.
 ///
-/// alsa-lib reports failure as a negated code. Nearly all are negated `errno`
-/// values; the few that are alsa-lib's own (`SND_ERROR_*`, from 500000:
-/// `snd_seq_open` answers `SND_ERROR_INCOMPATIBLE_VERSION` (-500000) for a kernel
-/// with another sequencer protocol) are not `errno`s and have no OS text.
-/// [`raw_os_error`](Self::raw_os_error) hands back the code either way.
+/// Most often it is [`Call`](Self::Call): a function returned a negative code. Nearly all codes
+/// are negated `errno` values. A few are alsa-lib's own (`SND_ERROR_*`, from -500000, such as
+/// `SND_ERROR_INCOMPATIBLE_VERSION`) and have no OS text.
+///
+/// It converts into [`std::io::Error`]: an `errno` becomes that OS error, anything else
+/// `ErrorKind::Other`.
+///
+/// # Examples
+///
+/// Telling apart the failures you can act on:
+///
+/// ```
+/// use std::io;
+/// use tutti_alsa::{Error, Operation};
+///
+/// // What a send into a full destination returns: -11 is `-EAGAIN`.
+/// let full = Error::Call { operation: Operation::UmpEventOutputDirect, code: -11 };
+/// assert!(full.is_would_block());
+/// assert!(!full.is_overrun());
+/// assert_eq!(io::Error::from(full).kind(), io::ErrorKind::WouldBlock);
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -248,9 +272,17 @@ pub enum Error {
 }
 
 impl Error {
-    /// The code a failed call returned, as alsa-lib gives it: a negative `errno`
-    /// or, for a few failures, one of alsa-lib's own negative codes. `None` for
-    /// a failure that came from no call.
+    /// Returns the code of the call that failed, or `None` for an error that no call returned.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::{Error, Operation};
+    ///
+    /// let error = Error::Call { operation: Operation::ConnectTo, code: -22 };
+    /// assert_eq!(error.raw_os_error(), Some(-22));
+    /// assert_eq!(Error::NoRealTime.raw_os_error(), None);
+    /// ```
     #[must_use]
     pub fn raw_os_error(&self) -> Option<i32> {
         match self {
@@ -259,30 +291,64 @@ impl Error {
         }
     }
 
-    /// Whether a read failed with `-ENOSPC`: the sequencer's input FIFO overran and some
-    /// events were lost (alsa-lib clears the FIFO).
+    /// Returns `true` if a read failed with `-ENOSPC`: the input overran and events were lost.
+    ///
+    /// alsa-lib clears the input queue when this happens.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::{Error, Operation};
+    ///
+    /// let lost = Error::Call { operation: Operation::UmpEventInput, code: -28 };
+    /// assert!(lost.is_overrun());
+    /// ```
     #[must_use]
     pub fn is_overrun(&self) -> bool {
         self.raw_os_error() == Some(ENOSPC)
     }
 
-    /// Whether the call was refused with `-EAGAIN`: a non-blocking client's send
-    /// to a destination with no room, or a read with nothing queued.
+    /// Returns `true` if the call was refused with `-EAGAIN`: a send to a destination with no room,
+    /// or a read with nothing queued.
+    ///
+    /// See [`Error`] for an example.
     #[must_use]
     pub fn is_would_block(&self) -> bool {
         self.raw_os_error() == Some(EAGAIN)
     }
 
-    /// Whether the call was refused with `-EBUSY`: what it would make or take is already
-    /// there, as with a client's second UMP Endpoint.
+    /// Returns `true` if the call was refused with `-EBUSY`: what it would make is already there.
+    ///
+    /// A client's second UMP Endpoint is one case.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::{Error, Operation};
+    ///
+    /// let second = Error::Call { operation: Operation::CreateUmpEndpoint, code: -16 };
+    /// assert!(second.is_busy());
+    /// ```
     #[must_use]
     pub fn is_busy(&self) -> bool {
         self.raw_os_error() == Some(EBUSY)
     }
 
-    /// Whether the call named a client or port that does not exist: `-ENOENT` or `-ENXIO`,
-    /// which a send to it, a query of it and a disconnection from it answer. Subscribing to
-    /// one is refused with `-EINVAL`, which other faults share and this does not count.
+    /// Returns `true` if the call named a client or port that does not exist (`-ENOENT` or `-ENXIO`).
+    ///
+    /// A send, a query and a disconnection answer this way. Subscribing to a missing address is
+    /// refused with `-EINVAL` instead, which other faults share and this does not count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_alsa::{Error, Operation};
+    ///
+    /// let gone = Error::Call { operation: Operation::DisconnectTo, code: -2 };
+    /// assert!(gone.is_no_such_address());
+    /// let invalid = Error::Call { operation: Operation::ConnectTo, code: -22 };
+    /// assert!(!invalid.is_no_such_address());
+    /// ```
     #[must_use]
     pub fn is_no_such_address(&self) -> bool {
         matches!(self.raw_os_error(), Some(ENOENT | ENXIO))

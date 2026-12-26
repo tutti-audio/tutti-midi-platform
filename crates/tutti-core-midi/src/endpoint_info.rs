@@ -1,7 +1,13 @@
 //! The UMP Endpoints and Function Blocks CoreMIDI reports.
 
 use crate::error::Error;
+#[cfg(any(target_os = "macos", test))]
+use tutti_ump::discovery::{EndpointReport, Protocols};
+#[cfg(any(target_os = "macos", test))]
+use tutti_ump::function_block::FunctionBlockInfo;
 use tutti_ump::function_block::{Count, Info, Midi1Bandwidth, UserInterfaceHint};
+#[cfg(any(target_os = "macos", test))]
+use tutti_ump::midi1::device_inquiry::IdentityReply;
 use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::ProductInstanceId;
 use tutti_ump::sysex8::MaxStreams;
@@ -40,6 +46,45 @@ fn product_instance_id(text: &str) -> Option<ProductInstanceId> {
     ProductInstanceId::new(text)
         .ok()
         .filter(|id| !id.is_empty())
+}
+
+/// What a `MIDIUMPEndpoint` says of its device, as CoreMIDI's getters give it.
+#[cfg(any(target_os = "macos", test))]
+struct EndpointValues {
+    name: String,
+    protocol: i32,
+    midi1: bool,
+    midi2: bool,
+    static_function_blocks: bool,
+    rx_jr: bool,
+    tx_jr: bool,
+    identity: Option<IdentityReply>,
+    product_instance_id: String,
+    blocks: Vec<FunctionBlockInfo>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl EndpointValues {
+    /// The report the values are. `MIDIUMPEndpoint` has no UMP version, so that is none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OsValue`] for a protocol or a count of blocks that is no byte.
+    fn into_report(self) -> Result<EndpointReport, Error> {
+        Ok(EndpointReport {
+            name: (!self.name.is_empty()).then_some(self.name),
+            version: None,
+            protocol: Some(MaybeReserved::from_raw(byte("protocol", self.protocol)?)),
+            protocols: Protocols::from_bits(self.midi1, self.midi2),
+            static_function_blocks: self.static_function_blocks,
+            number_of_function_blocks: block_count(self.blocks.len())?,
+            rx_jr: self.rx_jr,
+            tx_jr: self.tx_jr,
+            identity: self.identity,
+            product_instance_id: product_instance_id(&self.product_instance_id),
+            blocks: self.blocks,
+        })
+    }
 }
 
 /// The numbers of a `MIDIUMPFunctionBlock`, as CoreMIDI gives them.
@@ -88,7 +133,7 @@ impl BlockNumbers {
 
 #[cfg(target_os = "macos")]
 mod coremidi {
-    use super::{BlockNumbers, block_count, byte, product_instance_id};
+    use super::{BlockNumbers, EndpointValues};
     use crate::UniqueId;
     use crate::error::{Error, catch};
     use coremidi_sys::{MIDIProtocolID, kMIDIProtocol_1_0, kMIDIProtocol_2_0};
@@ -100,9 +145,8 @@ mod coremidi {
     use tutti_midi1::U14;
     use tutti_midi1::device_inquiry::{IdentityReply, SoftwareRevisionLevel};
     use tutti_midi1::sysex::ManufacturerId;
-    use tutti_ump::discovery::{EndpointReport, Protocols};
+    use tutti_ump::discovery::EndpointReport;
     use tutti_ump::function_block::FunctionBlockInfo;
-    use tutti_ump::reserved::MaybeReserved;
     use tutti_ump::stream::Protocol;
 
     /// A MIDI 2.0 device as Core MIDI reports it (`MIDIUMPEndpoint`): what it says of itself, and
@@ -209,22 +253,19 @@ mod coremidi {
         Ok(EndpointInfo {
             source_unique_id: UniqueId::from_object(source),
             destination_unique_id: UniqueId::from_object(destination),
-            report: EndpointReport {
-                name: (!name.is_empty()).then_some(name),
-                version: None,
-                protocol: Some(MaybeReserved::from_raw(byte("protocol", protocol)?)),
-                protocols: Protocols::from_bits(
-                    supported.contains(MIDIUMPProtocolOptions::MIDI1),
-                    supported.contains(MIDIUMPProtocolOptions::MIDI2),
-                ),
+            report: EndpointValues {
+                name,
+                protocol,
+                midi1: supported.contains(MIDIUMPProtocolOptions::MIDI1),
+                midi2: supported.contains(MIDIUMPProtocolOptions::MIDI2),
                 static_function_blocks: is_static,
-                number_of_function_blocks: block_count(blocks.len())?,
                 rx_jr,
                 tx_jr,
                 identity: identity_from_device_info(&device),
-                product_instance_id: product_instance_id(&instance),
+                product_instance_id: instance,
                 blocks,
-            },
+            }
+            .into_report()?,
         })
     }
 
@@ -320,6 +361,7 @@ pub use coremidi::*;
 mod tests {
     use super::*;
     use tutti_ump::function_block::Direction;
+    use tutti_ump::stream::Protocol;
 
     fn numbers() -> BlockNumbers {
         BlockNumbers {
@@ -435,6 +477,47 @@ mod tests {
         assert_eq!(
             block_count(256),
             Err(os_value("number of Function Blocks", 256))
+        );
+    }
+
+    /// Every field of a report, from the values CoreMIDI's getters give: it has no UMP
+    /// version, and `kMIDIProtocol_2_0` is 2.
+    #[test]
+    fn a_report_is_every_value_and_no_ump_version() {
+        let identity = IdentityReply::MIDI2_NON_COMMERCIAL;
+        let block = FunctionBlockInfo {
+            info: numbers().to_info().unwrap(),
+            name: Some("Keys".to_owned()),
+        };
+        let report = EndpointValues {
+            name: "Piano".to_owned(),
+            protocol: 2,
+            midi1: false,
+            midi2: true,
+            static_function_blocks: true,
+            rx_jr: true,
+            tx_jr: false,
+            identity: Some(identity),
+            product_instance_id: "SN-1".to_owned(),
+            blocks: vec![block.clone()],
+        }
+        .into_report()
+        .unwrap();
+        assert_eq!(
+            report,
+            EndpointReport {
+                name: Some("Piano".to_owned()),
+                version: None,
+                static_function_blocks: true,
+                number_of_function_blocks: MaybeReserved::from_raw(1),
+                protocols: Some(Protocols::Midi2),
+                rx_jr: true,
+                tx_jr: false,
+                protocol: Some(MaybeReserved::Value(Protocol::Midi2)),
+                identity: Some(identity),
+                product_instance_id: Some(ProductInstanceId::new("SN-1").unwrap()),
+                blocks: vec![block],
+            }
         );
     }
 }

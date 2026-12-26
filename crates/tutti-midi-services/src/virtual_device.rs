@@ -25,8 +25,15 @@ use crate::{Error, Operation, Session};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VirtualDeviceCreationConfig<'a> {
     /// What the endpoint declares to the apps that connect to it. The service lists it under
-    /// its Endpoint Name, and answers discovery with its Endpoint Info, Device Identity,
-    /// Product Instance Id and Function Blocks.
+    /// its Endpoint Name, or a name of its own if it has none, and answers discovery with its
+    /// Endpoint Info, Device Identity, Product Instance Id and Function Blocks.
+    ///
+    /// The Product Instance Id must differ from that of every other virtual device, also of
+    /// another instance of the app: the service identifies the device by its first 32
+    /// characters, without regard to case.
+    ///
+    /// The configuration (`Endpoint::configuration`) is not used: the service has no setting for
+    /// it, and names MIDI 2.0 as the protocol if the endpoint supports it.
     pub endpoint: &'a discovery::Endpoint,
     /// `Description`: a text about the device for the user, which may be empty.
     pub description: &'a str,
@@ -37,8 +44,9 @@ pub struct VirtualDeviceCreationConfig<'a> {
 /// A virtual device the app created with
 /// [`Session::create_virtual_device`]: the service's `MidiVirtualDevice`.
 ///
-/// The endpoint is in the service's list while this exists. [`close`](Self::close) removes it and
-/// reports how that went; dropping it removes it too, and drops what fails.
+/// The endpoint is in the service's list while this and its [`Session`] exist.
+/// [`close`](Self::close) removes it and reports how that went; dropping it removes it too, and
+/// drops what fails.
 #[derive(Debug)]
 #[must_use = "dropping a virtual device removes its endpoint"]
 pub struct VirtualDevice {
@@ -50,21 +58,25 @@ pub struct VirtualDevice {
 
 impl Session {
     /// Creates a virtual device: an endpoint that other apps find in the service's list and
-    /// connect to. `on_message` receives each message they send to it, as
+    /// connect to. `on_message` receives the messages they send to it, as
     /// [`connect`](Self::connect)'s handler does, and [`VirtualDevice::connection`] sends to them.
     ///
-    /// The service itself answers what other apps ask in discovery, from `config`.
+    /// Windows MIDI Services itself answers Endpoint and Function Block Discovery, from `config`,
+    /// and some MIDI-CI messages. `on_message` does not receive what it answers. It does receive a
+    /// Stream Configuration Request, which the app has to answer.
     ///
     /// # Windows versions
     ///
-    /// Closing a virtual device never returns on a Windows 11 without the update of the end of
-    /// November 2026 ([microsoft/MIDI#1047](https://github.com/microsoft/MIDI/issues/1047)), and
-    /// no app can then create another until the MIDI service is restarted.
+    /// Closing or dropping a virtual device can block forever on a Windows 11 without the fix of
+    /// [microsoft/MIDI#1047](https://github.com/microsoft/MIDI/issues/1047), and no app can then
+    /// create another until the MIDI service is restarted. The fix is in the update of the end of
+    /// November 2026, which can take 45 more days to turn it on.
     ///
     /// # Errors
     ///
     /// `Error::ApiMissing` when the API is not present, `Error::Os` when a call fails and
-    /// `Error::Refused` when the service creates no device, or does not open the connection to it.
+    /// `Error::Refused` when the service creates no device, for example because another has its
+    /// Product Instance Id, or does not open the connection to it.
     pub fn create_virtual_device<F>(
         &self,
         config: &VirtualDeviceCreationConfig<'_>,

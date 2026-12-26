@@ -227,6 +227,19 @@ fn messages_cross_a_virtual_device_both_ways() {
     assert_eq!(receive(&arrived, &notes), notes);
 }
 
+/// Waits until the service reports that `endpoint` left.
+fn wait_until_removed(endpoint: &Endpoint, changes: &Receiver<Notification>) {
+    let deadline = Deadline::start();
+    loop {
+        let change = deadline
+            .recv(changes)
+            .unwrap_or_else(|e| panic!("{} is never removed: {e}", endpoint.name));
+        if matches!(change, Notification::Removed(id) if id.eq_ignore_ascii_case(&endpoint.id)) {
+            return;
+        }
+    }
+}
+
 /// **A closed device leaves the service's list, and another can be created after it.**
 #[test]
 fn closing_a_virtual_device_removes_it() {
@@ -234,15 +247,21 @@ fn closing_a_virtual_device_removes_it() {
         let created = create(test);
         let (endpoint, _monitor, changes) = listed(&created);
         created.device.close().expect("the device closes");
-        let deadline = Deadline::start();
-        loop {
-            let change = deadline
-                .recv(&changes)
-                .unwrap_or_else(|e| panic!("{} is never removed: {e}", endpoint.name));
-            if matches!(change, Notification::Removed(id) if id.eq_ignore_ascii_case(&endpoint.id))
-            {
-                break;
-            }
-        }
+        wait_until_removed(&endpoint, &changes);
     }
+}
+
+/// **A dropped device leaves the service's list, while its session goes on.**
+#[test]
+fn dropping_a_virtual_device_removes_it() {
+    let created = create("dropped");
+    let (endpoint, _monitor, changes) = listed(&created);
+    let Created {
+        device,
+        _session: session,
+        ..
+    } = created;
+    drop(device);
+    wait_until_removed(&endpoint, &changes);
+    drop(session);
 }

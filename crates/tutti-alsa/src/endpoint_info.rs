@@ -357,62 +357,7 @@ impl Client {
             return Ok(None);
         }
         check(rc, Operation::GetUmpEndpointInfo)?;
-        let ptr = info.as_ptr();
-        // SAFETY: `info` is a live record the call just filled; each getter
-        // reads it and the name is copied before the record is used again.
-        let (protocol, caps, count, version, flags, ep_name) = unsafe {
-            (
-                sys::snd_ump_endpoint_info_get_protocol(ptr),
-                sys::snd_ump_endpoint_info_get_protocol_caps(ptr),
-                sys::snd_ump_endpoint_info_get_num_blocks(ptr),
-                sys::snd_ump_endpoint_info_get_version(ptr),
-                sys::snd_ump_endpoint_info_get_flags(ptr),
-                name(sys::snd_ump_endpoint_info_get_name(ptr)),
-            )
-        };
-        // SAFETY: as above; alsa-lib returns the record's own `sw_revision` array
-        // (four bytes, never NULL) and `product_id` array (128 bytes, not
-        // necessarily NUL-terminated), each valid while `info` lives and copied at
-        // once.
-        let (words, instance) = unsafe {
-            let revision = sys::snd_ump_endpoint_info_get_sw_revision(ptr);
-            let product_id = sys::snd_ump_endpoint_info_get_product_id(ptr);
-            (
-                IdentityNumbers {
-                    manufacturer: sys::snd_ump_endpoint_info_get_manufacturer_id(ptr),
-                    // The kernel's family and model are 16-bit (`unsigned short`
-                    // in asound.h), so the conversion always holds; `device()`
-                    // refuses 0xFFFF, a byte past 7 bits, should it not.
-                    family: u16::try_from(sys::snd_ump_endpoint_info_get_family_id(ptr))
-                        .unwrap_or(u16::MAX),
-                    model: u16::try_from(sys::snd_ump_endpoint_info_get_model_id(ptr))
-                        .unwrap_or(u16::MAX),
-                    revision: revision.cast::<[u8; 4]>().read(),
-                },
-                product_id_text(&*product_id.cast::<[u8; PRODUCT_ID_BYTES]>()),
-            )
-        };
-        // No more than there are block numbers, whatever count the record has.
-        let mut blocks = Vec::new();
-        for number in (0..count).map_while(|id| Number::new(u8::try_from(id).ok()?)) {
-            blocks.extend(self.function_block_info(client, number)?);
-        }
-        let info = endpoint_info_from_words(version, flags, count, caps)?;
-        Ok(Some(EndpointReport {
-            name: ep_name,
-            version: Some(info.version),
-            static_function_blocks: info.static_function_blocks,
-            number_of_function_blocks: info.number_of_function_blocks,
-            protocols: info.protocols,
-            rx_jr: info.rx_jr,
-            tx_jr: info.tx_jr,
-            protocol: Some(protocol_from_bits(protocol)),
-            identity: words.to_identity_reply(),
-            product_instance_id: instance
-                .as_deref()
-                .and_then(|text| ProductInstanceId::new(text).ok()),
-            blocks,
-        }))
+        endpoint_report(&info, |number| self.function_block_info(client, number)).map(Some)
     }
 
     /// Block `number` of `client`'s Endpoint; `None` when the sequencer has no such
@@ -437,29 +382,97 @@ impl Client {
             return Ok(None);
         }
         check(rc, Operation::GetUmpBlockInfo)?;
-        let record = info.as_ptr();
-        // SAFETY: `info` is a live record the call just filled.
-        let (fields, block_name) = unsafe {
-            (
-                BlockFields {
-                    id: sys::snd_ump_block_info_get_block_id(record),
-                    active: sys::snd_ump_block_info_get_active(record) != 0,
-                    flags: sys::snd_ump_block_info_get_flags(record),
-                    direction: sys::snd_ump_block_info_get_direction(record),
-                    first_group: sys::snd_ump_block_info_get_first_group(record),
-                    num_groups: sys::snd_ump_block_info_get_num_groups(record),
-                    midi_ci_version: sys::snd_ump_block_info_get_midi_ci_version(record),
-                    sysex8_streams: sys::snd_ump_block_info_get_sysex8_streams(record),
-                    ui_hint: sys::snd_ump_block_info_get_ui_hint(record),
-                },
-                name(sys::snd_ump_block_info_get_name(record)),
-            )
-        };
-        Ok(Some(FunctionBlockInfo {
-            info: fields.to_info()?,
-            name: block_name,
-        }))
+        block_report(&info).map(Some)
     }
+}
+
+/// What an Endpoint's record says, with its blocks as `block` reads them.
+fn endpoint_report(
+    info: &Record<sys::snd_ump_endpoint_info_t>,
+    mut block: impl FnMut(Number) -> Result<Option<FunctionBlockInfo>, Error>,
+) -> Result<EndpointReport, Error> {
+    let ptr = info.as_ptr();
+    // SAFETY: `info` is a live, filled record; each getter
+    // reads it and the name is copied before the record is used again.
+    let (protocol, caps, count, version, flags, ep_name) = unsafe {
+        (
+            sys::snd_ump_endpoint_info_get_protocol(ptr),
+            sys::snd_ump_endpoint_info_get_protocol_caps(ptr),
+            sys::snd_ump_endpoint_info_get_num_blocks(ptr),
+            sys::snd_ump_endpoint_info_get_version(ptr),
+            sys::snd_ump_endpoint_info_get_flags(ptr),
+            name(sys::snd_ump_endpoint_info_get_name(ptr)),
+        )
+    };
+    // SAFETY: as above; alsa-lib returns the record's own `sw_revision` array
+    // (four bytes, never NULL) and `product_id` array (128 bytes, not
+    // necessarily NUL-terminated), each valid while `info` lives and copied at
+    // once.
+    let (words, instance) = unsafe {
+        let revision = sys::snd_ump_endpoint_info_get_sw_revision(ptr);
+        let product_id = sys::snd_ump_endpoint_info_get_product_id(ptr);
+        (
+            IdentityNumbers {
+                manufacturer: sys::snd_ump_endpoint_info_get_manufacturer_id(ptr),
+                // The kernel's family and model are 16-bit (`unsigned short`
+                // in asound.h), so the conversion always holds; `device()`
+                // refuses 0xFFFF, a byte past 7 bits, should it not.
+                family: u16::try_from(sys::snd_ump_endpoint_info_get_family_id(ptr))
+                    .unwrap_or(u16::MAX),
+                model: u16::try_from(sys::snd_ump_endpoint_info_get_model_id(ptr))
+                    .unwrap_or(u16::MAX),
+                revision: revision.cast::<[u8; 4]>().read(),
+            },
+            product_id_text(&*product_id.cast::<[u8; PRODUCT_ID_BYTES]>()),
+        )
+    };
+    // No more than there are block numbers, whatever count the record has.
+    let mut blocks = Vec::new();
+    for number in (0..count).map_while(|id| Number::new(u8::try_from(id).ok()?)) {
+        blocks.extend(block(number)?);
+    }
+    let info = endpoint_info_from_words(version, flags, count, caps)?;
+    Ok(EndpointReport {
+        name: ep_name,
+        version: Some(info.version),
+        static_function_blocks: info.static_function_blocks,
+        number_of_function_blocks: info.number_of_function_blocks,
+        protocols: info.protocols,
+        rx_jr: info.rx_jr,
+        tx_jr: info.tx_jr,
+        protocol: Some(protocol_from_bits(protocol)),
+        identity: words.to_identity_reply(),
+        product_instance_id: instance
+            .as_deref()
+            .and_then(|text| ProductInstanceId::new(text).ok()),
+        blocks,
+    })
+}
+
+/// What a block's record says.
+fn block_report(info: &Record<sys::snd_ump_block_info_t>) -> Result<FunctionBlockInfo, Error> {
+    let record = info.as_ptr();
+    // SAFETY: `info` is a live, filled record.
+    let (fields, block_name) = unsafe {
+        (
+            BlockFields {
+                id: sys::snd_ump_block_info_get_block_id(record),
+                active: sys::snd_ump_block_info_get_active(record) != 0,
+                flags: sys::snd_ump_block_info_get_flags(record),
+                direction: sys::snd_ump_block_info_get_direction(record),
+                first_group: sys::snd_ump_block_info_get_first_group(record),
+                num_groups: sys::snd_ump_block_info_get_num_groups(record),
+                midi_ci_version: sys::snd_ump_block_info_get_midi_ci_version(record),
+                sysex8_streams: sys::snd_ump_block_info_get_sysex8_streams(record),
+                ui_hint: sys::snd_ump_block_info_get_ui_hint(record),
+            },
+            name(sys::snd_ump_block_info_get_name(record)),
+        )
+    };
+    Ok(FunctionBlockInfo {
+        info: fields.to_info()?,
+        name: block_name,
+    })
 }
 
 #[cfg(test)]
@@ -845,6 +858,82 @@ mod tests {
         assert_eq!(
             protocol_bits(protocol_from_bits(PROTO_MIDI2).value().unwrap()),
             PROTO_MIDI2
+        );
+    }
+
+    /// Every field of a report, from records written as alsa-lib writes them, with the bit
+    /// values of `sound/asound.h`: no sequencer is opened.
+    #[cfg(alsa_ump_create)]
+    #[test]
+    fn a_report_is_every_field_of_its_records() {
+        let endpoint = Record::<sys::snd_ump_endpoint_info_t>::new().unwrap();
+        let block = Record::<sys::snd_ump_block_info_t>::new().unwrap();
+        // SAFETY: both records are live, and every string and array is copied by its setter.
+        unsafe {
+            let info = endpoint.as_ptr();
+            sys::snd_ump_endpoint_info_set_name(info, c"Piano".as_ptr());
+            sys::snd_ump_endpoint_info_set_version(info, 0x0102);
+            // `SND_UMP_EP_INFO_STATIC_BLOCKS`.
+            sys::snd_ump_endpoint_info_set_flags(info, 0x01);
+            sys::snd_ump_endpoint_info_set_num_blocks(info, 1);
+            // `SND_UMP_EP_INFO_PROTO_MIDI2` and `_JRTS_RX` offered, `_MIDI2` in use.
+            sys::snd_ump_endpoint_info_set_protocol_caps(info, 0x0202);
+            sys::snd_ump_endpoint_info_set_protocol(info, 0x0200);
+            sys::snd_ump_endpoint_info_set_manufacturer_id(info, 0x00_21_09);
+            sys::snd_ump_endpoint_info_set_family_id(info, 0x2211);
+            sys::snd_ump_endpoint_info_set_model_id(info, 0x4433);
+            sys::snd_ump_endpoint_info_set_sw_revision(info, [0x55, 0x66, 0x77, 0x7F].as_ptr());
+            sys::snd_ump_endpoint_info_set_product_id(info, c"SN-1".as_ptr());
+
+            let info = block.as_ptr();
+            sys::snd_ump_block_info_set_block_id(info, 0);
+            sys::snd_ump_block_info_set_active(info, 1);
+            // `SNDRV_UMP_DIR_BIDIRECTION`.
+            sys::snd_ump_block_info_set_direction(info, 3);
+            sys::snd_ump_block_info_set_first_group(info, 4);
+            sys::snd_ump_block_info_set_num_groups(info, 2);
+            sys::snd_ump_block_info_set_ui_hint(info, 2);
+            // `SND_UMP_BLOCK_IS_MIDI1` and `_IS_LOWSPEED`.
+            sys::snd_ump_block_info_set_flags(info, 3);
+            sys::snd_ump_block_info_set_midi_ci_version(info, 2);
+            sys::snd_ump_block_info_set_sysex8_streams(info, 5);
+            sys::snd_ump_block_info_set_name(info, c"Keys".as_ptr());
+        }
+        let mut asked = Vec::new();
+        let report = endpoint_report(&endpoint, |number| {
+            asked.push(number.get());
+            block_report(&block).map(Some)
+        })
+        .unwrap();
+        assert_eq!(asked, [0]);
+        assert_eq!(
+            report,
+            EndpointReport {
+                name: Some("Piano".to_owned()),
+                version: Some(UmpVersion { major: 1, minor: 2 }),
+                static_function_blocks: true,
+                number_of_function_blocks: MaybeReserved::from_raw(1),
+                protocols: Some(Protocols::Midi2),
+                rx_jr: true,
+                tx_jr: false,
+                protocol: Some(MaybeReserved::Value(Protocol::Midi2)),
+                identity: Some(identity()),
+                product_instance_id: Some(ProductInstanceId::new("SN-1").unwrap()),
+                blocks: vec![FunctionBlockInfo {
+                    info: Info {
+                        active: true,
+                        number: MaybeReserved::from_raw(0),
+                        direction: MaybeReserved::Value(Direction::Bidirectional),
+                        user_interface_hint: UserInterfaceHint::Sender,
+                        midi1: Some(MaybeReserved::Value(Midi1Bandwidth::Restricted)),
+                        first_group: MaybeReserved::from_raw(4),
+                        groups_spanned: MaybeReserved::from_raw(2),
+                        midi_ci_version: Some(MaybeReserved::Value(MidiCiVersion::new(2).unwrap())),
+                        max_sysex8_streams: MaxStreams::new(5),
+                    },
+                    name: Some("Keys".to_owned()),
+                }],
+            }
         );
     }
 }

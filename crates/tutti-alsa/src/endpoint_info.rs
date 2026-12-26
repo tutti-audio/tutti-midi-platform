@@ -71,7 +71,7 @@ fn is_absent(rc: i32) -> bool {
 /// here is the Notification's bytes (M2-104 §7.1.3) in the wire's order: the
 /// manufacturer's three System Exclusive id bytes first byte most significant,
 /// and a 16-bit family or model with the Notification's second byte (the most
-/// significant) in the high byte. The one mapping is [`Self::device`] and, where a
+/// significant) in the high byte. The one mapping is [`Self::to_identity_reply`] and, where a
 /// record is published (`cfg(alsa_ump_create)`), its inverse `from_device`; the types stop
 /// here, at the C record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,7 +415,7 @@ fn endpoint_report(
             IdentityNumbers {
                 manufacturer: sys::snd_ump_endpoint_info_get_manufacturer_id(ptr),
                 // The kernel's family and model are 16-bit (`unsigned short`
-                // in asound.h), so the conversion always holds; `device()`
+                // in asound.h), so the conversion always holds; `to_identity_reply`
                 // refuses 0xFFFF, a byte past 7 bits, should it not.
                 family: u16::try_from(sys::snd_ump_endpoint_info_get_family_id(ptr))
                     .unwrap_or(u16::MAX),

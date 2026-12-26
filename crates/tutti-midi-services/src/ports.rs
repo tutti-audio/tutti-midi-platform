@@ -1,6 +1,8 @@
 //! The endpoints the service lists, and what each declares: its Endpoint Info and Function
 //! Blocks.
 
+use tutti_ump::discovery::EndpointReport;
+use tutti_ump::reserved::MaybeReserved;
 use windows_core::HSTRING;
 
 use crate::call::{abi, call, statics};
@@ -227,13 +229,22 @@ fn read_endpoint_info(information: &MidiEndpointDeviceInformation) -> Result<End
         }
         None => None,
     };
+    let info = endpoint_info(&info);
     Ok(EndpointInfo {
-        info: endpoint_info(&info),
-        blocks,
-        identity,
-        product_instance_id,
+        report: EndpointReport {
+            name: None,
+            version: Some(info.version),
+            static_function_blocks: info.static_function_blocks,
+            number_of_function_blocks: info.number_of_function_blocks,
+            protocols: info.protocols,
+            rx_jr: info.rx_jr,
+            tx_jr: info.tx_jr,
+            protocol: protocol.map(MaybeReserved::Value),
+            identity,
+            product_instance_id,
+            blocks,
+        },
         group_terminal_blocks,
-        protocol,
         discovery_complete,
     })
 }

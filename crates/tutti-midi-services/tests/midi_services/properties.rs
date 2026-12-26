@@ -20,24 +20,24 @@ fn a_loopback_endpoint_declares_both_protocols_and_nothing_else() {
             .info
             .expect("the service reads a diagnostic loopback endpoint's info");
         assert!(
-            declared_info.info.protocols == Protocols::from_bits(true, true),
+            declared_info.report.protocols == Protocols::from_bits(true, true),
             "{which:?}: {declared_info:?}"
         );
         assert!(
-            !declared_info.info.rx_jr
-                && !declared_info.info.tx_jr
-                && !declared_info.info.static_function_blocks
+            !declared_info.report.rx_jr
+                && !declared_info.report.tx_jr
+                && !declared_info.report.static_function_blocks
         );
         assert_eq!(
-            declared_info.info.version,
-            UmpVersion { major: 0, minor: 0 }
+            declared_info.report.version,
+            Some(UmpVersion { major: 0, minor: 0 })
         );
         assert_eq!(
-            declared_info.info.number_of_function_blocks,
+            declared_info.report.number_of_function_blocks,
             MaybeReserved::Value(Count::new(0).unwrap())
         );
         assert!(
-            declared_info.blocks.is_empty(),
+            declared_info.report.blocks.is_empty(),
             "{which:?}: {declared_info:?}"
         );
         // A loopback endpoint is MIDI 2.0 and nothing on the other side answers its

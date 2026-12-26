@@ -5,7 +5,7 @@
 //! The numbers are the spec's (M2-104 §7.1.2, §7.1.8), so the mapping runs on every target.
 
 use tutti_ump::Group;
-use tutti_ump::discovery::Protocols;
+use tutti_ump::discovery::{EndpointReport, Protocols};
 use tutti_ump::function_block::{
     FunctionBlockInfo, GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
 };
@@ -169,27 +169,27 @@ pub(crate) struct PlatformEndpointInfo {
 /// watcher reports the endpoint as `Notification::Updated`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EndpointInfo {
-    /// The protocols it supports, its JR Timestamp capabilities, its UMP version and how
-    /// many Function Blocks it declares.
-    pub info: stream::EndpointInfo,
-    /// The Function Blocks it declares, in the service's order.
-    pub blocks: Vec<FunctionBlockInfo>,
-    /// The device identity the endpoint declared (its Device Identity Notification, M2-104
-    /// §7.1.3). `None` when the endpoint declares none (the service holds no identity for a
-    /// diagnostic loopback endpoint) or one that is not a valid Identity Reply: a manufacturer
-    /// id that is none (`00 00 00`) or a byte above 7 bits.
-    pub identity: Option<IdentityReply>,
-    /// The Product Instance Id the endpoint declared (M2-104 §7.1.5). `None` when it declares
-    /// none, which the service gives as an empty text, or when the text is not one: it holds a
-    /// byte outside printable ASCII or is longer than 42 bytes.
-    pub product_instance_id: Option<ProductInstanceId>,
+    /// What it declares, as the specification's notifications carry it (M2-104):
+    ///
+    /// - `name` is `None`: the service names the endpoint itself, in
+    ///   [`Endpoint`](crate::Endpoint);
+    /// - `version`, the JR Timestamp capabilities, `protocols` and the number of Function Blocks
+    ///   are its Endpoint Info Notification (section 7.1.2), and `blocks` the Function Blocks it
+    ///   declares, in the service's order;
+    /// - `identity` is its Device Identity Notification (section 7.1.3). `None` when the
+    ///   endpoint declares none (the service holds no identity for a diagnostic loopback
+    ///   endpoint) or one that is not a valid Identity Reply: a manufacturer id that is none
+    ///   (`00 00 00`) or a byte above 7 bits;
+    /// - `product_instance_id` (section 7.1.5) is `None` when it declares none, which the
+    ///   service gives as an empty text, or when the text is not one: it holds a byte outside
+    ///   printable ASCII or is longer than 42 bytes;
+    /// - `protocol` is the protocol the service and the endpoint agreed on, filled in by MIDI
+    ///   2.0 protocol negotiation. `None` when they have agreed on none (yet), which is neither
+    ///   MIDI 1.0 nor MIDI 2.0.
+    pub report: EndpointReport,
     /// The Group Terminal Blocks a USB device declares, in the service's order; none for any
     /// other endpoint.
     pub group_terminal_blocks: Vec<GroupTerminalBlock>,
-    /// The protocol the service and the endpoint agreed on, filled in by MIDI 2.0 protocol
-    /// negotiation. `None` when they have agreed on none (yet), which is neither MIDI 1.0 nor
-    /// MIDI 2.0.
-    pub protocol: Option<Protocol>,
     /// `IsEndpointDiscoveryComplete`: true when the service has finished asking the device
     /// about itself, or when discovery timed out. For an endpoint that does not use discovery
     /// in the protocol, such as a MIDI 1.0 device, it is true from the moment the endpoint

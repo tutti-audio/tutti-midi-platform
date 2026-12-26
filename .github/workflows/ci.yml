@@ -25,6 +25,8 @@ jobs:
         with:
           tool: nextest@0.9.145
       - run: cargo fmt --all --check
+      - run: ci/check-revisions.sh Cargo.lock
+      - run: ci/check-revisions-test.sh
       - run: cargo clippy --workspace --all-targets --all-features --locked
       - run: cargo clippy --workspace --all-targets --no-default-features --locked
       # `sequencer-tests` (tutti-alsa) drive the kernel's sequencer, which a hosted runner has no

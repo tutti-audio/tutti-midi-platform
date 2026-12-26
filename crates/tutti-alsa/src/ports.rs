@@ -271,25 +271,25 @@ pub(crate) fn read_route(
 pub struct PortCaps(u32);
 
 impl PortCaps {
-    /// `SND_SEQ_PORT_CAP_READ`: readable from this port.
+    /// `SND_SEQ_PORT_CAP_READ`: Data can be read from the port.
     pub const READ: Self = Self(sys::SND_SEQ_PORT_CAP_READ);
-    /// `SND_SEQ_PORT_CAP_WRITE`: writable to this port.
+    /// `SND_SEQ_PORT_CAP_WRITE`: Data can be sent to the port.
     pub const WRITE: Self = Self(sys::SND_SEQ_PORT_CAP_WRITE);
-    /// `SND_SEQ_PORT_CAP_SYNC_READ`: allow read subscriptions.
+    /// `SND_SEQ_PORT_CAP_SYNC_READ`: The synchronisation bit of the read direction.
     pub const SYNC_READ: Self = Self(sys::SND_SEQ_PORT_CAP_SYNC_READ);
-    /// `SND_SEQ_PORT_CAP_SYNC_WRITE`: allow write subscriptions.
+    /// `SND_SEQ_PORT_CAP_SYNC_WRITE`: The synchronisation bit of the write direction.
     pub const SYNC_WRITE: Self = Self(sys::SND_SEQ_PORT_CAP_SYNC_WRITE);
-    /// `SND_SEQ_PORT_CAP_DUPLEX`: allow read/write duplex.
+    /// `SND_SEQ_PORT_CAP_DUPLEX`: Reading and writing go together.
     pub const DUPLEX: Self = Self(sys::SND_SEQ_PORT_CAP_DUPLEX);
-    /// `SND_SEQ_PORT_CAP_SUBS_READ`: allow read subscription.
+    /// `SND_SEQ_PORT_CAP_SUBS_READ`: Others may subscribe to what the port sends.
     pub const SUBS_READ: Self = Self(sys::SND_SEQ_PORT_CAP_SUBS_READ);
-    /// `SND_SEQ_PORT_CAP_SUBS_WRITE`: allow write subscription.
+    /// `SND_SEQ_PORT_CAP_SUBS_WRITE`: Others may subscribe the port to what they send.
     pub const SUBS_WRITE: Self = Self(sys::SND_SEQ_PORT_CAP_SUBS_WRITE);
-    /// `SND_SEQ_PORT_CAP_NO_EXPORT`: routing not allowed.
+    /// `SND_SEQ_PORT_CAP_NO_EXPORT`: No third client may connect the port.
     pub const NO_EXPORT: Self = Self(sys::SND_SEQ_PORT_CAP_NO_EXPORT);
-    /// `SND_SEQ_PORT_CAP_INACTIVE`: inactive port.
+    /// `SND_SEQ_PORT_CAP_INACTIVE`: The port is there and not in use.
     pub const INACTIVE: Self = Self(sys::SND_SEQ_PORT_CAP_INACTIVE);
-    /// `SND_SEQ_PORT_CAP_UMP_ENDPOINT`: UMP Endpoint port.
+    /// `SND_SEQ_PORT_CAP_UMP_ENDPOINT`: The port that stands for a whole UMP Endpoint.
     pub const UMP_ENDPOINT: Self = Self(sys::SND_SEQ_PORT_CAP_UMP_ENDPOINT);
 
     /// The set a port reports, bits this crate has no name for kept.
@@ -393,37 +393,37 @@ impl BitAnd for PortCaps {
 pub struct PortType(u32);
 
 impl PortType {
-    /// `SND_SEQ_PORT_TYPE_SPECIFIC`: Messages sent from/to this port have device-specific semantics.
+    /// `SND_SEQ_PORT_TYPE_SPECIFIC`: What passes through the port means something only to its device.
     pub const SPECIFIC: Self = Self(sys::SND_SEQ_PORT_TYPE_SPECIFIC);
-    /// `SND_SEQ_PORT_TYPE_MIDI_GENERIC`: This port understands MIDI messages.
+    /// `SND_SEQ_PORT_TYPE_MIDI_GENERIC`: The port takes MIDI.
     pub const MIDI_GENERIC: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GENERIC);
-    /// `SND_SEQ_PORT_TYPE_MIDI_GM`: This port is compatible with the General MIDI specification.
+    /// `SND_SEQ_PORT_TYPE_MIDI_GM`: The device follows General MIDI.
     pub const MIDI_GM: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GM);
-    /// `SND_SEQ_PORT_TYPE_MIDI_GS`: This port is compatible with the Roland GS standard.
+    /// `SND_SEQ_PORT_TYPE_MIDI_GS`: The device follows Roland's GS.
     pub const MIDI_GS: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GS);
-    /// `SND_SEQ_PORT_TYPE_MIDI_XG`: This port is compatible with the Yamaha XG specification.
+    /// `SND_SEQ_PORT_TYPE_MIDI_XG`: The device follows Yamaha's XG.
     pub const MIDI_XG: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_XG);
-    /// `SND_SEQ_PORT_TYPE_MIDI_MT32`: This port is compatible with the Roland MT-32.
+    /// `SND_SEQ_PORT_TYPE_MIDI_MT32`: The device behaves as a Roland MT-32.
     pub const MIDI_MT32: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_MT32);
-    /// `SND_SEQ_PORT_TYPE_MIDI_GM2`: This port is compatible with the General MIDI 2 specification.
+    /// `SND_SEQ_PORT_TYPE_MIDI_GM2`: The device follows General MIDI 2.
     pub const MIDI_GM2: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_GM2);
-    /// `SND_SEQ_PORT_TYPE_MIDI_UMP`: This port is a UMP port.
+    /// `SND_SEQ_PORT_TYPE_MIDI_UMP`: The port carries Universal MIDI Packets.
     pub const MIDI_UMP: Self = Self(sys::SND_SEQ_PORT_TYPE_MIDI_UMP);
-    /// `SND_SEQ_PORT_TYPE_SYNTH`: This port understands SND_SEQ_EVENT_SAMPLE_xxx messages (these are not MIDI messages).
+    /// `SND_SEQ_PORT_TYPE_SYNTH`: The port takes the sequencer's sample events (`SND_SEQ_EVENT_SAMPLE_xxx`), which are no MIDI.
     pub const SYNTH: Self = Self(sys::SND_SEQ_PORT_TYPE_SYNTH);
-    /// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly).
+    /// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events sent at once.
     pub const DIRECT_SAMPLE: Self = Self(sys::SND_SEQ_PORT_TYPE_DIRECT_SAMPLE);
-    /// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly or through a queue).
+    /// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events, sent at once or queued.
     pub const SAMPLE: Self = Self(sys::SND_SEQ_PORT_TYPE_SAMPLE);
-    /// `SND_SEQ_PORT_TYPE_HARDWARE`: This port is implemented in hardware.
+    /// `SND_SEQ_PORT_TYPE_HARDWARE`: A port of a piece of hardware.
     pub const HARDWARE: Self = Self(sys::SND_SEQ_PORT_TYPE_HARDWARE);
-    /// `SND_SEQ_PORT_TYPE_SOFTWARE`: This port is implemented in software.
+    /// `SND_SEQ_PORT_TYPE_SOFTWARE`: A port made by a program or driver alone.
     pub const SOFTWARE: Self = Self(sys::SND_SEQ_PORT_TYPE_SOFTWARE);
-    /// `SND_SEQ_PORT_TYPE_SYNTHESIZER`: Messages sent to this port will generate sounds.
+    /// `SND_SEQ_PORT_TYPE_SYNTHESIZER`: What is sent to the port is made into sound.
     pub const SYNTHESIZER: Self = Self(sys::SND_SEQ_PORT_TYPE_SYNTHESIZER);
-    /// `SND_SEQ_PORT_TYPE_PORT`: This port may connect to other devices (whose characteristics are not known).
+    /// `SND_SEQ_PORT_TYPE_PORT`: A connector to whatever is plugged in, as a DIN socket is.
     pub const PORT: Self = Self(sys::SND_SEQ_PORT_TYPE_PORT);
-    /// `SND_SEQ_PORT_TYPE_APPLICATION`: This port belongs to an application, such as a sequencer or editor.
+    /// `SND_SEQ_PORT_TYPE_APPLICATION`: A program's own port, such as a sequencer's or an editor's.
     pub const APPLICATION: Self = Self(sys::SND_SEQ_PORT_TYPE_APPLICATION);
 
     /// The set a port reports, bits this crate has no name for kept.

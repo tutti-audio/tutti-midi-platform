@@ -188,7 +188,7 @@ fn real_time_of(flags: u8, time: &[u8; 8]) -> Option<snd_seq_real_time_t> {
     })
 }
 
-/// `SND_SEQ_EVENT_NOTE`: note on and off with a duration.
+/// `SND_SEQ_EVENT_NOTE`: One event for a Note On and the Note Off that follows it after a duration.
 pub(crate) const SND_SEQ_EVENT_NOTE: u8 = 5;
 /// `SND_SEQ_EVENT_NOTEON`.
 pub(crate) const SND_SEQ_EVENT_NOTEON: u8 = 6;
@@ -202,7 +202,7 @@ pub(crate) const SND_SEQ_EVENT_CONTROLLER: u8 = 10;
 pub(crate) const SND_SEQ_EVENT_PGMCHANGE: u8 = 11;
 /// `SND_SEQ_EVENT_CHANPRESS`: channel pressure.
 pub(crate) const SND_SEQ_EVENT_CHANPRESS: u8 = 12;
-/// `SND_SEQ_EVENT_PITCHBEND`: the data is from -8192 to 8191.
+/// `SND_SEQ_EVENT_PITCHBEND`: The value is signed, -8192 to 8191 about the centre.
 pub(crate) const SND_SEQ_EVENT_PITCHBEND: u8 = 13;
 /// `SND_SEQ_EVENT_CONTROL14`: a 14 bit controller value.
 pub(crate) const SND_SEQ_EVENT_CONTROL14: u8 = 14;
@@ -226,11 +226,11 @@ pub(crate) const SND_SEQ_EVENT_STOP: u8 = 32;
 pub(crate) const SND_SEQ_EVENT_CLOCK: u8 = 36;
 /// `SND_SEQ_EVENT_TUNE_REQUEST`.
 pub(crate) const SND_SEQ_EVENT_TUNE_REQUEST: u8 = 40;
-/// `SND_SEQ_EVENT_RESET`: reset to power-on state.
+/// `SND_SEQ_EVENT_RESET`: System Reset.
 pub(crate) const SND_SEQ_EVENT_RESET: u8 = 41;
 /// `SND_SEQ_EVENT_SENSING`: active sensing.
 pub(crate) const SND_SEQ_EVENT_SENSING: u8 = 42;
-/// `SND_SEQ_EVENT_SYSEX`: system exclusive data, variable length.
+/// `SND_SEQ_EVENT_SYSEX`: A System Exclusive message, of any length.
 pub(crate) const SND_SEQ_EVENT_SYSEX: u8 = 130;
 /// `SND_SEQ_EVENT_LENGTH_VARIABLE`: the event's data is an external length and pointer.
 pub(crate) const SND_SEQ_EVENT_LENGTH_VARIABLE: u8 = 1 << 2;
@@ -307,58 +307,58 @@ pub(crate) const SND_SEQ_TIME_STAMP_REAL: u8 = 1 << 0;
 /// this client never created, and the send fails.
 pub(crate) const SND_SEQ_QUEUE_DIRECT: u8 = 253;
 
-/// `SND_SEQ_PORT_CAP_READ`: readable from this port.
+/// `SND_SEQ_PORT_CAP_READ`: Data can be read from the port.
 pub(crate) const SND_SEQ_PORT_CAP_READ: c_uint = 1 << 0;
-/// `SND_SEQ_PORT_CAP_WRITE`: writable to this port.
+/// `SND_SEQ_PORT_CAP_WRITE`: Data can be sent to the port.
 pub(crate) const SND_SEQ_PORT_CAP_WRITE: c_uint = 1 << 1;
-/// `SND_SEQ_PORT_CAP_SYNC_READ`: allow read subscriptions.
+/// `SND_SEQ_PORT_CAP_SYNC_READ`: The synchronisation bit of the read direction.
 pub(crate) const SND_SEQ_PORT_CAP_SYNC_READ: c_uint = 1 << 2;
-/// `SND_SEQ_PORT_CAP_SYNC_WRITE`: allow write subscriptions.
+/// `SND_SEQ_PORT_CAP_SYNC_WRITE`: The synchronisation bit of the write direction.
 pub(crate) const SND_SEQ_PORT_CAP_SYNC_WRITE: c_uint = 1 << 3;
-/// `SND_SEQ_PORT_CAP_DUPLEX`: allow read/write duplex.
+/// `SND_SEQ_PORT_CAP_DUPLEX`: Reading and writing go together.
 pub(crate) const SND_SEQ_PORT_CAP_DUPLEX: c_uint = 1 << 4;
-/// `SND_SEQ_PORT_CAP_SUBS_READ`: allow read subscription.
+/// `SND_SEQ_PORT_CAP_SUBS_READ`: Others may subscribe to what the port sends.
 pub(crate) const SND_SEQ_PORT_CAP_SUBS_READ: c_uint = 1 << 5;
-/// `SND_SEQ_PORT_CAP_SUBS_WRITE`: allow write subscription.
+/// `SND_SEQ_PORT_CAP_SUBS_WRITE`: Others may subscribe the port to what they send.
 pub(crate) const SND_SEQ_PORT_CAP_SUBS_WRITE: c_uint = 1 << 6;
-/// `SND_SEQ_PORT_CAP_NO_EXPORT`: routing not allowed.
+/// `SND_SEQ_PORT_CAP_NO_EXPORT`: No third client may connect the port.
 pub(crate) const SND_SEQ_PORT_CAP_NO_EXPORT: c_uint = 1 << 7;
-/// `SND_SEQ_PORT_CAP_INACTIVE`: inactive port.
+/// `SND_SEQ_PORT_CAP_INACTIVE`: The port is there and not in use.
 pub(crate) const SND_SEQ_PORT_CAP_INACTIVE: c_uint = 1 << 8;
-/// `SND_SEQ_PORT_CAP_UMP_ENDPOINT`: UMP Endpoint port.
+/// `SND_SEQ_PORT_CAP_UMP_ENDPOINT`: The port that stands for a whole UMP Endpoint.
 pub(crate) const SND_SEQ_PORT_CAP_UMP_ENDPOINT: c_uint = 1 << 9;
 
-/// `SND_SEQ_PORT_TYPE_SPECIFIC`: Messages sent from/to this port have device-specific semantics.
+/// `SND_SEQ_PORT_TYPE_SPECIFIC`: What passes through the port means something only to its device.
 pub(crate) const SND_SEQ_PORT_TYPE_SPECIFIC: c_uint = 1 << 0;
-/// `SND_SEQ_PORT_TYPE_MIDI_GENERIC`: This port understands MIDI messages.
+/// `SND_SEQ_PORT_TYPE_MIDI_GENERIC`: The port takes MIDI.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GENERIC: c_uint = 1 << 1;
-/// `SND_SEQ_PORT_TYPE_MIDI_GM`: This port is compatible with the General MIDI specification.
+/// `SND_SEQ_PORT_TYPE_MIDI_GM`: The device follows General MIDI.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GM: c_uint = 1 << 2;
-/// `SND_SEQ_PORT_TYPE_MIDI_GS`: This port is compatible with the Roland GS standard.
+/// `SND_SEQ_PORT_TYPE_MIDI_GS`: The device follows Roland's GS.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GS: c_uint = 1 << 3;
-/// `SND_SEQ_PORT_TYPE_MIDI_XG`: This port is compatible with the Yamaha XG specification.
+/// `SND_SEQ_PORT_TYPE_MIDI_XG`: The device follows Yamaha's XG.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_XG: c_uint = 1 << 4;
-/// `SND_SEQ_PORT_TYPE_MIDI_MT32`: This port is compatible with the Roland MT-32.
+/// `SND_SEQ_PORT_TYPE_MIDI_MT32`: The device behaves as a Roland MT-32.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_MT32: c_uint = 1 << 5;
-/// `SND_SEQ_PORT_TYPE_MIDI_GM2`: This port is compatible with the General MIDI 2 specification.
+/// `SND_SEQ_PORT_TYPE_MIDI_GM2`: The device follows General MIDI 2.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_GM2: c_uint = 1 << 6;
-/// `SND_SEQ_PORT_TYPE_MIDI_UMP`: This port is a UMP port.
+/// `SND_SEQ_PORT_TYPE_MIDI_UMP`: The port carries Universal MIDI Packets.
 pub(crate) const SND_SEQ_PORT_TYPE_MIDI_UMP: c_uint = 1 << 7;
-/// `SND_SEQ_PORT_TYPE_SYNTH`: This port understands SND_SEQ_EVENT_SAMPLE_xxx messages (these are not MIDI messages).
+/// `SND_SEQ_PORT_TYPE_SYNTH`: The port takes the sequencer's sample events (`SND_SEQ_EVENT_SAMPLE_xxx`), which are no MIDI.
 pub(crate) const SND_SEQ_PORT_TYPE_SYNTH: c_uint = 1 << 10;
-/// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly).
+/// `SND_SEQ_PORT_TYPE_DIRECT_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events sent at once.
 pub(crate) const SND_SEQ_PORT_TYPE_DIRECT_SAMPLE: c_uint = 1 << 11;
-/// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments can be downloaded to this port (with SND_SEQ_EVENT_INSTR_xxx messages sent directly or through a queue).
+/// `SND_SEQ_PORT_TYPE_SAMPLE`: Instruments load into the port by `SND_SEQ_EVENT_INSTR_xxx` events, sent at once or queued.
 pub(crate) const SND_SEQ_PORT_TYPE_SAMPLE: c_uint = 1 << 12;
-/// `SND_SEQ_PORT_TYPE_HARDWARE`: This port is implemented in hardware.
+/// `SND_SEQ_PORT_TYPE_HARDWARE`: A port of a piece of hardware.
 pub(crate) const SND_SEQ_PORT_TYPE_HARDWARE: c_uint = 1 << 16;
-/// `SND_SEQ_PORT_TYPE_SOFTWARE`: This port is implemented in software.
+/// `SND_SEQ_PORT_TYPE_SOFTWARE`: A port made by a program or driver alone.
 pub(crate) const SND_SEQ_PORT_TYPE_SOFTWARE: c_uint = 1 << 17;
-/// `SND_SEQ_PORT_TYPE_SYNTHESIZER`: Messages sent to this port will generate sounds.
+/// `SND_SEQ_PORT_TYPE_SYNTHESIZER`: What is sent to the port is made into sound.
 pub(crate) const SND_SEQ_PORT_TYPE_SYNTHESIZER: c_uint = 1 << 18;
-/// `SND_SEQ_PORT_TYPE_PORT`: This port may connect to other devices (whose characteristics are not known).
+/// `SND_SEQ_PORT_TYPE_PORT`: A connector to whatever is plugged in, as a DIN socket is.
 pub(crate) const SND_SEQ_PORT_TYPE_PORT: c_uint = 1 << 19;
-/// `SND_SEQ_PORT_TYPE_APPLICATION`: This port belongs to an application, such as a sequencer or editor.
+/// `SND_SEQ_PORT_TYPE_APPLICATION`: A program's own port, such as a sequencer's or an editor's.
 pub(crate) const SND_SEQ_PORT_TYPE_APPLICATION: c_uint = 1 << 20;
 
 // --- Functions -------------------------------------------------------------

@@ -7,6 +7,8 @@ max-threads = 1
 [[profile.default.overrides]]
 filter = 'package(tutti-midi-services) and binary(midi_services)'
 test-group = 'midi-services-loopback'
+# A call into the service can hang, which no deadline inside the test sees.
+slow-timeout = { period = "60s", terminate-after = 3 }
 
 # A loopback pair made or removed by one `tutti-winmm` loopback test moves the others'
 # ports in winmm's list (an open then fails as `PortMoved`), so those run one at a time.

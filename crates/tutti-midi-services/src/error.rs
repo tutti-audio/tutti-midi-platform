@@ -125,6 +125,8 @@ impl From<Error> for std::io::Error {
 /// A variant named for an event (`Added`) is the registration of its handler, and the one
 /// named `Remove` and the event (`RemoveAdded`) is its removal; `Display` adds
 /// `(registering the handler)` or `(removing the handler)` to the event's name.
+/// A variant named `Set` and a property (`SetNumber`) writes the property, and `Display` adds
+/// `(writing it)`.
 /// `EventArguments` and `MessageArguments` are not members of the API: they are the reads of
 /// the arguments an event handler is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,6 +134,8 @@ impl From<Error> for std::io::Error {
 pub enum Operation {
     /// `MidiEndpointDeviceWatcher.Added`, registering the handler.
     Added,
+    /// `MidiEndpointConnection.AddMessageProcessingPlugin`.
+    AddMessageProcessingPlugin,
     /// `MidiEndpointDeviceInformationAddedEventArgs.AddedDevice`.
     AddedDevice,
     /// `IMidiEndpointConnectionSource.ConnectionId`.
@@ -140,8 +144,12 @@ pub enum Operation {
     CreateFromEndpointDeviceId,
     /// `MidiSession.CreateEndpointConnection`.
     CreateEndpointConnection,
+    /// `MidiVirtualDeviceManager.CreateVirtualDevice`.
+    CreateVirtualDevice,
     /// `MidiDeclaredEndpointInfo.DeclaredFunctionBlockCount`.
     DeclaredFunctionBlockCount,
+    /// `MidiVirtualDevice.DeviceEndpointDeviceId`.
+    DeviceEndpointDeviceId,
     /// `MidiDeclaredDeviceIdentity.DeviceFamilyLsb`.
     DeviceFamilyLsb,
     /// `MidiDeclaredDeviceIdentity.DeviceFamilyMsb`.
@@ -172,6 +180,8 @@ pub enum Operation {
     FindAll,
     /// `MidiFunctionBlock.FirstGroup`.
     FirstGroup,
+    /// `MidiVirtualDeviceCreationConfig.FunctionBlocks`.
+    FunctionBlocks,
     /// `MidiEndpointDeviceInformation.GetDeclaredDeviceIdentity`.
     GetDeclaredDeviceIdentity,
     /// `MidiEndpointDeviceInformation.GetDeclaredEndpointInfo`.
@@ -220,12 +230,22 @@ pub enum Operation {
     MessageReceived,
     /// `MidiFunctionBlock.MidiCIMessageVersionFormat`.
     MidiCIMessageVersionFormat,
+    /// `MidiDeclaredDeviceIdentity.CreateInstance`.
+    MidiDeclaredDeviceIdentityCreateInstance,
+    /// `MidiDeclaredEndpointInfo.CreateInstance`.
+    MidiDeclaredEndpointInfoCreateInstance,
     /// `MidiEndpointDeviceWatcher.Create`.
     MidiEndpointDeviceWatcherCreate,
+    /// `MidiFunctionBlock.CreateInstance`.
+    MidiFunctionBlockCreateInstance,
+    /// `MidiGroup.CreateInstance`.
+    MidiGroupCreateInstance,
     /// `MidiSession.Close`.
     MidiSessionClose,
     /// `MidiSession.Create`.
     MidiSessionCreate,
+    /// `MidiVirtualDeviceCreationConfig.CreateInstance`.
+    MidiVirtualDeviceCreationConfigCreateInstance,
     /// `MidiEndpointDeviceInformation.Name` or `MidiFunctionBlock.Name`.
     Name,
     /// `MidiClock.Now`.
@@ -266,6 +286,28 @@ pub enum Operation {
     SendMultipleMessagesWordArray,
     /// `MidiEndpointConnection.SendSingleMessageWordArray`.
     SendSingleMessageWordArray,
+    /// `MidiVirtualDeviceCreationConfig.CreateOnlyUmpEndpoints`, writing it.
+    SetCreateOnlyUmpEndpoints,
+    /// `MidiFunctionBlock.Direction`, writing it.
+    SetDirection,
+    /// `MidiFunctionBlock.FirstGroup`, writing it.
+    SetFirstGroup,
+    /// `MidiFunctionBlock.GroupCount`, writing it.
+    SetGroupCount,
+    /// `MidiFunctionBlock.IsActive`, writing it.
+    SetIsActive,
+    /// `MidiFunctionBlock.MaxSystemExclusive8Streams`, writing it.
+    SetMaxSystemExclusive8Streams,
+    /// `MidiFunctionBlock.MidiCIMessageVersionFormat`, writing it.
+    SetMidiCIMessageVersionFormat,
+    /// `MidiFunctionBlock.Name`, writing it.
+    SetName,
+    /// `MidiFunctionBlock.Number`, writing it.
+    SetNumber,
+    /// `MidiFunctionBlock.RepresentsMidi10Connection`, writing it.
+    SetRepresentsMidi10Connection,
+    /// `MidiFunctionBlock.UIHint`, writing it.
+    SetUIHint,
     /// `MidiDeclaredDeviceIdentity.SoftwareRevisionLevel`.
     SoftwareRevisionLevel,
     /// `MidiDeclaredEndpointInfo.SpecificationVersionMajor`.
@@ -302,6 +344,8 @@ pub enum Operation {
     Updated,
     /// `MidiEndpointDeviceInformationUpdatedEventArgs.UpdatedDevice`.
     UpdatedDevice,
+    /// `IVector.Append`.
+    VectorAppend,
     /// `IVectorView.GetAt`.
     VectorViewGetAt,
     /// `IVectorView.Size`.
@@ -452,6 +496,41 @@ impl Operation {
             Self::UIHint => "MidiFunctionBlock.UIHint",
             Self::Updated => "MidiEndpointDeviceWatcher.Updated (registering the handler)",
             Self::UpdatedDevice => "MidiEndpointDeviceInformationUpdatedEventArgs.UpdatedDevice",
+            Self::AddMessageProcessingPlugin => "MidiEndpointConnection.AddMessageProcessingPlugin",
+            Self::CreateVirtualDevice => "MidiVirtualDeviceManager.CreateVirtualDevice",
+            Self::DeviceEndpointDeviceId => "MidiVirtualDevice.DeviceEndpointDeviceId",
+            Self::FunctionBlocks => "MidiVirtualDeviceCreationConfig.FunctionBlocks",
+            Self::MidiDeclaredDeviceIdentityCreateInstance => {
+                "MidiDeclaredDeviceIdentity.CreateInstance"
+            }
+            Self::MidiDeclaredEndpointInfoCreateInstance => {
+                "MidiDeclaredEndpointInfo.CreateInstance"
+            }
+            Self::MidiFunctionBlockCreateInstance => "MidiFunctionBlock.CreateInstance",
+            Self::MidiGroupCreateInstance => "MidiGroup.CreateInstance",
+            Self::MidiVirtualDeviceCreationConfigCreateInstance => {
+                "MidiVirtualDeviceCreationConfig.CreateInstance"
+            }
+            Self::SetCreateOnlyUmpEndpoints => {
+                "MidiVirtualDeviceCreationConfig.CreateOnlyUmpEndpoints (writing it)"
+            }
+            Self::SetDirection => "MidiFunctionBlock.Direction (writing it)",
+            Self::SetFirstGroup => "MidiFunctionBlock.FirstGroup (writing it)",
+            Self::SetGroupCount => "MidiFunctionBlock.GroupCount (writing it)",
+            Self::SetIsActive => "MidiFunctionBlock.IsActive (writing it)",
+            Self::SetMaxSystemExclusive8Streams => {
+                "MidiFunctionBlock.MaxSystemExclusive8Streams (writing it)"
+            }
+            Self::SetMidiCIMessageVersionFormat => {
+                "MidiFunctionBlock.MidiCIMessageVersionFormat (writing it)"
+            }
+            Self::SetName => "MidiFunctionBlock.Name (writing it)",
+            Self::SetNumber => "MidiFunctionBlock.Number (writing it)",
+            Self::SetRepresentsMidi10Connection => {
+                "MidiFunctionBlock.RepresentsMidi10Connection (writing it)"
+            }
+            Self::SetUIHint => "MidiFunctionBlock.UIHint (writing it)",
+            Self::VectorAppend => "IVector.Append",
             Self::VectorViewGetAt => "IVectorView.GetAt",
             Self::VectorViewSize => "IVectorView.Size",
         }

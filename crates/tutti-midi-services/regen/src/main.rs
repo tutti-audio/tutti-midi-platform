@@ -34,6 +34,10 @@ const FILTER: &[&str] = &[
     "Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlock",
     "Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockDirection",
     "Windows.Devices.Midi2.Enumeration.MidiGroupTerminalBlockProtocol",
+    "Windows.Devices.Midi2.MidiMessageProcessingPluginAddResult",
+    "Windows.Devices.Midi2.Transports.Virtual.MidiVirtualDevice",
+    "Windows.Devices.Midi2.Transports.Virtual.MidiVirtualDeviceCreationConfig",
+    "Windows.Devices.Midi2.Transports.Virtual.MidiVirtualDeviceManager",
 ];
 
 /// The head of the output: the generator's name and version, and the lints the generated
@@ -124,6 +128,21 @@ const NEEDED: &[&str] = &[
     "GetGroupTerminalBlocks",
     "MaxDeviceInputBandwidthIn4KBitsPerSecondUnits",
     "MaxDeviceOutputBandwidthIn4KBitsPerSecondUnits",
+    "CreateVirtualDevice",
+    "DeviceEndpointDeviceId",
+    "AddMessageProcessingPlugin",
+    "SetCreateOnlyUmpEndpoints",
+    "FunctionBlocks",
+    "SetNumber",
+    "SetName",
+    "SetIsActive",
+    "SetDirection",
+    "SetUIHint",
+    "SetRepresentsMidi10Connection",
+    "SetFirstGroup",
+    "SetGroupCount",
+    "SetMidiCIMessageVersionFormat",
+    "SetMaxSystemExclusive8Streams",
 ];
 
 fn main() -> ExitCode {

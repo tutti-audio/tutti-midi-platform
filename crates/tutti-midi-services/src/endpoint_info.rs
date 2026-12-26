@@ -5,7 +5,7 @@
 //! The numbers are the spec's (M2-104 §7.1.2, §7.1.8), so the mapping runs on every target.
 
 use tutti_ump::Group;
-use tutti_ump::discovery::Protocols;
+use tutti_ump::discovery::{Endpoint, Protocols};
 use tutti_ump::function_block::{
     FunctionBlockInfo, GroupsSpanned, Info, Midi1Bandwidth, MidiCiVersion, UserInterfaceHint,
 };
@@ -292,6 +292,46 @@ pub(crate) fn function_block(
     })
 }
 
+/// The Endpoint Info `endpoint` declares, as the service takes it.
+pub(crate) fn declared_endpoint_info(endpoint: &Endpoint) -> PlatformEndpointInfo {
+    let info = endpoint.endpoint_info();
+    let protocols = endpoint.capabilities().protocols();
+    PlatformEndpointInfo {
+        midi1: protocols.contains(Protocol::Midi1),
+        midi2: protocols.contains(Protocol::Midi2),
+        rx_jr: info.rx_jr,
+        tx_jr: info.tx_jr,
+        static_blocks: info.static_function_blocks,
+        block_count: endpoint.number_of_function_blocks().get(),
+        version_major: info.version.major,
+        version_minor: info.version.minor,
+    }
+}
+
+/// The Function Blocks of `endpoint` as the service takes them, in number order. The service
+/// numbers the values of each field as M2-104 §7.1.8 does.
+pub(crate) fn declared_function_blocks(
+    endpoint: &Endpoint,
+) -> impl Iterator<Item = PlatformFunctionBlockInfo> + '_ {
+    let ids = endpoint.number_of_function_blocks().ids();
+    ids.zip(endpoint.blocks()).map(|(number, block)| {
+        let direction: u8 = block.direction().into();
+        let ui_hint: u8 = block.user_interface_hint().into();
+        PlatformFunctionBlockInfo {
+            number: number.get(),
+            name: block.name().as_str().to_owned(),
+            active: block.is_active(),
+            direction: direction.into(),
+            ui_hint: ui_hint.into(),
+            midi1: Midi1Bandwidth::to_raw(block.midi1().map(MaybeReserved::Value)).into(),
+            first_group: block.groups().first().get(),
+            groups: block.groups().span().get(),
+            ci_version: block.midi_ci().map_or(0, MidiCiVersion::get),
+            max_sysex8_streams: block.max_sysex8_streams().get(),
+        }
+    })
+}
+
 /// The Identity Reply `identity` reads as, or `None` when it is none: a System Exclusive id
 /// that is not three bytes of a manufacturer id, or any byte above 7 bits.
 pub(crate) fn device_identity(identity: &PlatformDeviceIdentity) -> Option<IdentityReply> {
@@ -412,6 +452,76 @@ mod tests {
         });
         assert_eq!(other.protocols, Protocols::from_bits(false, true));
         assert!(other.tx_jr && !other.rx_jr);
+    }
+
+    /// What a virtual device declares is what a listing of it reads: each value of each field
+    /// goes to the service's number and back.
+    #[test]
+    fn what_an_endpoint_declares_reads_back_as_it() {
+        use tutti_ump::discovery::Capabilities;
+        use tutti_ump::function_block::{Block, Builder, GroupRange};
+        use tutti_ump::stream::FunctionBlockName;
+
+        let groups = |first, span| {
+            GroupRange::new(
+                Group::new(first).unwrap(),
+                GroupsSpanned::new(span).unwrap(),
+            )
+            .unwrap()
+        };
+        let blocks = [
+            Builder::new(Direction::Input, groups(0, 16))
+                .user_interface_hint(UserInterfaceHint::Receiver),
+            Builder::new(Direction::Output, groups(5, 3))
+                .user_interface_hint(UserInterfaceHint::Sender)
+                .name(FunctionBlockName::new("Keys").unwrap())
+                .midi_ci(MidiCiVersion::new(2).unwrap())
+                .max_sysex8_streams(MaxStreams::new(7)),
+            Builder::midi1_port(
+                Direction::Bidirectional,
+                Group::new(15).unwrap(),
+                Midi1Bandwidth::Unrestricted,
+            )
+            .user_interface_hint(UserInterfaceHint::Both),
+            Builder::midi1_port(
+                Direction::Bidirectional,
+                Group::MIN,
+                Midi1Bandwidth::Restricted,
+            )
+            .active(false),
+        ];
+        for (protocols, protocol) in [
+            (Protocols::Midi1, Protocol::Midi1),
+            (Protocols::Midi2, Protocol::Midi2),
+            (Protocols::Both, Protocol::Midi2),
+        ] {
+            for (receives, transmits) in [(true, false), (false, true)] {
+                let capabilities = Capabilities::builder(protocols)
+                    .receive_jr_timestamps(receives)
+                    .transmit_jr_timestamps(transmits)
+                    .build();
+                let builder = Endpoint::builder(capabilities, protocol);
+                let endpoint = blocks.into_iter().fold(builder, |b, block| b.block(block));
+                let endpoint = endpoint.build().unwrap();
+                assert_eq!(
+                    endpoint_info(&declared_endpoint_info(&endpoint)),
+                    endpoint.endpoint_info()
+                );
+                let read: Vec<_> = declared_function_blocks(&endpoint)
+                    .map(|block| function_block(&block).unwrap())
+                    .collect();
+                let declared: Vec<_> = endpoint.function_block_infos().collect();
+                assert_eq!(read, declared);
+                assert_eq!(read.len(), 4);
+            }
+        }
+        // The `S` bit, which an Endpoint with an inactive block cannot have.
+        let fixed = Endpoint::builder(Capabilities::new(Protocols::Midi2), Protocol::Midi2)
+            .static_function_blocks()
+            .block(Block::new(Direction::Input, groups(0, 1)))
+            .build()
+            .unwrap();
+        assert!(declared_endpoint_info(&fixed).static_blocks);
     }
 
     /// M2-104 §7.1.2 reserves a count of Function Blocks above 32: it is kept as the raw the

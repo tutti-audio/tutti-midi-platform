@@ -9,6 +9,42 @@
 )]
 
 pub mod Windows {
+    pub mod Data {
+        pub mod Json {
+            windows_core::imp::define_winrt_interface!(
+                IJsonObject,
+                IJsonObject_Vtbl,
+                0x064e24dd_29c2_4f83_9ac1_9ee11578beb3,
+                b"Windows.Data.Json.IJsonObject"
+            );
+            #[repr(C)]
+            pub struct IJsonObject_Vtbl {
+                pub base__: windows_core::IInspectable_Vtbl,
+            }
+            #[repr(transparent)]
+            #[derive(Clone, Debug, Eq, PartialEq)]
+            pub struct JsonObject(windows_core::IUnknown);
+            windows_core::imp::interface_hierarchy!(
+                JsonObject,
+                windows_core::IUnknown,
+                windows_core::IInspectable
+            );
+            impl windows_core::RuntimeType for JsonObject {
+                const SIGNATURE: windows_core::imp::ConstBuffer =
+                    windows_core::imp::ConstBuffer::for_class::<Self, IJsonObject>();
+            }
+            unsafe impl windows_core::Interface for JsonObject {
+                type Vtable = <IJsonObject as windows_core::Interface>::Vtable;
+                const IID: windows_core::GUID = <IJsonObject as windows_core::Interface>::IID;
+                const INSPECTABLE: bool = true;
+            }
+            impl windows_core::RuntimeName for JsonObject {
+                const NAME: &'static str = "Windows.Data.Json.JsonObject";
+            }
+            unsafe impl Send for JsonObject {}
+            unsafe impl Sync for JsonObject {}
+        }
+    }
     pub mod Devices {
         pub mod Enumeration {
             #[repr(transparent)]
@@ -838,13 +874,281 @@ pub mod Windows {
                 windows_core::IUnknown,
                 windows_core::IInspectable
             );
+            impl IMidiEndpointMessageProcessingPlugin {}
             impl windows_core::RuntimeName for IMidiEndpointMessageProcessingPlugin {
                 const NAME: &'static str =
                     "Windows.Devices.Midi2.IMidiEndpointMessageProcessingPlugin";
             }
+            pub trait IMidiEndpointMessageProcessingPlugin_Impl:
+                windows_core::IUnknownImpl
+            {
+                fn PluginId(&self) -> windows_core::GUID;
+                fn PluginName(&self) -> windows_core::HSTRING;
+                fn SetPluginName(&self, value: &windows_core::HSTRING);
+                fn PluginTag(&self) -> Option<windows_core::IInspectable>;
+                fn SetPluginTag(&self, value: windows_core::Ref<windows_core::IInspectable>);
+                fn IsEnabled(&self) -> bool;
+                fn SetIsEnabled(&self, value: bool);
+                fn Initialize(
+                    &self,
+                    endpointConnection: windows_core::Ref<IMidiEndpointConnectionSource>,
+                );
+                fn OnEndpointConnectionOpened(&self);
+                fn ProcessIncomingMessage(
+                    &self,
+                    args: windows_core::Ref<MidiMessageReceivedEventArgs>,
+                    skipFurtherListeners: &mut bool,
+                    skipMainMessageReceivedEvent: &mut bool,
+                );
+                fn Cleanup(&self);
+            }
+            impl IMidiEndpointMessageProcessingPlugin_Vtbl {
+                pub const fn new<
+                    Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                    const OFFSET: isize,
+                >() -> Self {
+                    unsafe extern "system" fn PluginId<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        result__: *mut windows_core::GUID,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            let ok__ = IMidiEndpointMessageProcessingPlugin_Impl::PluginId(this);
+                            result__.write(ok__);
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn PluginName<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        result__: *mut *mut core::ffi::c_void,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            let ok__ = IMidiEndpointMessageProcessingPlugin_Impl::PluginName(this);
+                            core::ptr::write(result__.cast(), ok__);
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn SetPluginName<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        value: *mut core::ffi::c_void,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            IMidiEndpointMessageProcessingPlugin_Impl::SetPluginName(
+                                this,
+                                &*(&raw const value).cast(),
+                            );
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn PluginTag<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        result__: *mut *mut core::ffi::c_void,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            let ok__ = IMidiEndpointMessageProcessingPlugin_Impl::PluginTag(this);
+                            core::ptr::write(result__.cast(), ok__);
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn SetPluginTag<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        value: *mut core::ffi::c_void,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            IMidiEndpointMessageProcessingPlugin_Impl::SetPluginTag(
+                                this,
+                                core::mem::transmute_copy(&value),
+                            );
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn IsEnabled<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        result__: *mut bool,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            let ok__ = IMidiEndpointMessageProcessingPlugin_Impl::IsEnabled(this);
+                            result__.write(ok__);
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn SetIsEnabled<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        value: bool,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            IMidiEndpointMessageProcessingPlugin_Impl::SetIsEnabled(this, value);
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn Initialize<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        endpointconnection: *mut core::ffi::c_void,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            IMidiEndpointMessageProcessingPlugin_Impl::Initialize(
+                                this,
+                                core::mem::transmute_copy(&endpointconnection),
+                            );
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn OnEndpointConnectionOpened<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            IMidiEndpointMessageProcessingPlugin_Impl::OnEndpointConnectionOpened(
+                                this,
+                            );
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn ProcessIncomingMessage<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                        args: *mut core::ffi::c_void,
+                        skipfurtherlisteners: *mut bool,
+                        skipmainmessagereceivedevent: *mut bool,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            IMidiEndpointMessageProcessingPlugin_Impl::ProcessIncomingMessage(
+                                this,
+                                core::mem::transmute_copy(&args),
+                                core::mem::transmute_copy(&skipfurtherlisteners),
+                                core::mem::transmute_copy(&skipmainmessagereceivedevent),
+                            );
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    unsafe extern "system" fn Cleanup<
+                        Identity: IMidiEndpointMessageProcessingPlugin_Impl,
+                        const OFFSET: isize,
+                    >(
+                        this: *mut core::ffi::c_void,
+                    ) -> windows_core::HRESULT {
+                        unsafe {
+                            let this: &Identity =
+                                &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                            IMidiEndpointMessageProcessingPlugin_Impl::Cleanup(this);
+                            windows_core::HRESULT(0)
+                        }
+                    }
+                    Self {
+                        base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+                        PluginId: PluginId::<Identity, OFFSET>,
+                        PluginName: PluginName::<Identity, OFFSET>,
+                        SetPluginName: SetPluginName::<Identity, OFFSET>,
+                        PluginTag: PluginTag::<Identity, OFFSET>,
+                        SetPluginTag: SetPluginTag::<Identity, OFFSET>,
+                        IsEnabled: IsEnabled::<Identity, OFFSET>,
+                        SetIsEnabled: SetIsEnabled::<Identity, OFFSET>,
+                        Initialize: Initialize::<Identity, OFFSET>,
+                        OnEndpointConnectionOpened: OnEndpointConnectionOpened::<Identity, OFFSET>,
+                        ProcessIncomingMessage: ProcessIncomingMessage::<Identity, OFFSET>,
+                        Cleanup: Cleanup::<Identity, OFFSET>,
+                    }
+                }
+                pub fn matches(iid: &windows_core::GUID) -> bool {
+                    iid == &<IMidiEndpointMessageProcessingPlugin as windows_core::Interface>::IID
+                }
+            }
             #[repr(C)]
             pub struct IMidiEndpointMessageProcessingPlugin_Vtbl {
                 pub base__: windows_core::IInspectable_Vtbl,
+                pub PluginId: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut windows_core::GUID,
+                ) -> windows_core::HRESULT,
+                pub PluginName: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut *mut core::ffi::c_void,
+                ) -> windows_core::HRESULT,
+                pub SetPluginName: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut core::ffi::c_void,
+                )
+                    -> windows_core::HRESULT,
+                pub PluginTag: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut *mut core::ffi::c_void,
+                ) -> windows_core::HRESULT,
+                pub SetPluginTag: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut core::ffi::c_void,
+                )
+                    -> windows_core::HRESULT,
+                pub IsEnabled: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut bool,
+                ) -> windows_core::HRESULT,
+                pub SetIsEnabled: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    bool,
+                )
+                    -> windows_core::HRESULT,
+                pub Initialize: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut core::ffi::c_void,
+                ) -> windows_core::HRESULT,
+                pub OnEndpointConnectionOpened:
+                    unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+                pub ProcessIncomingMessage: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut core::ffi::c_void,
+                    *mut bool,
+                    *mut bool,
+                )
+                    -> windows_core::HRESULT,
+                pub Cleanup:
+                    unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
             }
             windows_core::imp::define_winrt_interface!(
                 IMidiGroup,
@@ -2042,6 +2346,40 @@ pub mod Windows {
                     windows_core::imp::ConstBuffer::from_slice(
                         b"Windows.Devices.Midi2.MidiSystemTimerSettings",
                     );
+            }
+            pub mod CapabilityInquiry {
+                windows_core::imp::define_winrt_interface!(IMidiCapabilityInquiryDeviceResponder, IMidiCapabilityInquiryDeviceResponder_Vtbl, 0x8087b303_0519_c0de_31d1_dd0070018000, b"Windows.Devices.Midi2.CapabilityInquiry.IMidiCapabilityInquiryDeviceResponder") ;
+                #[repr(C)]
+                pub struct IMidiCapabilityInquiryDeviceResponder_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                }
+                #[repr(transparent)]
+                #[derive(Clone, Debug, Eq, PartialEq)]
+                pub struct MidiCapabilityInquiryDeviceResponder(windows_core::IUnknown);
+                windows_core::imp::interface_hierarchy!(
+                    MidiCapabilityInquiryDeviceResponder,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                impl windows_core::RuntimeType for MidiCapabilityInquiryDeviceResponder {
+                    const SIGNATURE: windows_core::imp::ConstBuffer =
+                        windows_core::imp::ConstBuffer::for_class::<
+                            Self,
+                            IMidiCapabilityInquiryDeviceResponder,
+                        >();
+                }
+                unsafe impl windows_core::Interface for MidiCapabilityInquiryDeviceResponder {
+                    type Vtable =
+                        <IMidiCapabilityInquiryDeviceResponder as windows_core::Interface>::Vtable;
+                    const IID: windows_core::GUID =
+                        <IMidiCapabilityInquiryDeviceResponder as windows_core::Interface>::IID;
+                    const INSPECTABLE: bool = true;
+                }
+                impl windows_core::RuntimeName for MidiCapabilityInquiryDeviceResponder {
+                    const NAME: &'static str = "Windows.Devices.Midi2.CapabilityInquiry.MidiCapabilityInquiryDeviceResponder";
+                }
+                unsafe impl Send for MidiCapabilityInquiryDeviceResponder {}
+                unsafe impl Sync for MidiCapabilityInquiryDeviceResponder {}
             }
             pub mod Enumeration {
                 windows_core::imp::define_winrt_interface!(
@@ -4105,6 +4443,655 @@ pub mod Windows {
                         windows_core::imp::ConstBuffer::from_slice(
                             b"Windows.Devices.Midi2.Enumeration.MidiProtocol",
                         );
+                }
+            }
+            pub mod ServiceConfig {
+                windows_core::imp::define_winrt_interface!(
+                    IMidiServiceTransportPluginConfig,
+                    IMidiServiceTransportPluginConfig_Vtbl,
+                    0x8087b303_0519_c0de_31d1_cc0060006000,
+                    b"Windows.Devices.Midi2.ServiceConfig.IMidiServiceTransportPluginConfig"
+                );
+                windows_core::imp::interface_hierarchy!(
+                    IMidiServiceTransportPluginConfig,
+                    windows_core::IUnknown,
+                    windows_core::IInspectable
+                );
+                impl IMidiServiceTransportPluginConfig {}
+                impl windows_core::RuntimeName for IMidiServiceTransportPluginConfig {
+                    const NAME: &'static str =
+                        "Windows.Devices.Midi2.ServiceConfig.IMidiServiceTransportPluginConfig";
+                }
+                pub trait IMidiServiceTransportPluginConfig_Impl:
+                    windows_core::IUnknownImpl
+                {
+                    fn TransportId(&self) -> windows_core::GUID;
+                    fn ConfigJson(&self) -> Option<super::super::super::Data::Json::JsonObject>;
+                }
+                impl IMidiServiceTransportPluginConfig_Vtbl {
+                    pub const fn new<
+                        Identity: IMidiServiceTransportPluginConfig_Impl,
+                        const OFFSET: isize,
+                    >() -> Self {
+                        unsafe extern "system" fn TransportId<
+                            Identity: IMidiServiceTransportPluginConfig_Impl,
+                            const OFFSET: isize,
+                        >(
+                            this: *mut core::ffi::c_void,
+                            result__: *mut windows_core::GUID,
+                        ) -> windows_core::HRESULT {
+                            unsafe {
+                                let this: &Identity = &*((this as *const *const ()).offset(OFFSET)
+                                    as *const Identity);
+                                let ok__ =
+                                    IMidiServiceTransportPluginConfig_Impl::TransportId(this);
+                                result__.write(ok__);
+                                windows_core::HRESULT(0)
+                            }
+                        }
+                        unsafe extern "system" fn ConfigJson<
+                            Identity: IMidiServiceTransportPluginConfig_Impl,
+                            const OFFSET: isize,
+                        >(
+                            this: *mut core::ffi::c_void,
+                            result__: *mut *mut core::ffi::c_void,
+                        ) -> windows_core::HRESULT {
+                            unsafe {
+                                let this: &Identity = &*((this as *const *const ()).offset(OFFSET)
+                                    as *const Identity);
+                                let ok__ = IMidiServiceTransportPluginConfig_Impl::ConfigJson(this);
+                                core::ptr::write(result__.cast(), ok__);
+                                windows_core::HRESULT(0)
+                            }
+                        }
+                        Self {
+                            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+                            TransportId: TransportId::<Identity, OFFSET>,
+                            ConfigJson: ConfigJson::<Identity, OFFSET>,
+                        }
+                    }
+                    pub fn matches(iid: &windows_core::GUID) -> bool {
+                        iid == &<IMidiServiceTransportPluginConfig as windows_core::Interface>::IID
+                    }
+                }
+                #[repr(C)]
+                pub struct IMidiServiceTransportPluginConfig_Vtbl {
+                    pub base__: windows_core::IInspectable_Vtbl,
+                    pub TransportId: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut windows_core::GUID,
+                    )
+                        -> windows_core::HRESULT,
+                    pub ConfigJson: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *mut *mut core::ffi::c_void,
+                    )
+                        -> windows_core::HRESULT,
+                }
+            }
+            pub mod Transports {
+                pub mod Virtual {
+                    windows_core::imp::define_winrt_interface!(IMidiStreamConfigRequestReceivedEventArgs, IMidiStreamConfigRequestReceivedEventArgs_Vtbl, 0x8087b303_0519_c0de_31d1_dd00f0401000, b"Windows.Devices.Midi2.Transports.Virtual.IMidiStreamConfigRequestReceivedEventArgs") ;
+                    #[repr(C)]
+                    pub struct IMidiStreamConfigRequestReceivedEventArgs_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                    }
+                    windows_core::imp::define_winrt_interface!(
+                        IMidiVirtualDevice,
+                        IMidiVirtualDevice_Vtbl,
+                        0x8087b303_0519_c0de_31d1_dd00f0402000,
+                        b"Windows.Devices.Midi2.Transports.Virtual.IMidiVirtualDevice"
+                    );
+                    #[repr(C)]
+                    pub struct IMidiVirtualDevice_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                        pub DeviceEndpointDeviceId:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                        pub AssociationId: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut windows_core::GUID,
+                        )
+                            -> windows_core::HRESULT,
+                        pub FunctionBlocks: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub UpdateFunctionBlock: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut bool,
+                        )
+                            -> windows_core::HRESULT,
+                        pub UpdateEndpointName: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut bool,
+                        )
+                            -> windows_core::HRESULT,
+                        pub IsClientEndpointInUse:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut bool,
+                            )
+                                -> windows_core::HRESULT,
+                        pub CapabilityInquiry: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub SuppressHandledMessages:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut bool,
+                            )
+                                -> windows_core::HRESULT,
+                        pub SetSuppressHandledMessages:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                bool,
+                            )
+                                -> windows_core::HRESULT,
+                        pub StreamConfigRequestReceived:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut core::ffi::c_void,
+                                *mut i64,
+                            )
+                                -> windows_core::HRESULT,
+                        pub RemoveStreamConfigRequestReceived:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                i64,
+                            )
+                                -> windows_core::HRESULT,
+                        pub ClientEndpointInUseChanged:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut core::ffi::c_void,
+                                *mut i64,
+                            )
+                                -> windows_core::HRESULT,
+                        pub RemoveClientEndpointInUseChanged:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                i64,
+                            )
+                                -> windows_core::HRESULT,
+                    }
+                    windows_core::imp::define_winrt_interface!(IMidiVirtualDeviceClientEndpointInUseChangedEventArgs, IMidiVirtualDeviceClientEndpointInUseChangedEventArgs_Vtbl, 0x8087b303_0519_c0de_31d1_dd00f0405000, b"Windows.Devices.Midi2.Transports.Virtual.IMidiVirtualDeviceClientEndpointInUseChangedEventArgs") ;
+                    #[repr(C)]
+                    pub struct IMidiVirtualDeviceClientEndpointInUseChangedEventArgs_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                    }
+                    windows_core::imp::define_winrt_interface!(IMidiVirtualDeviceCreationConfig, IMidiVirtualDeviceCreationConfig_Vtbl, 0x8087b303_0519_c0de_31d1_dd00f0403000, b"Windows.Devices.Midi2.Transports.Virtual.IMidiVirtualDeviceCreationConfig") ;
+                    #[repr(C)]
+                    pub struct IMidiVirtualDeviceCreationConfig_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                        pub Name: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub SetName: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub Description: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub SetDescription: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub Manufacturer: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub SetManufacturer: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub CreateOnlyUmpEndpoints:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut bool,
+                            )
+                                -> windows_core::HRESULT,
+                        pub SetCreateOnlyUmpEndpoints:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                bool,
+                            )
+                                -> windows_core::HRESULT,
+                        pub AssociationId: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut windows_core::GUID,
+                        )
+                            -> windows_core::HRESULT,
+                        pub DeclaredDeviceIdentity:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                        pub SetDeclaredDeviceIdentity:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                        pub DeclaredEndpointInfo:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                        pub SetDeclaredEndpointInfo:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                        pub UserSuppliedInfo: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub SetUserSuppliedInfo: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub FunctionBlocks: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                    }
+                    windows_core::imp::define_winrt_interface!(IMidiVirtualDeviceCreationConfigFactory, IMidiVirtualDeviceCreationConfigFactory_Vtbl, 0x8087b303_0519_c0de_31d1_ff00f0403000, b"Windows.Devices.Midi2.Transports.Virtual.IMidiVirtualDeviceCreationConfigFactory") ;
+                    #[repr(C)]
+                    pub struct IMidiVirtualDeviceCreationConfigFactory_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                        pub CreateInstance: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub CreateInstance2: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub CreateInstance3: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                    }
+                    windows_core::imp::define_winrt_interface!(IMidiVirtualDeviceManagerStatics, IMidiVirtualDeviceManagerStatics_Vtbl, 0x8087b303_0519_c0de_31d1_ee00f0404000, b"Windows.Devices.Midi2.Transports.Virtual.IMidiVirtualDeviceManagerStatics") ;
+                    #[repr(C)]
+                    pub struct IMidiVirtualDeviceManagerStatics_Vtbl {
+                        pub base__: windows_core::IInspectable_Vtbl,
+                        pub IsTransportAvailable:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                *mut bool,
+                            )
+                                -> windows_core::HRESULT,
+                        pub TransportId: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut windows_core::GUID,
+                        )
+                            -> windows_core::HRESULT,
+                        pub CreateVirtualDevice: unsafe extern "system" fn(
+                            *mut core::ffi::c_void,
+                            *mut core::ffi::c_void,
+                            *mut *mut core::ffi::c_void,
+                        )
+                            -> windows_core::HRESULT,
+                        pub GetAssociatedClientEndpointDeviceId:
+                            unsafe extern "system" fn(
+                                *mut core::ffi::c_void,
+                                windows_core::GUID,
+                                *mut *mut core::ffi::c_void,
+                            )
+                                -> windows_core::HRESULT,
+                    }
+                    #[repr(transparent)]
+                    #[derive(Clone, Debug, Eq, PartialEq)]
+                    pub struct MidiStreamConfigRequestReceivedEventArgs(windows_core::IUnknown);
+                    windows_core::imp::interface_hierarchy!(
+                        MidiStreamConfigRequestReceivedEventArgs,
+                        windows_core::IUnknown,
+                        windows_core::IInspectable
+                    );
+                    impl windows_core::RuntimeType for MidiStreamConfigRequestReceivedEventArgs {
+                        const SIGNATURE: windows_core::imp::ConstBuffer =
+                            windows_core::imp::ConstBuffer::for_class::<
+                                Self,
+                                IMidiStreamConfigRequestReceivedEventArgs,
+                            >();
+                    }
+                    unsafe impl windows_core::Interface for MidiStreamConfigRequestReceivedEventArgs {
+                        type Vtable = < IMidiStreamConfigRequestReceivedEventArgs as windows_core::Interface >::Vtable ;
+                        const IID : windows_core::GUID = < IMidiStreamConfigRequestReceivedEventArgs as windows_core::Interface >::IID ;
+                        const INSPECTABLE: bool = true;
+                    }
+                    impl windows_core::RuntimeName for MidiStreamConfigRequestReceivedEventArgs {
+                        const NAME: &'static str = "Windows.Devices.Midi2.Transports.Virtual.MidiStreamConfigRequestReceivedEventArgs";
+                    }
+                    unsafe impl Send for MidiStreamConfigRequestReceivedEventArgs {}
+                    unsafe impl Sync for MidiStreamConfigRequestReceivedEventArgs {}
+                    #[repr(transparent)]
+                    #[derive(Clone, Debug, Eq, PartialEq)]
+                    pub struct MidiVirtualDevice(windows_core::IUnknown);
+                    windows_core::imp::interface_hierarchy!(
+                        MidiVirtualDevice,
+                        windows_core::IUnknown,
+                        windows_core::IInspectable
+                    );
+                    windows_core::imp::required_hierarchy!(
+                        MidiVirtualDevice,
+                        super::super::IMidiEndpointMessageProcessingPlugin
+                    );
+                    impl MidiVirtualDevice {
+                        pub fn StreamConfigRequestReceived<F>(
+                            &self,
+                            handler: F,
+                        ) -> windows_core::Result<windows_core::EventRevoker>
+                        where
+                            F: Fn(
+                                    windows_core::Ref<Self>,
+                                    windows_core::Ref<MidiStreamConfigRequestReceivedEventArgs>,
+                                ) + Send
+                                + Sync
+                                + 'static,
+                        {
+                            let handler = <super::super::super::super::Foundation::TypedEventHandler<
+                                Self,
+                                MidiStreamConfigRequestReceivedEventArgs,
+                            >>::new(move |a0, a1| {
+                                handler(a0, a1);
+                                Ok(())
+                            });
+                            unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                let token__ = (windows_core::Interface::vtable(self)
+                                    .StreamConfigRequestReceived)(
+                                    windows_core::Interface::as_raw(self),
+                                    windows_core::Interface::as_raw(&handler),
+                                    &mut result__,
+                                )
+                                .map(|| result__)?;
+                                Ok(windows_core::EventRevoker::new(
+                                    self.clone(),
+                                    token__,
+                                    windows_core::Interface::vtable(self)
+                                        .RemoveStreamConfigRequestReceived,
+                                ))
+                            }
+                        }
+                        pub fn ClientEndpointInUseChanged<F>(
+                            &self,
+                            handler: F,
+                        ) -> windows_core::Result<windows_core::EventRevoker>
+                        where
+                            F: Fn(
+                                    windows_core::Ref<Self>,
+                                    windows_core::Ref<
+                                        MidiVirtualDeviceClientEndpointInUseChangedEventArgs,
+                                    >,
+                                ) + Send
+                                + Sync
+                                + 'static,
+                        {
+                            let handler = <super::super::super::super::Foundation::TypedEventHandler<
+                                Self,
+                                MidiVirtualDeviceClientEndpointInUseChangedEventArgs,
+                            >>::new(move |a0, a1| {
+                                handler(a0, a1);
+                                Ok(())
+                            });
+                            unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                let token__ = (windows_core::Interface::vtable(self)
+                                    .ClientEndpointInUseChanged)(
+                                    windows_core::Interface::as_raw(self),
+                                    windows_core::Interface::as_raw(&handler),
+                                    &mut result__,
+                                )
+                                .map(|| result__)?;
+                                Ok(windows_core::EventRevoker::new(
+                                    self.clone(),
+                                    token__,
+                                    windows_core::Interface::vtable(self)
+                                        .RemoveClientEndpointInUseChanged,
+                                ))
+                            }
+                        }
+                    }
+                    impl windows_core::RuntimeType for MidiVirtualDevice {
+                        const SIGNATURE: windows_core::imp::ConstBuffer =
+                            windows_core::imp::ConstBuffer::for_class::<Self, IMidiVirtualDevice>();
+                    }
+                    unsafe impl windows_core::Interface for MidiVirtualDevice {
+                        type Vtable = <IMidiVirtualDevice as windows_core::Interface>::Vtable;
+                        const IID: windows_core::GUID =
+                            <IMidiVirtualDevice as windows_core::Interface>::IID;
+                        const INSPECTABLE: bool = true;
+                    }
+                    impl windows_core::RuntimeName for MidiVirtualDevice {
+                        const NAME: &'static str =
+                            "Windows.Devices.Midi2.Transports.Virtual.MidiVirtualDevice";
+                    }
+                    unsafe impl Send for MidiVirtualDevice {}
+                    unsafe impl Sync for MidiVirtualDevice {}
+                    #[repr(transparent)]
+                    #[derive(Clone, Debug, Eq, PartialEq)]
+                    pub struct MidiVirtualDeviceClientEndpointInUseChangedEventArgs(
+                        windows_core::IUnknown,
+                    );
+                    windows_core::imp::interface_hierarchy!(
+                        MidiVirtualDeviceClientEndpointInUseChangedEventArgs,
+                        windows_core::IUnknown,
+                        windows_core::IInspectable
+                    );
+                    impl windows_core::RuntimeType for MidiVirtualDeviceClientEndpointInUseChangedEventArgs {
+                        const SIGNATURE: windows_core::imp::ConstBuffer =
+                            windows_core::imp::ConstBuffer::for_class::<
+                                Self,
+                                IMidiVirtualDeviceClientEndpointInUseChangedEventArgs,
+                            >();
+                    }
+                    unsafe impl windows_core::Interface for MidiVirtualDeviceClientEndpointInUseChangedEventArgs {
+                        type Vtable = < IMidiVirtualDeviceClientEndpointInUseChangedEventArgs as windows_core::Interface >::Vtable ;
+                        const IID : windows_core::GUID = < IMidiVirtualDeviceClientEndpointInUseChangedEventArgs as windows_core::Interface >::IID ;
+                        const INSPECTABLE: bool = true;
+                    }
+                    impl windows_core::RuntimeName for MidiVirtualDeviceClientEndpointInUseChangedEventArgs {
+                        const NAME: &'static str = "Windows.Devices.Midi2.Transports.Virtual.MidiVirtualDeviceClientEndpointInUseChangedEventArgs";
+                    }
+                    unsafe impl Send for MidiVirtualDeviceClientEndpointInUseChangedEventArgs {}
+                    unsafe impl Sync for MidiVirtualDeviceClientEndpointInUseChangedEventArgs {}
+                    #[repr(transparent)]
+                    #[derive(Clone, Debug, Eq, PartialEq)]
+                    pub struct MidiVirtualDeviceCreationConfig(windows_core::IUnknown);
+                    windows_core::imp::interface_hierarchy!(
+                        MidiVirtualDeviceCreationConfig,
+                        windows_core::IUnknown,
+                        windows_core::IInspectable
+                    );
+                    windows_core::imp::required_hierarchy!(
+                        MidiVirtualDeviceCreationConfig,
+                        super::super::ServiceConfig::IMidiServiceTransportPluginConfig
+                    );
+                    impl MidiVirtualDeviceCreationConfig {
+                        pub fn CreateInstance<P3>(
+                            name: &windows_core::HSTRING,
+                            description: &windows_core::HSTRING,
+                            manufacturer: &windows_core::HSTRING,
+                            declaredendpointinfo: P3,
+                        ) -> windows_core::Result<Self>
+                        where
+                            P3: windows_core::Param<
+                                    super::super::Enumeration::MidiDeclaredEndpointInfo,
+                                >,
+                        {
+                            Self::IMidiVirtualDeviceCreationConfigFactory(|this| unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                (windows_core::Interface::vtable(this).CreateInstance)(
+                                    windows_core::Interface::as_raw(this),
+                                    core::mem::transmute_copy(name),
+                                    core::mem::transmute_copy(description),
+                                    core::mem::transmute_copy(manufacturer),
+                                    declaredendpointinfo.param().abi(),
+                                    &mut result__,
+                                )
+                                .and_then(|| windows_core::imp::from_abi(result__))
+                            })
+                        }
+                        pub fn CreateInstance2<P3, P4>(
+                            name: &windows_core::HSTRING,
+                            description: &windows_core::HSTRING,
+                            manufacturer: &windows_core::HSTRING,
+                            declaredendpointinfo: P3,
+                            declareddeviceidentity: P4,
+                        ) -> windows_core::Result<Self>
+                        where
+                            P3: windows_core::Param<
+                                    super::super::Enumeration::MidiDeclaredEndpointInfo,
+                                >,
+                            P4: windows_core::Param<
+                                    super::super::Enumeration::MidiDeclaredDeviceIdentity,
+                                >,
+                        {
+                            Self::IMidiVirtualDeviceCreationConfigFactory(|this| unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                (windows_core::Interface::vtable(this).CreateInstance2)(
+                                    windows_core::Interface::as_raw(this),
+                                    core::mem::transmute_copy(name),
+                                    core::mem::transmute_copy(description),
+                                    core::mem::transmute_copy(manufacturer),
+                                    declaredendpointinfo.param().abi(),
+                                    declareddeviceidentity.param().abi(),
+                                    &mut result__,
+                                )
+                                .and_then(|| windows_core::imp::from_abi(result__))
+                            })
+                        }
+                        pub fn CreateInstance3<P3, P4, P5>(
+                            name: &windows_core::HSTRING,
+                            description: &windows_core::HSTRING,
+                            manufacturer: &windows_core::HSTRING,
+                            declaredendpointinfo: P3,
+                            declareddeviceidentity: P4,
+                            usersuppliedinfo: P5,
+                        ) -> windows_core::Result<Self>
+                        where
+                            P3: windows_core::Param<
+                                    super::super::Enumeration::MidiDeclaredEndpointInfo,
+                                >,
+                            P4: windows_core::Param<
+                                    super::super::Enumeration::MidiDeclaredDeviceIdentity,
+                                >,
+                            P5: windows_core::Param<
+                                    super::super::Enumeration::MidiEndpointUserSuppliedInfo,
+                                >,
+                        {
+                            Self::IMidiVirtualDeviceCreationConfigFactory(|this| unsafe {
+                                let mut result__ = core::mem::zeroed();
+                                (windows_core::Interface::vtable(this).CreateInstance3)(
+                                    windows_core::Interface::as_raw(this),
+                                    core::mem::transmute_copy(name),
+                                    core::mem::transmute_copy(description),
+                                    core::mem::transmute_copy(manufacturer),
+                                    declaredendpointinfo.param().abi(),
+                                    declareddeviceidentity.param().abi(),
+                                    usersuppliedinfo.param().abi(),
+                                    &mut result__,
+                                )
+                                .and_then(|| windows_core::imp::from_abi(result__))
+                            })
+                        }
+                        fn IMidiVirtualDeviceCreationConfigFactory<
+                            R,
+                            F: FnOnce(
+                                &IMidiVirtualDeviceCreationConfigFactory,
+                            ) -> windows_core::Result<R>,
+                        >(
+                            callback: F,
+                        ) -> windows_core::Result<R> {
+                            static SHARED: windows_core::imp::FactoryCache<
+                                MidiVirtualDeviceCreationConfig,
+                                IMidiVirtualDeviceCreationConfigFactory,
+                            > = windows_core::imp::FactoryCache::new();
+                            SHARED.call(callback)
+                        }
+                    }
+                    impl windows_core::RuntimeType for MidiVirtualDeviceCreationConfig {
+                        const SIGNATURE: windows_core::imp::ConstBuffer =
+                            windows_core::imp::ConstBuffer::for_class::<
+                                Self,
+                                IMidiVirtualDeviceCreationConfig,
+                            >();
+                    }
+                    unsafe impl windows_core::Interface for MidiVirtualDeviceCreationConfig {
+                        type Vtable =
+                            <IMidiVirtualDeviceCreationConfig as windows_core::Interface>::Vtable;
+                        const IID: windows_core::GUID =
+                            <IMidiVirtualDeviceCreationConfig as windows_core::Interface>::IID;
+                        const INSPECTABLE: bool = true;
+                    }
+                    impl windows_core::RuntimeName for MidiVirtualDeviceCreationConfig {
+                        const NAME: &'static str = "Windows.Devices.Midi2.Transports.Virtual.MidiVirtualDeviceCreationConfig";
+                    }
+                    unsafe impl Send for MidiVirtualDeviceCreationConfig {}
+                    unsafe impl Sync for MidiVirtualDeviceCreationConfig {}
+                    pub struct MidiVirtualDeviceManager;
+                    impl MidiVirtualDeviceManager {
+                        fn IMidiVirtualDeviceManagerStatics<
+                            R,
+                            F: FnOnce(&IMidiVirtualDeviceManagerStatics) -> windows_core::Result<R>,
+                        >(
+                            callback: F,
+                        ) -> windows_core::Result<R> {
+                            static SHARED: windows_core::imp::FactoryCache<
+                                MidiVirtualDeviceManager,
+                                IMidiVirtualDeviceManagerStatics,
+                            > = windows_core::imp::FactoryCache::new();
+                            SHARED.call(callback)
+                        }
+                    }
+                    impl windows_core::RuntimeName for MidiVirtualDeviceManager {
+                        const NAME: &'static str =
+                            "Windows.Devices.Midi2.Transports.Virtual.MidiVirtualDeviceManager";
+                    }
                 }
             }
         }

@@ -5,7 +5,9 @@ use windows_core::HSTRING;
 use crate::call::{abi, call, statics};
 use crate::clock::{Clock, TimestampFrequency};
 use crate::input::{Connection, ConnectionSettings, EndpointDeviceEvent, Message};
-use crate::sys::Windows::Devices::Midi2::{IMidiApiStatics, MidiApi};
+use crate::sys::Windows::Devices::Midi2::{
+    IMidiApiStatics, IMidiEndpointMessageProcessingPlugin, MidiApi,
+};
 use crate::sys::Windows::Devices::Midi2::{IMidiSessionStatics, MidiSession};
 use crate::{Error, Operation};
 
@@ -124,10 +126,9 @@ impl Session {
     where
         F: FnMut(Result<Message, Error>) + Send + 'static,
     {
-        Connection::open(
-            &self.session,
-            self.clock,
+        self.open_connection(
             endpoint_id,
+            None,
             None,
             Some(on_message),
             None::<fn(EndpointDeviceEvent)>,
@@ -141,13 +142,36 @@ impl Session {
     ///
     /// As [`connect`](Self::connect), less the handler's registration.
     pub fn connect_send_only(&self, endpoint_id: &str) -> Result<Connection, Error> {
+        self.open_connection(
+            endpoint_id,
+            None,
+            None,
+            None::<fn(Result<Message, Error>)>,
+            None::<fn(EndpointDeviceEvent)>,
+        )
+    }
+
+    /// Opens a connection of this session with everything it can be given.
+    pub(crate) fn open_connection<F, G>(
+        &self,
+        endpoint_id: &str,
+        settings: Option<ConnectionSettings>,
+        plugin: Option<&IMidiEndpointMessageProcessingPlugin>,
+        on_message: Option<F>,
+        on_device: Option<G>,
+    ) -> Result<Connection, Error>
+    where
+        F: FnMut(Result<Message, Error>) + Send + 'static,
+        G: FnMut(EndpointDeviceEvent) + Send + 'static,
+    {
         Connection::open(
             &self.session,
             self.clock,
             endpoint_id,
-            None,
-            None::<fn(Result<Message, Error>)>,
-            None::<fn(EndpointDeviceEvent)>,
+            settings,
+            plugin,
+            on_message,
+            on_device,
         )
     }
 
@@ -242,11 +266,10 @@ impl ConnectionBuilder<'_> {
     /// As [`Session::connect`], and `Error::Os` when the settings or the handlers'
     /// registration fail.
     pub fn open(self) -> Result<Connection, Error> {
-        Connection::open(
-            &self.session.session,
-            self.session.clock,
+        self.session.open_connection(
             self.endpoint_id,
             self.settings,
+            None,
             self.on_message,
             self.on_device,
         )

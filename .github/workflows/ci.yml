@@ -98,11 +98,43 @@ jobs:
       - run: cargo nextest run -p tutti-winmm -p tutti-midi-services --locked
       - run: cargo test -p tutti-winmm -p tutti-midi-services --doc --locked
 
-  # The suites that need the Windows MIDI Services service (`services-tests`), the built-in GS
-  # synth (`synth-tests`) and a loopback pair of the service (`loopback-tests`) do not run here:
-  # a hosted runner is Windows Server, which has neither the service (`midisrv` ships with
-  # Windows 11 only; its transports installer refuses Server) nor the synth. They run on a
-  # Windows 11 machine (README, "Testing"); the `windows` job above runs the rest.
+  # Windows MIDI Services against the real service, which Windows 11 has and Windows Server has not:
+  # `windows-11-arm` is the one hosted runner with Windows 11. The API is not part of that image, so
+  # its DLL is put beside the test binaries, from the package that the bindings are generated from.
+  midi-services:
+    name: midi services (windows 11 arm64)
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.145
+      - run: cargo nextest run -p tutti-midi-services --features services-tests --locked --no-run
+      - name: Put the API beside the tests
+        shell: pwsh
+        run: |
+          $script = Get-Content crates/tutti-midi-services/regenerate-bindings.sh
+          $url = ($script | Select-String '^url=(.+)$').Matches[0].Groups[1].Value
+          $sha256 = ($script | Select-String '^sha256=(.+)$').Matches[0].Groups[1].Value
+          $package = Join-Path $env:RUNNER_TEMP 'package.zip'
+          Invoke-WebRequest -Uri $url -OutFile $package
+          $found = (Get-FileHash -Algorithm SHA256 -Path $package).Hash
+          if ($found -ne $sha256) { throw "the package hashes to $found" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($package)
+          $entry = $zip.GetEntry('runtimes/win-arm64/native/Windows.Devices.Midi2.dll')
+          if (-not $entry) { throw 'the package has no arm64 DLL' }
+          [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, 'target/debug/deps/Windows.Devices.Midi2.dll', $true)
+          $zip.Dispose()
+          $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          Write-Output "Windows build $($version.CurrentBuild).$($version.UBR)"
+      - run: cargo nextest run -p tutti-midi-services --features services-tests --locked --no-fail-fast
+
+  # The suites that need the built-in GS synth (`synth-tests`) and a loopback pair of the service
+  # (`loopback-tests`) do not run here. They run on a Windows 11 machine (README, "Testing"); the
+  # `windows` job above runs the rest.
 
   # The registry in tutti-winmm's `lifetime.rs` is compiled on every target, and its loom
   # model checks every interleaving of an OS callback with the teardown.
@@ -156,7 +188,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [check, macos, windows, loom, deny]
+    needs: [check, macos, windows, midi-services, loom, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -164,5 +196,6 @@ jobs:
           test "${{ needs.check.result }}" = success
           test "${{ needs.macos.result }}" = success
           test "${{ needs.windows.result }}" = success
+          test "${{ needs.midi-services.result }}" = success
           test "${{ needs.loom.result }}" = success
           test "${{ needs.deny.result }}" = success

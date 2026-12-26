@@ -7,6 +7,7 @@ use tutti_rt_lock::Mutex;
 use tutti_rt_metrics::{SharedCounter, SharedCounterWriter, shared_counter};
 use tutti_rt_panic::Fuse;
 use tutti_ump::Ump;
+use tutti_ump::assembler::prefix_len;
 use tutti_units::Losses;
 use windows_core::{HSTRING, IInspectable, Ref};
 
@@ -18,7 +19,6 @@ use crate::sys::Windows::Devices::Midi2::{
     MidiMessageReceivedEventArgs, MidiSendMessageResults, MidiSession,
 };
 use crate::sys::Windows::Foundation::TypedEventHandler;
-use crate::transmission::transmissions;
 use crate::{Error, Operation};
 
 /// One message a connection received: the service's `MidiMessageReceivedEventArgs`.
@@ -206,58 +206,62 @@ impl Connection {
         check_send_result(result)
     }
 
-    /// Sends every message of `umps` now, as [`send`](Self::send) does one, in as few calls
-    /// to the service as it takes. A call carries at most
-    /// [`max_words_per_transmission`](Self::max_words_per_transmission) words and holds whole
-    /// messages only: the split falls between messages, never inside one. Every message
-    /// gets the same timestamp (now).
+    /// Sends as many whole messages from the front of `umps` as one call to the service
+    /// carries, now, and returns how many packets that was.
     ///
-    /// The calls stop at the first one that fails. The calls before it were sent and have
-    /// reached the endpoint, so a failure can leave a series of messages partly delivered.
+    /// A call carries at most
+    /// [`max_words_per_transmission`](Self::max_words_per_transmission) words. A message of
+    /// several packets, such as a System Exclusive message, is in the call whole or not at
+    /// all, as [`prefix_len`](tutti_ump::assembler::prefix_len) says. Every packet of the
+    /// call has the same timestamp. Call it again with what it left for the rest. It returns
+    /// 0 only for an empty `umps`.
     ///
     /// # Errors
     ///
-    /// As [`send`](Self::send), and `Error::TransmissionWordCountExceeded` for a message that is
-    /// longer than one transmission. `Error::Os` when the limit cannot be read.
-    pub fn send_all(&self, umps: &[Ump]) -> Result<(), Error> {
-        self.send_all_timestamped(None, umps)
+    /// As [`send`](Self::send), and `Error::TransmissionWordCountExceeded` when the first
+    /// message is longer than one call. `Error::Os` when the limit cannot be read. Nothing was
+    /// sent.
+    pub fn send_some(&self, umps: &[Ump]) -> Result<usize, Error> {
+        self.send_some_timestamped(None, umps)
     }
 
-    /// Sends every message of `umps` at the timestamp `at`, as [`send_at`](Self::send_at) does
-    /// one and [`send_all`](Self::send_all) does at once. Every message gets the same timestamp.
+    /// Sends as [`send_some`](Self::send_some) does, at the timestamp `at`, as
+    /// [`send_at`](Self::send_at) does one message.
     ///
     /// # Errors
     ///
-    /// As [`send_all`](Self::send_all), and `Error::TimestampOutOfRange` for a time too far
+    /// As [`send_some`](Self::send_some), and `Error::TimestampOutOfRange` for a time too far
     /// ahead.
-    pub fn send_all_at(&self, at: u64, umps: &[Ump]) -> Result<(), Error> {
-        self.send_all_timestamped(Some(at), umps)
+    pub fn send_some_at(&self, at: u64, umps: &[Ump]) -> Result<usize, Error> {
+        self.send_some_timestamped(Some(at), umps)
     }
 
     /// The one batch send: at `at` ticks, or now for `None`.
-    fn send_all_timestamped(&self, at: Option<u64>, umps: &[Ump]) -> Result<(), Error> {
+    fn send_some_timestamped(&self, at: Option<u64>, umps: &[Ump]) -> Result<usize, Error> {
         if umps.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let max = usize::try_from(self.max_words_per_transmission()?).unwrap_or(usize::MAX);
-        let calls = transmissions(umps, max).ok_or(Error::TransmissionWordCountExceeded)?;
-        let words: Vec<u32> = umps.iter().flat_map(|ump| ump.words()).copied().collect();
-        let timestamp = self.clock.timestamp(at);
-        for range in calls {
-            // Each call is handed its own words, whole messages within the service's limit
-            // (a `u32`), so the count and the array length are the same and fit.
-            let chunk = &words[range];
-            let len =
-                u32::try_from(chunk.len()).map_err(|_| Error::TransmissionWordCountExceeded)?;
-            let result = call!(
-                Operation::SendMultipleMessagesWordArray,
-                self.connection,
-                SendMultipleMessagesWordArray(timestamp, 0, len, len, chunk.as_ptr())
-                    -> MidiSendMessageResults
-            )?;
-            check_send_result(result)?;
+        let taken = prefix_len(umps, |ump| *ump, max, |ump| ump.words().len());
+        if taken == 0 {
+            return Err(Error::TransmissionWordCountExceeded);
         }
-        Ok(())
+        let words: Vec<u32> = umps[..taken]
+            .iter()
+            .flat_map(|ump| ump.words())
+            .copied()
+            .collect();
+        // At most the service's limit, a `u32`.
+        let len = u32::try_from(words.len()).map_err(|_| Error::TransmissionWordCountExceeded)?;
+        let timestamp = self.clock.timestamp(at);
+        let result = call!(
+            Operation::SendMultipleMessagesWordArray,
+            self.connection,
+            SendMultipleMessagesWordArray(timestamp, 0, len, len, words.as_ptr())
+                -> MidiSendMessageResults
+        )?;
+        check_send_result(result)?;
+        Ok(taken)
     }
 
     /// The most 32-bit words one call to the service carries

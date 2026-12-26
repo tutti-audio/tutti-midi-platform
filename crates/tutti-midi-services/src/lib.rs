@@ -135,10 +135,6 @@ mod input;
 mod notification;
 #[cfg(windows)]
 mod ports;
-#[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code, unreachable_pub))]
-mod transmission;
-
 #[cfg(windows)]
 pub use client::{ConnectionBuilder, Session, ensure_service_available};
 #[cfg(windows)]

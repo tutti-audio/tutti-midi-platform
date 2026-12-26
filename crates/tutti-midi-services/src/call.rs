@@ -5,7 +5,7 @@
 //! leave them out. Every one the safe face needs is called here, through the vtable of the
 //! interface it belongs to, so a failure is an `Error` and never a panic or a zeroed value.
 
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::SharedCounterWriter;
 use tutti_rt_panic::Fused;
 use tutti_units::Losses;
 
@@ -71,7 +71,7 @@ pub(crate) use call;
 
 /// Counts one [`lost`](Losses::lost) event when `delivered` says the handler
 /// did not run to the end: it panicked on this event, or an earlier panic ended the delivery.
-pub(crate) fn count_undelivered(losses: &SharedCounter<Losses>, delivered: &Fused<()>) {
+pub(crate) fn count_undelivered(losses: &SharedCounterWriter<Losses>, delivered: &Fused<()>) {
     if !delivered.is_ran() {
         losses.add(Losses::lost(1));
     }

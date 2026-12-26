@@ -19,7 +19,7 @@ mod coremidi {
     use std::sync::Arc;
     use std::{fmt, ptr};
     use tutti_rt_lock::Mutex;
-    use tutti_rt_metrics::SharedCounter;
+    use tutti_rt_metrics::{SharedCounterWriter, shared_counter};
     use tutti_rt_panic::Fuse;
     use tutti_ump::stream::Protocol;
     use tutti_ump::{Ump, packets as split_stream};
@@ -269,7 +269,7 @@ mod coremidi {
     /// message), and the fuse the block's body runs in.
     struct Callback {
         on_event: Mutex<Option<OnEvent>>,
-        losses: SharedCounter<Losses>,
+        losses: SharedCounterWriter<Losses>,
         // The callback's captured state may be half-updated after a panic, so the
         // first panic ends the delivery: later lists are not handed to it.
         fuse: Fuse,
@@ -322,7 +322,7 @@ mod coremidi {
         /// inside a message, whose tail was dropped, counts one [`lost`](Losses::lost),
         /// and so does the message whose callback panicked and each one delivered after.
         pub(crate) fn losses(&self) -> Losses {
-            self.0.losses.get()
+            self.0.losses.reader().get()
         }
 
         /// Whether the callback panicked: the delivery then ended, and no later list
@@ -360,7 +360,7 @@ mod coremidi {
         {
             let callback = Arc::new(Callback {
                 on_event: Mutex::new(Some(Box::new(on_event))),
-                losses: SharedCounter::new(),
+                losses: shared_counter().0,
                 fuse: Fuse::new(),
             });
             let shared = Arc::clone(&callback);
@@ -524,7 +524,7 @@ mod coremidi {
                         on_ump(time, ump);
                     }
                 }))),
-                losses: SharedCounter::new(),
+                losses: shared_counter().0,
                 fuse: Fuse::new(),
             }
         }
@@ -594,7 +594,7 @@ mod coremidi {
                 unsafe { receive(&callback, list) };
             });
             assert_eq!(calls.load(Ordering::Relaxed), 1);
-            assert_eq!(callback.losses.get(), Losses::lost(1));
+            assert_eq!(callback.losses.reader().get(), Losses::lost(1));
         }
 
         /// A packet longer than the 64 words its declaration names, as CoreMIDI
@@ -627,7 +627,7 @@ mod coremidi {
                 .map(|&[a, b]| Ump::masked([a, b, 0, 0]))
                 .collect();
             assert_eq!(*log.lock(), expected);
-            assert_eq!(callback.losses.get(), Losses::ZERO);
+            assert_eq!(callback.losses.reader().get(), Losses::ZERO);
         }
 
         /// A list announces itself once, before all its messages, whatever the number
@@ -640,7 +640,7 @@ mod coremidi {
                 on_event: Mutex::new(Some(Box::new(move |event| {
                     seen.lock().push(matches!(event, Event::List));
                 }))),
-                losses: SharedCounter::new(),
+                losses: shared_counter().0,
                 fuse: Fuse::new(),
             };
             with_list(&[0x2090_3C64, 0x2080_3C00], |list| {
@@ -709,7 +709,7 @@ mod coremidi {
                         panic!("the callback failed");
                     }
                 }))),
-                losses: SharedCounter::new(),
+                losses: shared_counter().0,
                 fuse: Fuse::new(),
             };
             with_list(&[0x2090_3C64, 0x2080_3C00], |list| {
@@ -720,7 +720,7 @@ mod coremidi {
             });
             assert!(callback.fuse.is_blown());
             assert_eq!(calls.load(Ordering::Relaxed), 1);
-            assert_eq!(callback.losses.get(), Losses::lost(4));
+            assert_eq!(callback.losses.reader().get(), Losses::lost(4));
         }
     }
 }

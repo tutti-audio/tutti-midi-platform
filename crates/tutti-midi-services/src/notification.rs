@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use tutti_rt_lock::Mutex;
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::{SharedCounter, SharedCounterWriter, shared_counter};
 use tutti_rt_panic::Fuse;
 use tutti_units::Losses;
 use windows_core::{IInspectable, Ref};
@@ -61,7 +61,7 @@ pub struct EndpointDeviceMonitor {
 struct HandlerState<F> {
     handler: Mutex<F>,
     fuse: Arc<Fuse>,
-    losses: SharedCounter<Losses>,
+    losses: SharedCounterWriter<Losses>,
 }
 
 /// A registered handler, by the event it is for.
@@ -126,11 +126,11 @@ impl EndpointDeviceMonitor {
             operation: Operation::MidiEndpointDeviceWatcherCreate,
         })?;
         let fuse = Arc::new(Fuse::new());
-        let losses = SharedCounter::new();
+        let (writer, losses) = shared_counter();
         let state = Arc::new(HandlerState {
             handler: Mutex::new(on_change),
             fuse: Arc::clone(&fuse),
-            losses: losses.clone(),
+            losses: writer,
         });
         // From here a drop undoes whatever is registered, so a failure returns with `this`.
         let mut this = Self {

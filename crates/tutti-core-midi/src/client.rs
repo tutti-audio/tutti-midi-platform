@@ -119,7 +119,7 @@ mod coremidi {
     use core_foundation::string::CFString;
     use coremidi_sys::{MIDIClientCreate, MIDIClientRef, MIDINotification};
     use std::ffi::c_void;
-    use tutti_rt_metrics::SharedCounter;
+    use tutti_rt_metrics::{SharedCounterWriter, shared_counter};
     use tutti_rt_panic::PanicCounter;
 
     /// What a client's notifications are delivered to.
@@ -129,7 +129,7 @@ mod coremidi {
     /// panics. Leaked, since the client it belongs to lives until the process ends.
     struct Context {
         callback: Callback,
-        panics: SharedCounter<u64>,
+        panics: SharedCounterWriter<u64>,
     }
 
     /// The creation state of the process's one client.
@@ -229,7 +229,7 @@ mod coremidi {
             CLIENT_ONCE.create(|| {
                 let context: *mut Context = Box::into_raw(Box::new(Context {
                     callback: Box::new(on_notification),
-                    panics: SharedCounter::new(),
+                    panics: shared_counter().0,
                 }));
                 match create(&CFString::new(name), context) {
                     Ok(reference) => {
@@ -258,7 +258,7 @@ mod coremidi {
         /// Each panic was contained and lost its notification. The next one reaches the closure as usual.
         #[must_use]
         pub fn panic_count(&self) -> u64 {
-            self.context.panics.get()
+            self.context.panics.reader().get()
         }
 
         /// The client's reference, for creating an endpoint on it.

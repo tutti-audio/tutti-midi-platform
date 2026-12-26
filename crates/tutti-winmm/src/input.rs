@@ -180,7 +180,7 @@ mod call {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
     use tutti_rt_lock::Mutex;
-    use tutti_rt_metrics::SharedCounter;
+    use tutti_rt_metrics::{SharedCounterWriter, shared_counter};
     use tutti_rt_panic::Fuse;
     use tutti_units::Losses;
 
@@ -326,7 +326,7 @@ mod call {
         fuse: Fuse,
         /// The events the handler did not receive: the one whose handler panicked, and
         /// each after it. Each counts one [`lost`](Losses::lost).
-        losses: SharedCounter<Losses>,
+        losses: SharedCounterWriter<Losses>,
         buffers: [Buffer; BUFFERS],
         /// The open port, set once `midiInOpen` has returned; the worker queues
         /// buffers on it.
@@ -453,7 +453,7 @@ mod call {
                     timestamps: Timestamps::default(),
                 }),
                 fuse: Fuse::new(),
-                losses: SharedCounter::new(),
+                losses: shared_counter().0,
                 buffers: std::array::from_fn(|_| Buffer::new()),
                 handle: AtomicPtr::new(std::ptr::null_mut()),
                 dead: AtomicBool::new(false),
@@ -605,7 +605,7 @@ mod call {
         pub fn losses(&self) -> Losses {
             self.owner
                 .as_ref()
-                .map_or(Losses::ZERO, |owner| owner.losses.get())
+                .map_or(Losses::ZERO, |owner| owner.losses.reader().get())
         }
 
         /// Returns `true` if the closure panicked. The panic was contained, and it is not called again.

@@ -902,7 +902,7 @@ pub(crate) fn a_sender_of_an_endpoint_never_enabled_is_refused_by_name() {
 /// `MIDIUMPEndpointWasRemovedNotification`): the closure of the client is told of the endpoint
 /// by the ids of its source and destination once it is enabled, and of a removed endpoint once
 /// it is dropped.
-pub(crate) fn the_client_is_told_of_a_ump_endpoint_published_and_removed() {
+pub(crate) fn the_client_is_notified_of_a_ump_endpoint_published_and_removed() {
     let (endpoint, _blocks, _id) = endpoint_unannounced(|_| {});
     let source = endpoint.source().expect("the endpoint has a source").id();
     let destination = endpoint
@@ -1004,7 +1004,7 @@ pub(crate) fn cases() {
         a_sender_on_another_thread_sees_the_endpoint_go_by_name,
         a_sender_outlives_its_endpoint_and_refuses_by_name,
         a_second_client_is_refused_by_name,
-        the_client_is_told_of_a_ump_endpoint_published_and_removed,
+        the_client_is_notified_of_a_ump_endpoint_published_and_removed,
         a_sender_is_refused_while_the_endpoint_is_hidden_and_publishes_when_shown,
         a_sender_of_an_endpoint_never_enabled_is_refused_by_name,
         a_block_outlives_its_endpoint_and_refuses_by_name,

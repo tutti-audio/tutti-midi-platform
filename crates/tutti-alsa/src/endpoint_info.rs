@@ -87,7 +87,8 @@ impl IdentityNumbers {
     /// The record's numbers for `device`.
     pub(crate) fn from_device(device: &IdentityReply) -> Self {
         let [a, b, c] = device.manufacturer.to_bytes().map(U7::get);
-        let pair = |value: U14| u16::from(value.msb().get()) << 8 | u16::from(value.lsb().get());
+        // The most significant septet in the high byte: the two bytes of the number, least first.
+        let pair = |value: U14| u16::from_le_bytes(value.to_le_bytes());
         Self {
             manufacturer: u32::from(a) << 16 | u32::from(b) << 8 | u32::from(c),
             family: pair(device.family_code),
@@ -103,12 +104,10 @@ impl IdentityNumbers {
         let [0, a, b, c] = self.manufacturer.to_be_bytes() else {
             return None;
         };
-        let [family_msb, family_lsb] = self.family.to_be_bytes();
-        let [model_msb, model_lsb] = self.model.to_be_bytes();
         Some(IdentityReply {
             manufacturer: ManufacturerId::new([a, b, c])?,
-            family_code: U14::from_msb_lsb(U7::new(family_msb)?, U7::new(family_lsb)?),
-            family_member_code: U14::from_msb_lsb(U7::new(model_msb)?, U7::new(model_lsb)?),
+            family_code: U14::from_le_bytes(self.family.to_le_bytes())?,
+            family_member_code: U14::from_le_bytes(self.model.to_le_bytes())?,
             software_revision_level: SoftwareRevisionLevel::from_bytes(self.revision)?,
         })
     }

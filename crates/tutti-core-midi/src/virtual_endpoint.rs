@@ -359,7 +359,7 @@ mod coremidi {
     use crate::clock::HostTime;
     use crate::endpoint_info::protocol_id;
     use crate::error::{Error, Operation, catch};
-    use crate::input::{Counts, Message, Receiver};
+    use crate::input::{Event, PanicFlag, Receiver};
     use crate::ports::{Destination, Endpoint, Source};
     use crate::virtual_source::publish;
     use block2::DynBlock;
@@ -381,7 +381,6 @@ mod coremidi {
     use tutti_ump::function_block::Number;
     use tutti_ump::stream::{ProductInstanceId, Protocol};
     use tutti_ump::{Group, Ump};
-    use tutti_units::Losses;
 
     /// A MIDI 2.0 device that your program makes: a UMP Endpoint with Function Blocks
     /// (`MIDIUMPMutableEndpoint`).
@@ -420,7 +419,11 @@ mod coremidi {
     /// };
     ///
     /// let endpoint = VirtualEndpoint::builder(main, client, "Tutti Piano", &device)
-    ///     .build(|message| println!("{:?}", message.ump))?;
+    ///     .build(|event| match event {
+    ///         Event::Message(message) => println!("{:?}", message.ump),
+    ///         Event::Lost(losses) => println!("lost: {losses:?}"),
+    ///         _ => {}
+    ///     })?;
     ///
     /// // One part, in and out, on the first Group. Core MIDI numbers parts from 0.
     /// let block = Block::new(Direction::Bidirectional, GroupRange::single(Group::MIN));
@@ -465,7 +468,7 @@ mod coremidi {
         live: Arc<RwLock<bool>>,
         // The source a sender publishes on: `Some` from an enable until the next disable.
         source: Arc<RwLock<Option<MIDIEndpointRef>>>,
-        counts: Counts,
+        panic_flag: PanicFlag,
         // Makes the type `!Send` and `!Sync` whatever its fields are.
         _main: MainThreadMarker,
         // Dropped after the endpoint is disabled and released (see `Drop`).
@@ -497,7 +500,7 @@ mod coremidi {
         source: Arc<RwLock<Option<MIDIEndpointRef>>>,
         protocol: MIDIProtocolID,
         live: Arc<RwLock<bool>>,
-        counts: Counts,
+        panic_flag: PanicFlag,
     }
 
     impl UmpSender {
@@ -536,10 +539,7 @@ mod coremidi {
             publish(source, self.protocol, at, ump)
         }
 
-        /// Returns how much of what was sent to the endpoint has been lost.
-        ///
-        /// Each packet that ended inside a message counts one [`lost`](Losses::lost). After a panic in the
-        /// callback, so does the message it panicked on and each one after it.
+        /// Returns `true` if the endpoint's callback panicked. It is not called again.
         ///
         /// # Examples
         ///
@@ -547,21 +547,14 @@ mod coremidi {
         /// use tutti_core_midi::UmpSender;
         ///
         /// fn check(sender: &UmpSender) {
-        ///     if sender.has_panicked() || sender.losses().total() > 0 {
-        ///         println!("lost: {:?}", sender.losses());
+        ///     if sender.has_panicked() {
+        ///         println!("the endpoint delivers nothing more");
         ///     }
         /// }
         /// ```
         #[must_use]
-        pub fn losses(&self) -> Losses {
-            self.counts.losses()
-        }
-
-        /// Returns `true` if the endpoint's callback panicked. It is not called again. See
-        /// [`losses`](Self::losses) for an example.
-        #[must_use]
         pub fn has_panicked(&self) -> bool {
-            self.counts.has_panicked()
+            self.panic_flag.has_panicked()
         }
     }
 
@@ -624,7 +617,7 @@ mod coremidi {
             self
         }
 
-        /// Creates the endpoint, disabled and with no Function Blocks, calling `on_ump` with each message
+        /// Creates the endpoint, disabled and with no Function Blocks, calling `on_event` with each [`Event`]
         /// sent to it, on Core MIDI's delivery thread.
         ///
         /// See [`VirtualEndpoint`] for an example.
@@ -633,9 +626,9 @@ mod coremidi {
         ///
         /// Returns [`Error::Exception`] when Core MIDI raises an Objective-C exception, and
         /// [`Error::NoObject`] when it refuses to make the endpoint.
-        pub fn build<F>(self, on_ump: F) -> Result<VirtualEndpoint, Error>
+        pub fn build<F>(self, on_event: F) -> Result<VirtualEndpoint, Error>
         where
-            F: FnMut(Message) + Send + 'static,
+            F: FnMut(Event) + Send + 'static,
         {
             let Self {
                 main,
@@ -648,7 +641,7 @@ mod coremidi {
             let protocol = protocol_id(protocol);
             // Declared before the endpoint, so it drops after the endpoint is taken
             // down: the endpoint's callback reads it.
-            let mut receiver = Receiver::for_messages(on_ump);
+            let mut receiver = Receiver::for_events(on_event);
             let endpoint = catch_in_pool(|| allocate(name, protocol, device, instance, &receiver))?;
             receiver.mark_handed_over();
             Ok(VirtualEndpoint {
@@ -656,7 +649,7 @@ mod coremidi {
                 protocol,
                 live: Arc::new(RwLock::new(true)),
                 source: Arc::new(RwLock::new(None)),
-                counts: receiver.counts().clone(),
+                panic_flag: receiver.panic_flag().clone(),
                 _main: main,
                 _receiver: receiver,
             })
@@ -857,7 +850,7 @@ mod coremidi {
                 source: Arc::clone(&self.source),
                 protocol: self.protocol,
                 live: Arc::clone(&self.live),
-                counts: self.counts.clone(),
+                panic_flag: self.panic_flag.clone(),
             }
         }
 

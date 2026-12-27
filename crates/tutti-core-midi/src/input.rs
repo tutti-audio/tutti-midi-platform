@@ -1,5 +1,20 @@
 //! A native-UMP input port, and the receive side it shares with a virtual destination.
 
+use tutti_ump::{Ump, packets as split_stream};
+use tutti_units::Losses;
+
+/// Hands `on_item` what one packet's `words` hold, in order: each whole message, then, where the
+/// packet ends inside a message, one loss for the tail, which is dropped.
+fn split_packet(words: &[u32], mut on_item: impl FnMut(Result<Ump, Losses>)) {
+    let mut umps = split_stream(words);
+    for ump in umps.by_ref() {
+        on_item(Ok(ump));
+    }
+    if !umps.remainder().is_empty() {
+        on_item(Err(Losses::lost(1)));
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod coremidi {
     use crate::client::Client;
@@ -19,11 +34,12 @@ mod coremidi {
     use std::sync::Arc;
     use std::{fmt, ptr};
     use tutti_rt_lock::Mutex;
-    use tutti_rt_metrics::{SharedCounterWriter, shared_counter};
     use tutti_rt_panic::Fuse;
+    use tutti_ump::Ump;
     use tutti_ump::stream::Protocol;
-    use tutti_ump::{Ump, packets as split_stream};
     use tutti_units::Losses;
+
+    use super::split_packet;
 
     /// One UMP message that a port or endpoint received, with the time of its packet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,10 +53,21 @@ mod coremidi {
         pub ump: Ump,
     }
 
+    /// What a port or endpoint tells its callback, in the order of the stream.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[non_exhaustive]
+    pub enum Event {
+        /// A message.
+        Message(Message),
+        /// What was lost here: a packet ended inside a message, and the tail was dropped. It
+        /// comes after the packet's whole messages and before whatever follows them.
+        Lost(Losses),
+    }
+
     /// A Core MIDI input port connected to one source.
     ///
-    /// It calls your closure for each UMP message the source sends, on Core MIDI's delivery thread,
-    /// in the protocol it was made with. Use it to read a device. To be a device that others send to,
+    /// It calls your closure with an [`Event`] for each UMP message the source sends, and for each
+    /// loss, on Core MIDI's delivery thread, in the protocol it was made with. Use it to read a device. To be a device that others send to,
     /// use [`VirtualDestination`](crate::VirtualDestination).
     ///
     /// Dropping it disconnects the source (`MIDIPortDisconnectSource`), disposes the port and waits
@@ -51,8 +78,7 @@ mod coremidi {
     /// # A panic in the callback
     ///
     /// A panic out of the callback is contained and ends the delivery: the callback is not called
-    /// again. [`has_panicked`](Self::has_panicked) reports it and [`losses`](Self::losses) counts what
-    /// was not delivered.
+    /// again, so nothing sent after it arrives. [`has_panicked`](Self::has_panicked) reports it.
     ///
     /// # Memory
     ///
@@ -87,11 +113,12 @@ mod coremidi {
     impl Input {
         /// Creates an input port named `name` that receives `protocol`, and connects it to `source`.
         ///
-        /// `on_ump` gets each [`Message`] in order. Core MIDI delivers messages in lists: before a list's
-        /// messages, `new_list` makes a state that each of them is handed. Use it for what one list
-        /// shares, such as a single reading of a clock, or pass `|| ()`.
+        /// `on_event` gets each [`Event`] in order. Core MIDI delivers messages in lists: before a
+        /// list's events, `new_list` makes a state that each of them is handed. Use it for what one
+        /// list shares, such as a single reading of a clock, or pass `|| ()`.
         ///
-        /// A packet that ends inside a message loses that tail, which [`losses`](Self::losses) counts.
+        /// A packet that ends inside a message loses that tail, which is an [`Event::Lost`] after the
+        /// packet's messages.
         ///
         /// # Errors
         ///
@@ -100,10 +127,10 @@ mod coremidi {
         ///
         /// # Examples
         ///
-        /// Numbering each message within its list:
+        /// Numbering each message within its list, and saying what was lost:
         ///
         /// ```no_run
-        /// use tutti_core_midi::{Client, Endpoint, Input, Source};
+        /// use tutti_core_midi::{Client, Endpoint, Event, Input, Source};
         /// use tutti_ump::stream::Protocol;
         ///
         /// fn read(client: Client, source: &Endpoint<Source>) -> Result<Input, tutti_core_midi::Error> {
@@ -114,9 +141,14 @@ mod coremidi {
         ///         source,
         ///         // A fresh count for each list.
         ///         || 0,
-        ///         |count, message| {
-        ///             *count += 1;
-        ///             println!("{count}: {:?}", message.ump);
+        ///         |count, event| match event {
+        ///             Event::Message(message) => {
+        ///                 *count += 1;
+        ///                 println!("{count}: {:?}", message.ump);
+        ///             }
+        ///             Event::Lost(losses) => println!("lost: {losses:?}"),
+        ///             // Also any kind added later: the enum is non-exhaustive.
+        ///             _ => {}
         ///         },
         ///     )
         /// }
@@ -145,20 +177,20 @@ mod coremidi {
             protocol: Protocol,
             source: &Endpoint<Source>,
             mut new_list: N,
-            mut on_ump: F,
+            mut on_event: F,
         ) -> Result<Self, Error>
         where
             S: Send + 'static,
             N: FnMut() -> S + Send + 'static,
-            F: FnMut(&mut S, Message) + Send + 'static,
+            F: FnMut(&mut S, Event) + Send + 'static,
         {
             let protocol = protocol_id(protocol);
             let mut list: Option<S> = None;
-            let mut receiver = Receiver::new(move |event| match event {
-                Event::List => list = Some(new_list()),
-                Event::Ump(timestamp, ump) => {
+            let mut receiver = Receiver::new(move |delivered| match delivered {
+                Delivered::List => list = Some(new_list()),
+                Delivered::Event(event) => {
                     if let Some(list) = list.as_mut() {
-                        on_ump(list, Message { timestamp, ump });
+                        on_event(list, event);
                     }
                 }
             });
@@ -195,10 +227,8 @@ mod coremidi {
             Ok(port)
         }
 
-        /// Returns how much this port has lost.
-        ///
-        /// Each packet that ended inside a message counts one [`lost`](Losses::lost). After a panic in the
-        /// callback, so does the message it panicked on and each one after it.
+        /// Returns `true` if the callback panicked. The panic was contained, and the callback is not
+        /// called again.
         ///
         /// # Examples
         ///
@@ -206,21 +236,14 @@ mod coremidi {
         /// use tutti_core_midi::Input;
         ///
         /// fn check(input: &Input) {
-        ///     if input.has_panicked() || input.losses().total() > 0 {
-        ///         println!("lost: {:?}", input.losses());
+        ///     if input.has_panicked() {
+        ///         println!("the input delivers nothing more");
         ///     }
         /// }
         /// ```
         #[must_use]
-        pub fn losses(&self) -> Losses {
-            self.receiver.counts().losses()
-        }
-
-        /// Returns `true` if the callback panicked. The panic was contained, and the callback is not
-        /// called again. See [`losses`](Self::losses) for an example.
-        #[must_use]
         pub fn has_panicked(&self) -> bool {
-            self.receiver.counts().has_panicked()
+            self.receiver.panic_flag().has_panicked()
         }
     }
 
@@ -251,25 +274,20 @@ mod coremidi {
     /// a pointer is a pointer at the ABI, and the block casts it back.
     type ReceiveBlock = RcBlock<dyn Fn(*const c_void, *mut c_void)>;
 
-    /// What a receiver's callback is told: a list has arrived, then each UMP message of
-    /// it with its packet's time.
-    pub(crate) enum Event {
-        /// A delivered event list starts, before any of its messages.
+    /// What a receiver's callback is told: a list has arrived, then each [`Event`] of it.
+    pub(crate) enum Delivered {
+        /// A delivered event list starts, before any of its events.
         List,
-        /// One message of the current list.
-        Ump(HostTime, Ump),
+        /// One event of the current list.
+        Event(Event),
     }
 
-    type OnEvent = Box<dyn FnMut(Event) + Send>;
-    #[cfg(test)]
-    type OnUmp = Box<dyn FnMut(HostTime, Ump) + Send>;
+    type OnDelivered = Box<dyn FnMut(Delivered) + Send>;
 
     /// What the receive block and its [`Receiver`] share: the callback, which the
-    /// receiver takes on drop, the losses (packets that ended in a truncated
-    /// message), and the fuse the block's body runs in.
+    /// receiver takes on drop, and the fuse the block's body runs in.
     struct Callback {
-        on_event: Mutex<Option<OnEvent>>,
-        losses: SharedCounterWriter<Losses>,
+        on_delivered: Mutex<Option<OnDelivered>>,
         // The callback's captured state may be half-updated after a panic, so the
         // first panic ends the delivery: later lists are not handed to it.
         fuse: Fuse,
@@ -277,16 +295,12 @@ mod coremidi {
 
     /// A receive block and the callback behind it: what an endpoint or port that
     /// receives UMP holds. CoreMIDI calls the block on its delivery thread with each
-    /// event list; the callback gets one `Event::List` per list, then one call per UMP
-    /// message, in order, with its
-    /// packet's [`HostTime`], as the sender stamped it: a stamp of 0 is a time of 0, not
-    /// "now" (`MIDIReceivedEventList`), and a list [`Output::send`](crate::Output::send)
-    /// sent with no time arrives stamped 0. A packet that ends inside a message drops that
-    /// tail and counts it.
+    /// event list; the callback gets one `Delivered::List` per list, then one call per
+    /// [`Event`], in order. A message has its packet's [`HostTime`], as the sender stamped
+    /// it: a stamp of 0 is a time of 0, not "now" (`MIDIReceivedEventList`), and a list
+    /// [`Output::send`](crate::Output::send) sent with no time arrives stamped 0.
     ///
-    /// A panic out of the callback is contained by a [`Fuse`]: the message it panicked
-    /// on is lost, and so is every later one, which counts one [`lost`](Losses::lost)
-    /// each ([`has_panicked`](Self::has_panicked)).
+    /// A panic out of the callback is contained by a [`Fuse`], and it is not called again.
     ///
     /// Dropping it takes the callback out of the state it shares with the block under
     /// the callback's lock: it waits for a call in progress, and afterwards the callback
@@ -298,7 +312,7 @@ mod coremidi {
     /// Dropping it from inside its own callback deadlocks, since the callback holds that
     /// lock.
     pub(crate) struct Receiver {
-        counts: Counts,
+        panic_flag: PanicFlag,
         // Our reference to the block; CoreMIDI holds its own copy once the call that
         // creates the endpoint or port has succeeded.
         block: ReceiveBlock,
@@ -313,18 +327,11 @@ mod coremidi {
     // block outlives any call CoreMIDI still has in flight.
     unsafe impl Send for Receiver {}
 
-    /// A receiver's counters, readable after the receiver is gone.
+    /// Whether a receiver's callback panicked, readable after the receiver is gone.
     #[derive(Clone)]
-    pub(crate) struct Counts(Arc<Callback>);
+    pub(crate) struct PanicFlag(Arc<Callback>);
 
-    impl Counts {
-        /// The events lost, in UMP messages and truncated packets: each packet that ended
-        /// inside a message, whose tail was dropped, counts one [`lost`](Losses::lost),
-        /// and so does the message whose callback panicked and each one delivered after.
-        pub(crate) fn losses(&self) -> Losses {
-            self.0.losses.reader().get()
-        }
-
+    impl PanicFlag {
         /// Whether the callback panicked: the delivery then ended, and no later list
         /// reaches it.
         pub(crate) fn has_panicked(&self) -> bool {
@@ -332,35 +339,33 @@ mod coremidi {
         }
     }
 
-    impl core::fmt::Debug for Counts {
+    impl core::fmt::Debug for PanicFlag {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            f.debug_struct("Counts")
-                .field("losses", &self.losses())
+            f.debug_struct("PanicFlag")
                 .field("panicked", &self.has_panicked())
                 .finish()
         }
     }
 
     impl Receiver {
-        /// A receiver for callers that take only the messages.
-        pub(crate) fn for_messages<F>(mut on_ump: F) -> Self
+        /// A receiver for callers that keep nothing per list.
+        pub(crate) fn for_events<F>(mut on_event: F) -> Self
         where
-            F: FnMut(Message) + Send + 'static,
+            F: FnMut(Event) + Send + 'static,
         {
-            Self::new(move |event| {
-                if let Event::Ump(timestamp, ump) = event {
-                    on_ump(Message { timestamp, ump });
+            Self::new(move |delivered| {
+                if let Delivered::Event(event) = delivered {
+                    on_event(event);
                 }
             })
         }
 
-        pub(crate) fn new<F>(on_event: F) -> Self
+        pub(crate) fn new<F>(on_delivered: F) -> Self
         where
-            F: FnMut(Event) + Send + 'static,
+            F: FnMut(Delivered) + Send + 'static,
         {
             let callback = Arc::new(Callback {
-                on_event: Mutex::new(Some(Box::new(on_event))),
-                losses: shared_counter().0,
+                on_delivered: Mutex::new(Some(Box::new(on_delivered))),
                 fuse: Fuse::new(),
             });
             let shared = Arc::clone(&callback);
@@ -374,7 +379,7 @@ mod coremidi {
                 unsafe { receive(&shared, list.cast::<MIDIEventList>()) };
             });
             Self {
-                counts: Counts(callback),
+                panic_flag: PanicFlag(callback),
                 block,
                 handed_over: false,
             }
@@ -394,21 +399,21 @@ mod coremidi {
             RcBlock::as_ptr(&self.block).cast::<c_void>() as MIDIReceiveBlock
         }
 
-        /// This receiver's counters; a clone outlives it.
-        pub(crate) fn counts(&self) -> &Counts {
-            &self.counts
+        /// This receiver's panic flag; a clone outlives it.
+        pub(crate) fn panic_flag(&self) -> &PanicFlag {
+            &self.panic_flag
         }
     }
 
     impl Drop for Receiver {
         fn drop(&mut self) {
-            let taken = self.counts.0.on_event.lock().take();
+            let taken = self.panic_flag.0.on_delivered.lock().take();
             drop(taken);
             // One retained reference to the block is leaked once CoreMIDI has kept it, and
             // with it the block's clone of the callback: `MIDIServices.h` does not say
             // CoreMIDI holds the block through a call that is running when its endpoint
             // or port is disposed, so nothing can free the block under an in-flight
-            // invoke. What stays is the callback's shell (a mutex and a counter), the
+            // invoke. What stays is the callback's shell (a mutex and a flag), the
             // closure having been taken out above. An owner disposes before this runs.
             if self.handed_over {
                 std::mem::forget(self.block.clone());
@@ -422,44 +427,27 @@ mod coremidi {
     ///
     /// `list` must meet [`packets`]'s contract.
     unsafe fn receive(callback: &Callback, list: *const MIDIEventList) {
-        let mut slot = callback.on_event.lock();
-        let Some(on_event) = slot.as_mut() else {
+        let mut slot = callback.on_delivered.lock();
+        let Some(on_delivered) = slot.as_mut() else {
             return;
         };
-        let _ = callback.fuse.run(|| on_event(Event::List));
-        // The message whose call panicked and each one the blown fuse skips is lost.
-        let mut on_ump = |time, ump| {
-            if !callback
-                .fuse
-                .run(|| on_event(Event::Ump(time, ump)))
-                .is_ran()
-            {
-                callback.losses.add(Losses::lost(1));
-            }
+        // A blown fuse skips every later call.
+        let mut deliver = |delivered| {
+            let _ = callback.fuse.run(|| on_delivered(delivered));
         };
+        deliver(Delivered::List);
         // SAFETY: the caller's contract.
         unsafe {
             packets(list, &mut |timestamp, words| {
-                if !split_packet(timestamp, words, &mut on_ump) {
-                    callback.losses.add(Losses::lost(1));
-                }
+                let timestamp = HostTime::new(timestamp);
+                split_packet(words, |item| {
+                    deliver(Delivered::Event(match item {
+                        Ok(ump) => Event::Message(Message { timestamp, ump }),
+                        Err(losses) => Event::Lost(losses),
+                    }));
+                });
             })
         }
-    }
-
-    /// Hands `on_ump` each message of a packet's `words`, in order, at `timestamp`.
-    /// `false` when `words` ends inside a message: the tail is dropped.
-    fn split_packet(
-        timestamp: MIDITimeStamp,
-        words: &[u32],
-        on_ump: &mut dyn FnMut(HostTime, Ump),
-    ) -> bool {
-        let time = HostTime::new(timestamp);
-        let mut umps = split_stream(words);
-        for ump in umps.by_ref() {
-            on_ump(time, ump);
-        }
-        umps.remainder().is_empty()
     }
 
     /// Hands each packet of `list` to `on_packet` as its timestamp and words.
@@ -509,92 +497,71 @@ mod coremidi {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tutti_ump::stream::Protocol;
 
-        /// Runs `f` on an event list holding one packet of `words`.
-        fn with_list(words: &[u32], f: impl FnOnce(*const MIDIEventList)) {
-            let mut buffer = vec![0u32; event_list_words(1, words.len())];
-            let list = EventList::new(&mut buffer, protocol_id(Protocol::Midi2), [(0, words)])
-                .expect("one packet fits its capacity");
+        /// Runs `f` on an event list of a packet for each of `packets`, the first stamped 1, the
+        /// next 2.
+        fn with_list(packets: &[&[u32]], f: impl FnOnce(*const MIDIEventList)) {
+            let words: usize = packets.iter().map(|packet| packet.len()).sum();
+            let mut buffer = vec![0u32; event_list_words(packets.len(), words)];
+            let stamped = (1..).zip(packets.iter().copied());
+            let list = EventList::new(&mut buffer, protocol_id(Protocol::Midi2), stamped)
+                .expect("the packets fit its capacity");
             f(list.as_ptr());
         }
 
-        fn callback_calling(mut on_ump: OnUmp) -> Callback {
+        fn callback_calling(mut on_event: impl FnMut(Event) + Send + 'static) -> Callback {
             Callback {
-                on_event: Mutex::new(Some(Box::new(move |event| {
-                    if let Event::Ump(time, ump) = event {
-                        on_ump(time, ump);
+                on_delivered: Mutex::new(Some(Box::new(move |delivered| {
+                    if let Delivered::Event(event) = delivered {
+                        on_event(event);
                     }
                 }))),
-                losses: shared_counter().0,
                 fuse: Fuse::new(),
             }
         }
 
-        /// A 64-bit MIDI 2.0 Note On followed by a 32-bit MIDI 1.0 Channel Voice
-        /// message in one packet are two messages (M2-104 Table 4: type 0x4 is two
-        /// words, type 0x2 one), both at the packet's time.
-        #[test]
-        fn a_packet_of_a_64_bit_and_a_32_bit_message_is_two_messages_at_its_time() {
-            let words = [0x4090_3C00, 0x8000_0000, 0x2090_3C64];
-            let mut got = Vec::new();
-            let whole = split_packet(24_000_000, &words, &mut |time, ump| {
-                got.push((time, ump));
-            });
-            assert!(whole);
-            assert_eq!(
-                got,
-                [
-                    (
-                        HostTime::new(24_000_000),
-                        Ump::masked([0x4090_3C00, 0x8000_0000, 0, 0])
-                    ),
-                    (
-                        HostTime::new(24_000_000),
-                        Ump::masked([0x2090_3C64, 0, 0, 0])
-                    ),
-                ]
-            );
+        fn message(timestamp: u64, words: [u32; 4]) -> Event {
+            Event::Message(Message {
+                timestamp: HostTime::new(timestamp),
+                ump: Ump::masked(words),
+            })
         }
 
-        /// A packet that ends inside a 64-bit message drops that tail and reports it;
-        /// the whole message before it is delivered.
+        /// A packet that ends inside a message is reported lost in its place: after the whole
+        /// message before the tail and before the next packet's.
         #[test]
-        fn a_truncated_tail_is_dropped_and_reported() {
-            let mut got = Vec::new();
-            let whole = split_packet(0, &[0x2090_3C64, 0x4090_3C00], &mut |_, ump| {
-                got.push(ump);
+        fn a_truncated_packet_is_reported_lost_in_its_place() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&log);
+            let callback = callback_calling(move |event| seen.lock().push(event));
+            with_list(&[&[0x2090_3C64, 0x4090_3C00], &[0x2080_3C00]], |list| {
+                // SAFETY: `list` is a valid event list.
+                unsafe { receive(&callback, list) };
             });
-            assert!(!whole);
-            assert_eq!(got, [Ump::masked([0x2090_3C64, 0, 0, 0])]);
+            assert_eq!(
+                *log.lock(),
+                [
+                    message(1, [0x2090_3C64, 0, 0, 0]),
+                    Event::Lost(Losses::lost(1)),
+                    message(2, [0x2080_3C00, 0, 0, 0]),
+                ]
+            );
         }
 
         /// A packet's timestamp is its host time as stamped, and a stamp of 0 is a time
         /// of 0: on a received list it is not "now" (`MIDIReceivedEventList`).
         #[test]
         fn a_timestamp_is_its_host_time_and_zero_is_a_time() {
-            let mut times = Vec::new();
-            for timestamp in [3, 0] {
-                split_packet(timestamp, &[0x2090_3C64], &mut |time, _| {
-                    times.push(time);
-                });
-            }
-            assert_eq!(times, [HostTime::new(3), HostTime::new(0)]);
-        }
-
-        /// A delivered list with a truncated message is counted once and still
-        /// delivers the message before it.
-        #[test]
-        fn a_truncated_packet_in_a_list_is_counted() {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let seen = Arc::clone(&calls);
-            let callback = callback_calling(Box::new(move |_, _| {
-                seen.fetch_add(1, Ordering::Relaxed);
-            }));
-            with_list(&[0x2090_3C64, 0x4090_3C00], |list| {
-                // SAFETY: `list` is a valid event list.
-                unsafe { receive(&callback, list) };
-            });
-            assert_eq!(calls.load(Ordering::Relaxed), 1);
-            assert_eq!(callback.losses.reader().get(), Losses::lost(1));
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&log);
+            let callback = callback_calling(move |event| seen.lock().push(event));
+            let mut buffer = vec![0u32; event_list_words(2, 2)];
+            let packets = [(3, &[0x2090_3C64][..]), (0, &[0x2090_3C64][..])];
+            let list = EventList::new(&mut buffer, protocol_id(Protocol::Midi2), packets)
+                .expect("two packets fit");
+            // SAFETY: `list` is a valid event list.
+            unsafe { receive(&callback, list.as_ptr()) };
+            let note = [0x2090_3C64, 0, 0, 0];
+            assert_eq!(*log.lock(), [message(3, note), message(0, note)]);
         }
 
         /// A packet longer than the 64 words its declaration names, as CoreMIDI
@@ -618,16 +585,15 @@ mod coremidi {
             list.extend_from_slice(&words);
             let log = Arc::new(Mutex::new(Vec::new()));
             let seen = Arc::clone(&log);
-            let callback = callback_calling(Box::new(move |_, ump| seen.lock().push(ump)));
+            let callback = callback_calling(move |event| seen.lock().push(event));
             // SAFETY: `list` is an event list of one packet of `words.len()` words,
             // laid out as `MIDIEventList` is (packed to four bytes).
             unsafe { receive(&callback, list.as_ptr().cast::<MIDIEventList>()) };
-            let expected: Vec<Ump> = notes
+            let expected: Vec<Event> = notes
                 .iter()
-                .map(|&[a, b]| Ump::masked([a, b, 0, 0]))
+                .map(|&[a, b]| message(0, [a, b, 0, 0]))
                 .collect();
             assert_eq!(*log.lock(), expected);
-            assert_eq!(callback.losses.reader().get(), Losses::ZERO);
         }
 
         /// A list announces itself once, before all its messages, whatever the number
@@ -637,13 +603,12 @@ mod coremidi {
             let log = Arc::new(Mutex::new(Vec::new()));
             let seen = Arc::clone(&log);
             let callback = Callback {
-                on_event: Mutex::new(Some(Box::new(move |event| {
-                    seen.lock().push(matches!(event, Event::List));
+                on_delivered: Mutex::new(Some(Box::new(move |delivered| {
+                    seen.lock().push(matches!(delivered, Delivered::List));
                 }))),
-                losses: shared_counter().0,
                 fuse: Fuse::new(),
             };
-            with_list(&[0x2090_3C64, 0x2080_3C00], |list| {
+            with_list(&[&[0x2090_3C64, 0x2080_3C00]], |list| {
                 // SAFETY: `list` is a valid event list.
                 unsafe { receive(&callback, list) };
                 // SAFETY: as above.
@@ -659,15 +624,15 @@ mod coremidi {
         #[test]
         fn a_receiver_leaks_its_block_only_once_coremidi_kept_it() {
             let failed = Receiver::new(|_| {});
-            let counts = failed.counts().clone();
+            let flag = failed.panic_flag().clone();
             drop(failed);
-            assert_eq!(Arc::strong_count(&counts.0), 1, "nothing is left behind");
+            assert_eq!(Arc::strong_count(&flag.0), 1, "nothing is left behind");
             let mut made = Receiver::new(|_| {});
             made.mark_handed_over();
-            let counts = made.counts().clone();
+            let flag = made.panic_flag().clone();
             drop(made);
             assert_eq!(
-                Arc::strong_count(&counts.0),
+                Arc::strong_count(&flag.0),
                 2,
                 "the block's reference to the state stays"
             );
@@ -680,39 +645,32 @@ mod coremidi {
             let calls = Arc::new(AtomicUsize::new(0));
             let seen = Arc::clone(&calls);
             let receiver = Receiver::new(move |event| {
-                if matches!(event, Event::List) {
+                if matches!(event, Delivered::List) {
                     seen.fetch_add(1, Ordering::Relaxed);
                     panic!("the callback failed");
                 }
             });
-            assert!(!receiver.counts().has_panicked());
+            assert!(!receiver.panic_flag().has_panicked());
             for _ in 0..2 {
                 receiver
                     .block
                     .call((std::ptr::null::<c_void>(), std::ptr::null_mut::<c_void>()));
             }
-            assert!(receiver.counts().has_panicked());
+            assert!(receiver.panic_flag().has_panicked());
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         }
 
-        /// The message whose callback panicked counts one loss, and so does each message
-        /// after it, in the same list and in a later one: of two lists of two messages,
-        /// the first message panics, so all four are lost and the callback ran once.
+        /// A panic on a message ends the delivery there: the callback is called for none after
+        /// it, in the same list or a later one.
         #[test]
-        fn the_panicking_message_and_each_one_after_it_are_counted_lost() {
+        fn no_event_follows_the_one_the_callback_panicked_on() {
             let calls = Arc::new(AtomicUsize::new(0));
             let seen = Arc::clone(&calls);
-            let callback = Callback {
-                on_event: Mutex::new(Some(Box::new(move |event| {
-                    if matches!(event, Event::Ump(..)) {
-                        seen.fetch_add(1, Ordering::Relaxed);
-                        panic!("the callback failed");
-                    }
-                }))),
-                losses: shared_counter().0,
-                fuse: Fuse::new(),
-            };
-            with_list(&[0x2090_3C64, 0x2080_3C00], |list| {
+            let callback = callback_calling(move |_| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                panic!("the callback failed");
+            });
+            with_list(&[&[0x2090_3C64, 0x2080_3C00]], |list| {
                 for _ in 0..2 {
                     // SAFETY: `list` is a valid event list.
                     unsafe { receive(&callback, list) };
@@ -720,10 +678,12 @@ mod coremidi {
             });
             assert!(callback.fuse.is_blown());
             assert_eq!(calls.load(Ordering::Relaxed), 1);
-            assert_eq!(callback.losses.reader().get(), Losses::lost(4));
         }
     }
 }
 
 #[cfg(target_os = "macos")]
 pub use coremidi::*;
+
+#[cfg(test)]
+mod tests;

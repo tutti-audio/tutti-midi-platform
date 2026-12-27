@@ -617,8 +617,8 @@ mod coremidi {
             self
         }
 
-        /// Creates the endpoint, disabled and with no Function Blocks, calling `on_event` with each [`Event`]
-        /// sent to it, on Core MIDI's delivery thread.
+        /// Creates the endpoint, disabled and with no Function Blocks, calling `on_event` with each
+        /// [`Event`] sent to it, on Core MIDI's delivery thread.
         ///
         /// See [`VirtualEndpoint`] for an example.
         ///

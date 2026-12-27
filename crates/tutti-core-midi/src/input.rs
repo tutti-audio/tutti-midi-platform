@@ -67,8 +67,9 @@ mod coremidi {
     /// A Core MIDI input port connected to one source.
     ///
     /// It calls your closure with an [`Event`] for each UMP message the source sends, and for each
-    /// loss, on Core MIDI's delivery thread, in the protocol it was made with. Use it to read a device. To be a device that others send to,
-    /// use [`VirtualDestination`](crate::VirtualDestination).
+    /// loss, on Core MIDI's delivery thread, in the protocol it was made with. Use it to read a
+    /// device. To be a device that others send to, use
+    /// [`VirtualDestination`](crate::VirtualDestination).
     ///
     /// Dropping it disconnects the source (`MIDIPortDisconnectSource`), disposes the port and waits
     /// for a callback in progress. So do not drop it inside the callback.

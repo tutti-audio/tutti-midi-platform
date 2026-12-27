@@ -4,13 +4,10 @@
 use tutti_ump::function_block::{
     Direction, FunctionBlockInfo, Info, Midi1Bandwidth, UserInterfaceHint,
 };
+use tutti_ump::midi1::U7;
 use tutti_ump::reserved::MaybeReserved;
 
 use crate::error::{BlockField, BlockRefusal};
-
-/// The largest value of a `MIDIUInteger7`, the type of the groups spanned and of
-/// the SysEx 8 streams.
-const MAX_UINTEGER7: u8 = 0x7F;
 
 /// One Function Block as `initWithName:direction:firstGroup:totalGroupsSpanned:
 /// maxSysEx8Streams:MIDI1Info:UIHint:isEnabled:` takes it.
@@ -83,7 +80,8 @@ fn platform_block(id: u8, info: &Info, name: Option<&str>) -> Result<PlatformBlo
     if let Some(version) = info.midi_ci_version {
         return Err(BlockRefusal::MidiCiVersion { id, version });
     }
-    if info.max_sysex8_streams.get() > MAX_UINTEGER7 {
+    // The SDK holds the streams, as the groups spanned, in a `MIDIUInteger7`.
+    if info.max_sysex8_streams.get() > U7::MAX.get() {
         return Err(BlockRefusal::Sysex8Streams {
             id,
             streams: info.max_sysex8_streams.get(),

@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Protocol::Midi2,
             source,
             || (),
-            |(), message| println!("{message:?}"),
+            |(), event| println!("{event:?}"),
         )?),
         None => None,
     };

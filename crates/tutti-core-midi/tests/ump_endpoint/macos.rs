@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tutti_core_midi::{
-    BlockRefusal, Client, EndpointInfo, Error, FunctionBlock, HostTime, Input, Message,
+    BlockRefusal, Client, EndpointInfo, Error, Event, FunctionBlock, HostTime, Input, Message,
     Notification, Operation, Output, RunLoop, UmpEndpoint, VirtualDestination, VirtualEndpoint,
     VirtualSource, endpoints, find_destination, find_source, flush_all_output,
 };
@@ -20,7 +20,6 @@ use tutti_ump::reserved::MaybeReserved;
 use tutti_ump::stream::{ProductInstanceId, Protocol};
 use tutti_ump::sysex8::MaxStreams;
 use tutti_ump::{Group, Ump};
-use tutti_units::Losses;
 
 use crate::support::OsFunctionBlock;
 
@@ -29,6 +28,14 @@ const PORT: &str = "tutti-core-midi-test Port";
 
 fn instance(text: &str) -> ProductInstanceId {
     ProductInstanceId::new(text).expect("printable ASCII, at most 42 bytes")
+}
+
+/// The message of `event`: the cases send whole messages, so nothing is lost.
+fn sent(event: Event) -> Message {
+    let Event::Message(message) = event else {
+        panic!("not a message: {event:?}");
+    };
+    message
 }
 
 /// A bound that only guards a hang: each message arrives on CoreMIDI's thread.
@@ -83,13 +90,13 @@ fn new_endpoint_with(
     instance: &ProductInstanceId,
     blocks: &[FunctionBlockInfo],
     is_static: bool,
-    on_ump: impl FnMut(Message) + Send + 'static,
+    on_event: impl FnMut(Event) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
     let retry = Error::is_not_permitted;
     let endpoint = VirtualEndpoint::builder(main_thread(), client(), name, &identity())
         .protocol(Protocol::Midi2)
         .product_instance_id(instance)
-        .build(on_ump)?;
+        .build(on_event)?;
     let handles = attempts(Duration::from_secs(2), retry, || {
         endpoint.register_function_blocks(blocks, is_static)
     })?;
@@ -102,9 +109,9 @@ fn new_endpoint(
     name: &str,
     instance: &ProductInstanceId,
     blocks: &[FunctionBlockInfo],
-    on_ump: impl FnMut(Message) + Send + 'static,
+    on_event: impl FnMut(Event) + Send + 'static,
 ) -> Result<(VirtualEndpoint, Vec<FunctionBlock>), Error> {
-    new_endpoint_with(name, instance, blocks, true, on_ump)
+    new_endpoint_with(name, instance, blocks, true, on_event)
 }
 
 fn named(info: Info, name: &str) -> FunctionBlockInfo {
@@ -168,14 +175,14 @@ fn jr_timestamp() -> Ump {
 /// characters, M2-104 §7.1.5). The name and the id are unique on the machine, so a
 /// case never meets an endpoint of another case or of tests run at another time.
 fn endpoint_unannounced(
-    on_ump: impl FnMut(Message) + Send + 'static,
+    on_event: impl FnMut(Event) + Send + 'static,
 ) -> (VirtualEndpoint, Vec<FunctionBlock>, String) {
     let id = format!("{:x<42}", crate::support::unique_name("t"));
     let (endpoint, blocks) = new_endpoint(
         &crate::support::unique_name("tutti-core-midi-test-endpoint"),
         &instance(&id),
         &[named(keys(), KEYS), named(port(), PORT)],
-        on_ump,
+        on_event,
     )
     .expect("macOS 15 creates the endpoint");
     (endpoint, blocks, id)
@@ -204,9 +211,9 @@ fn announced(endpoint: &VirtualEndpoint) -> Notification {
 
 /// [`endpoint_unannounced`], once the manager has announced the endpoint, so a listing holds it.
 fn endpoint(
-    on_ump: impl FnMut(Message) + Send + 'static,
+    on_event: impl FnMut(Event) + Send + 'static,
 ) -> (VirtualEndpoint, Vec<FunctionBlock>, String) {
-    let created = endpoint_unannounced(on_ump);
+    let created = endpoint_unannounced(on_event);
     announced(&created.0);
     created
 }
@@ -341,8 +348,8 @@ pub(crate) fn a_block_declaring_a_midi_ci_version_is_refused_by_name() {
 /// the one sent arrives.
 pub(crate) fn an_endpoint_receives_what_is_sent_to_its_destination() {
     let (tx, rx) = mpsc::channel();
-    let (endpoint, _blocks, id) = endpoint(move |message| {
-        let _ = tx.send(message.ump);
+    let (endpoint, _blocks, id) = endpoint(move |event| {
+        let _ = tx.send(sent(event).ump);
     });
     let destination = find_destination(
         listed(&id)
@@ -381,8 +388,8 @@ pub(crate) fn what_the_sender_publishes_reaches_a_port_connected_to_the_source()
         Protocol::Midi2,
         &source,
         || (),
-        move |(), message| {
-            let _ = tx.send(message.ump);
+        move |(), event| {
+            let _ = tx.send(sent(event).ump);
         },
     )
     .expect("an input port connected to the source");
@@ -411,8 +418,8 @@ pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
         Protocol::Midi2,
         &source.endpoint(),
         || (),
-        move |(), message| {
-            let _ = tx.send(message);
+        move |(), event| {
+            let _ = tx.send(sent(event));
         },
     )
     .expect("an input port connected to the source");
@@ -438,8 +445,8 @@ pub(crate) fn a_virtual_sources_stamp_reaches_a_port_as_given() {
 /// returned channel.
 fn destination(name: &str) -> (VirtualDestination, mpsc::Receiver<Message>) {
     let (tx, rx) = mpsc::channel();
-    let made = VirtualDestination::new(client(), name, Protocol::Midi2, move |message| {
-        let _ = tx.send(message);
+    let made = VirtualDestination::new(client(), name, Protocol::Midi2, move |event| {
+        let _ = tx.send(sent(event));
     })
     .expect("a virtual destination");
     (made, rx)
@@ -485,10 +492,10 @@ pub(crate) fn a_dropped_virtual_destination_calls_back_no_more() {
     let signal = DropSignal(dropped_tx);
     let counted = Arc::clone(&calls);
     let name = crate::support::unique_name("tutti-core-midi-test-counted");
-    let made = VirtualDestination::new(client(), &name, Protocol::Midi2, move |message| {
+    let made = VirtualDestination::new(client(), &name, Protocol::Midi2, move |event| {
         let _signal = &signal;
         counted.fetch_add(1, Ordering::SeqCst);
-        let _ = tx.send(message.ump);
+        let _ = tx.send(sent(event).ump);
     })
     .expect("a virtual destination");
     let listed = made.endpoint();
@@ -541,10 +548,10 @@ pub(crate) fn a_dropped_input_port_calls_back_no_more() {
         Protocol::Midi2,
         &listed,
         || (),
-        move |(), message| {
+        move |(), event| {
             let _signal = &signal;
             counted.fetch_add(1, Ordering::SeqCst);
-            let _ = tx.send(message.ump);
+            let _ = tx.send(sent(event).ump);
         },
     )
     .expect("an input port connected to the source");
@@ -555,8 +562,8 @@ pub(crate) fn a_dropped_input_port_calls_back_no_more() {
         Protocol::Midi2,
         &listed,
         || (),
-        move |(), message| {
-            let _ = kept_tx.send(message.ump);
+        move |(), event| {
+            let _ = kept_tx.send(sent(event).ump);
         },
     )
     .expect("a second input port connected to the source");
@@ -658,7 +665,7 @@ pub(crate) fn flush_output_and_flush_all_output_succeed() {
 /// **A panic in a callback, through the block CoreMIDI calls, ends the delivery and
 /// does not unwind into CoreMIDI** (`Fuse`): the first message reaches the callback,
 /// which panics; the destination reads `has_panicked`, a second message reaches no callback
-/// and the process runs on. The panicking message and the skipped one are two losses.
+/// and the process runs on.
 pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
@@ -688,15 +695,6 @@ pub(crate) fn a_panic_through_the_real_block_ends_the_delivery() {
         .recv_timeout(HANG_GUARD)
         .expect("the live destination receives");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "no call after the panic");
-    // The skipped message is counted when the block runs for it: polled, as above.
-    let start = Instant::now();
-    while made.losses() != Losses::lost(2) {
-        assert!(
-            start.elapsed() < HANG_GUARD,
-            "the panicked and the skipped message were not both counted"
-        );
-        std::thread::yield_now();
-    }
 }
 
 /// A sender on another thread sees the endpoint go by name: it sends until the
@@ -752,7 +750,6 @@ pub(crate) fn a_sender_outlives_its_endpoint_and_refuses_by_name() {
         sender.send_at(HostTime::now(), &jr_timestamp()),
         Err(Error::EndpointGone)
     );
-    assert_eq!(sender.losses(), Losses::ZERO);
 }
 
 /// **A change made to a non-static block reads back from the block** (M2-104 §7.1.8
@@ -980,8 +977,8 @@ pub(crate) fn the_endpoints_source_and_destination_are_the_listed_ones() {
         Protocol::Midi2,
         &source,
         || (),
-        move |(), message| {
-            let _ = tx.send(message.ump);
+        move |(), event| {
+            let _ = tx.send(sent(event).ump);
         },
     )
     .expect("an input port connected to the source");

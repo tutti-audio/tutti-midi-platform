@@ -3,20 +3,20 @@
 use crate::client::Client;
 use crate::endpoint_info::protocol_id;
 use crate::error::{Error, Operation};
-use crate::input::{Message, Receiver};
+use crate::input::{Event, Receiver};
 use crate::ports::{Destination, Endpoint};
 use core_foundation::base::TCFType;
 use core_foundation::string::CFString;
 use coremidi_sys::{MIDIDestinationCreateWithProtocol, MIDIEndpointDispose, MIDIEndpointRef};
 use std::fmt;
 use tutti_ump::stream::Protocol;
-use tutti_units::Losses;
 
 /// A destination that your program makes, for other apps to send to.
 ///
-/// Each message sent to it is handed to your closure on Core MIDI's delivery thread, one call per
-/// message, with its packet's timestamp as a [`HostTime`](crate::HostTime). A packet that ends
-/// inside a message loses that tail, which [`losses`](Self::losses) counts.
+/// Each message sent to it is handed to your closure on Core MIDI's delivery thread as an
+/// [`Event::Message`](crate::Event::Message), one call per message, with its packet's timestamp as
+/// a [`HostTime`](crate::HostTime). A packet that ends inside a message loses that tail, and the
+/// closure is told with an [`Event::Lost`](crate::Event::Lost) after the packet's messages.
 ///
 /// # Platform-specific behavior
 ///
@@ -27,12 +27,14 @@ use tutti_units::Losses;
 /// # Examples
 ///
 /// ```no_run
-/// use tutti_core_midi::{Client, RunLoop, VirtualDestination};
+/// use tutti_core_midi::{Client, Event, RunLoop, VirtualDestination};
 /// use tutti_ump::stream::Protocol;
 ///
 /// let client = Client::new("example", |_| {})?;
-/// let _destination = VirtualDestination::new(client, "My synth", Protocol::Midi2, |message| {
-///     println!("{:08x?}", message.ump.words());
+/// let _destination = VirtualDestination::new(client, "My synth", Protocol::Midi2, |event| {
+///     if let Event::Message(message) = event {
+///         println!("{:08x?}", message.ump.words());
+///     }
 /// })?;
 /// RunLoop::current().run();
 /// # Ok::<(), tutti_core_midi::Error>(())
@@ -51,7 +53,7 @@ use tutti_units::Losses;
 /// # A panic in the callback
 ///
 /// A panic out of the callback is contained and ends the delivery: the callback is not called
-/// again. [`has_panicked`](Self::has_panicked) reports it.
+/// again, so nothing sent after it arrives. [`has_panicked`](Self::has_panicked) reports it.
 #[must_use = "dropping it removes the virtual destination"]
 pub struct VirtualDestination {
     endpoint: Endpoint<Destination>,
@@ -68,21 +70,26 @@ impl fmt::Debug for VirtualDestination {
 }
 
 impl VirtualDestination {
-    /// Creates a virtual destination named `name` that carries `protocol`, calling `on_ump` with each
-    /// message sent to it.
+    /// Creates a virtual destination named `name` that carries `protocol`, calling `on_event` with
+    /// each [`Event`] of what is sent to it.
     ///
     /// See [`VirtualDestination`] for an example.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Os`] when the endpoint cannot be created.
-    pub fn new<F>(client: Client, name: &str, protocol: Protocol, on_ump: F) -> Result<Self, Error>
+    pub fn new<F>(
+        client: Client,
+        name: &str,
+        protocol: Protocol,
+        on_event: F,
+    ) -> Result<Self, Error>
     where
-        F: FnMut(Message) + Send + 'static,
+        F: FnMut(Event) + Send + 'static,
     {
         let protocol = protocol_id(protocol);
         let client = client.reference();
-        let mut receiver = Receiver::for_messages(on_ump);
+        let mut receiver = Receiver::for_events(on_event);
         let name = CFString::new(name);
         let mut endpoint: MIDIEndpointRef = 0;
         // SAFETY: `client` is a live client, `name` outlives the call, `endpoint`
@@ -142,10 +149,7 @@ impl VirtualDestination {
         self.endpoint
     }
 
-    /// Returns how much has been lost.
-    ///
-    /// Each packet that ended inside a message counts one [`lost`](Losses::lost). After a panic in the
-    /// callback, so does the message it panicked on and each one after it.
+    /// Returns `true` if the callback panicked. It is not called again.
     ///
     /// # Examples
     ///
@@ -153,21 +157,14 @@ impl VirtualDestination {
     /// use tutti_core_midi::VirtualDestination;
     ///
     /// fn check(destination: &VirtualDestination) {
-    ///     if destination.has_panicked() || destination.losses().total() > 0 {
-    ///         println!("lost: {:?}", destination.losses());
+    ///     if destination.has_panicked() {
+    ///         println!("the destination delivers nothing more");
     ///     }
     /// }
     /// ```
     #[must_use]
-    pub fn losses(&self) -> Losses {
-        self.receiver.counts().losses()
-    }
-
-    /// Returns `true` if the callback panicked. It is not called again. See
-    /// [`losses`](Self::losses) for an example.
-    #[must_use]
     pub fn has_panicked(&self) -> bool {
-        self.receiver.counts().has_panicked()
+        self.receiver.panic_flag().has_panicked()
     }
 }
 

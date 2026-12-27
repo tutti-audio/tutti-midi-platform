@@ -32,7 +32,7 @@
 //!         Protocol::Midi2,
 //!         source,
 //!         || (),
-//!         |(), message| println!("{message:?}"),
+//!         |(), event| println!("{event:?}"),
 //!     )?),
 //!     None => None,
 //! };
@@ -176,7 +176,7 @@ pub use endpoint_info::{EndpointInfo, endpoints};
 #[cfg(target_os = "macos")]
 pub use error::{BlockField, BlockRefusal, Error, Operation};
 #[cfg(target_os = "macos")]
-pub use input::{Input, Message};
+pub use input::{Event, Input, Message};
 #[cfg(target_os = "macos")]
 pub use notification::{
     Notification, Object, ObjectAddRemove, ObjectPropertyChange, ObjectType, UmpEndpoint,
@@ -222,6 +222,7 @@ mod tests {
         send_sync::<UniqueId>();
         send_sync::<HostTime>();
         send_sync::<Timebase>();
+        send_sync::<Event>();
         send_sync::<Message>();
         send_sync::<EndpointInfo>();
         send_sync::<Notification>();

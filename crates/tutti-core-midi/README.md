@@ -19,7 +19,7 @@ built with, and with another one the types do not match.
 ```toml
 [dependencies]
 tutti-core-midi = { git = "https://github.com/tutti-audio/tutti-midi-platform" }
-tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "fabb19cb6a797b54f026245c2ae86f049cc41a56" }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "e5aa3d9d65522088b2b6f115547537d94c89ae04" }
 ```
 
 This prints what the first source sends for ten seconds, and sends a note to the first

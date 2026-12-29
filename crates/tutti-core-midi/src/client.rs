@@ -206,6 +206,11 @@ mod coremidi {
         /// `kMIDIServerStartErr` for a server that cannot be started. The call is not repeated for you,
         /// and after a failure you may call again.
         ///
+        /// That does not help where [`Error::is_server_gone`] is `true`: the process met the MIDI server
+        /// as it exited. On macOS 26.6 every later call of such a process failed the same way, for as
+        /// long as it was tried (90 seconds), while other processes got their client. The program has to
+        /// be started again.
+        ///
         /// # Examples
         ///
         /// ```no_run

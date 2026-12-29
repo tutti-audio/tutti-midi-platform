@@ -300,7 +300,10 @@ impl Error {
         self.raw_os_error() == Some(NOT_PERMITTED)
     }
 
-    /// Returns `true` if the call's connection to the MIDI server was exiting (status -304).
+    /// Returns `true` if the MIDI server exited as the call connected to it (status -304).
+    ///
+    /// The server exits a few seconds after its last client. A process whose first call meets that
+    /// gets no client later either: see `Client::new`.
     ///
     /// See [`Error`] for an example.
     #[must_use]

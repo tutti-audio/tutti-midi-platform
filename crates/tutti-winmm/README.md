@@ -20,7 +20,7 @@ built with, and with another one the types do not match.
 ```toml
 [dependencies]
 tutti-winmm = { git = "https://github.com/tutti-audio/tutti-midi-platform" }
-tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "7c6fc5cb7471c6b4287ac26f059daa3e6f0cc3a5" }
+tutti-midi1 = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "d1d2de29123a97fcc5b6215332ddc2a8ec88b24d" }
 ```
 
 This prints what the first input port receives for ten seconds:
